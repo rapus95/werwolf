@@ -69,6 +69,8 @@ export type DatalogState = {
   readonly announcementsByDay: Map<number, { text: string; nodeId: string }[]>;
   readonly claims: ClaimFact[];
   readonly defenses: DefenseFact[];
+  readonly nightOccupancyByDay: Map<number, Record<string, string[]>>;
+  readonly junkiePullsAppliedDays: Set<number>;
   nodeSeq: number;
 };
 
@@ -87,6 +89,8 @@ export function createDatalogState(): DatalogState {
     announcementsByDay: new Map(),
     claims: [],
     defenses: [],
+    nightOccupancyByDay: new Map(),
+    junkiePullsAppliedDays: new Set<number>(),
     nodeSeq: 0,
   };
 }
@@ -195,7 +199,13 @@ export function computeStratum1NightOccupancy(
   ir: CompiledProgram,
   at: PhaseTime,
   nightActions: readonly LoggedActionEntry[],
+  options?: { readonly memoize?: boolean },
 ): Record<string, string[]> {
+  if (options?.memoize !== false) {
+    const cached = db.nightOccupancyByDay.get(at.day);
+    if (cached) return cached;
+  }
+
   const occ: Record<string, string[]> = {};
   for (const p of Array.from(db.playersMap.values()).sort((a, b) => a.seatIndex - b.seatIndex)) {
     occ[p.playerId] = p.alive ? [p.playerId] : [];
@@ -226,20 +236,25 @@ export function computeStratum1NightOccupancy(
     if (!occ[targetHouseId]) occ[targetHouseId] = [];
     occ[targetHouseId]!.push(subjectId);
 
-    assertFact(db, {
-      kind: 'InHouse',
-      stratum: 1,
-      at,
-      playerId: subjectId,
-      houseId: targetHouseId,
-      summary:
-        spatial === 'move_designated'
-          ? `${subjectId} (von ${f.actorId} geschickt) übernachtet im Haus von ${targetHouseId}`
-          : `${subjectId} übernachtet im Haus von ${targetHouseId}`,
-      parents: [entry.nodeId],
-    });
+    if (options?.memoize !== false) {
+      assertFact(db, {
+        kind: 'InHouse',
+        stratum: 1,
+        at,
+        playerId: subjectId,
+        houseId: targetHouseId,
+        summary:
+          spatial === 'move_designated'
+            ? `${subjectId} (von ${f.actorId} geschickt) übernachtet im Haus von ${targetHouseId}`
+            : `${subjectId} übernachtet im Haus von ${targetHouseId}`,
+        parents: [entry.nodeId],
+      });
+    }
   }
 
+  if (options?.memoize !== false) {
+    db.nightOccupancyByDay.set(at.day, occ);
+  }
   return occ;
 }
 
@@ -327,6 +342,11 @@ export function evaluateStratum2DrugsAndPulls(
     occ[k] = [...v];
   }
 
+  const emitPullNodes = !db.junkiePullsAppliedDays.has(day);
+  if (junkieActions.length > 0) {
+    db.junkiePullsAppliedDays.add(day);
+  }
+
   for (const entry of junkieActions) {
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
@@ -353,15 +373,17 @@ export function evaluateStratum2DrugsAndPulls(
       if (pulledHouseId === anchorHouseId) continue;
       const occupants = [...(occ[pulledHouseId] ?? [])];
       if (occupants.length === 0) {
-        assertFact(db, {
-          kind: 'EmptyHouseMiss',
-          stratum: 2,
-          at: { day, stage: 'Junkie' },
-          houseId: pulledHouseId,
-          playerId: f.actorId,
-          summary: `Pull auf leeres Haus ${pulledHouseId} zieht 0 Personen`,
-          parents: [entry.nodeId],
-        });
+        if (emitPullNodes) {
+          assertFact(db, {
+            kind: 'EmptyHouseMiss',
+            stratum: 2,
+            at: { day, stage: 'Junkie' },
+            houseId: pulledHouseId,
+            playerId: f.actorId,
+            summary: `Pull auf leeres Haus ${pulledHouseId} zieht 0 Personen`,
+            parents: [entry.nodeId],
+          });
+        }
         continue;
       }
 
@@ -370,15 +392,17 @@ export function evaluateStratum2DrugsAndPulls(
         if (!occ[anchorHouseId]!.includes(guestId)) {
           occ[anchorHouseId]!.push(guestId);
         }
-        assertFact(db, {
-          kind: 'HousePull',
-          stratum: 2,
-          at: { day, stage: 'Junkie' },
-          playerId: guestId,
-          houseId: anchorHouseId,
-          summary: `${guestId} wird aus Haus ${pulledHouseId} in Haus ${anchorHouseId} gezogen`,
-          parents: [entry.nodeId],
-        });
+        if (emitPullNodes) {
+          assertFact(db, {
+            kind: 'HousePull',
+            stratum: 2,
+            at: { day, stage: 'Junkie' },
+            playerId: guestId,
+            houseId: anchorHouseId,
+            summary: `${guestId} wird aus Haus ${pulledHouseId} in Haus ${anchorHouseId} gezogen`,
+            parents: [entry.nodeId],
+          });
+        }
       }
     }
   }
@@ -491,6 +515,9 @@ export function expandCycleClaimsAndDefenses(
       resolvedHouseId = rawTargetId;
       const occ = finalOcc[resolvedHouseId] ?? [];
       if (occ.length === 0) {
+        const missParents = [entry.nodeId];
+        const ownerLoc = findLastLocationNode(db, resolvedHouseId, day);
+        if (ownerLoc) missParents.push(ownerLoc);
         const missId = assertFact(db, {
           kind: 'EmptyHouseMiss',
           stratum: 3,
@@ -498,7 +525,7 @@ export function expandCycleClaimsAndDefenses(
           houseId: resolvedHouseId,
           playerId: resolvedHouseId,
           summary: `${f.effectType} trifft leeres Haus von ${resolvedHouseId} (niemand anwesend)`,
-          parents: [entry.nodeId],
+          parents: missParents,
         });
         emptyMissesOut.push({ houseId: resolvedHouseId, effectType: f.effectType, nodeId: missId });
         continue;
@@ -600,7 +627,9 @@ export function expandCycleClaimsAndDefenses(
           summary:
             dueStage === 'PostVote'
               ? `Vampirbiss (${f.effectType}) auf ${tpId} in Haus ${resolvedHouseId ?? tpId} (fällig PostVote ${day})`
-              : `KillClaim(${f.effectType}) von ${f.actorId} gegen ${tpId}`,
+              : resolvedHouseId
+                ? `KillClaim(${f.effectType}) von ${f.actorId} auf Haus ${resolvedHouseId} → trifft ${tpId}`
+                : `KillClaim(${f.effectType}) von ${f.actorId} gegen ${tpId}`,
           parents,
         });
         db.claims.push({
@@ -647,7 +676,15 @@ export function resolveCycleClaimsStratum3(
   at: PhaseTime,
   savedOut: { playerId: string; by: string; nodeId: string }[],
 ): void {
-  const cycleClaims = db.claims.filter((c) => c.originDay === day && !c.resolved);
+  // Explicit Stratum 3 evaluation order:
+  // 3a/3b: Non-poison Attacks vs Heals/Immunity -> 3c: Poison Attacks -> Guard consolidation
+  const cycleClaims = db.claims
+    .filter((c) => c.originDay === day && !c.resolved)
+    .sort((a, b) => {
+      const pa = isSubtype(ir.types, a.kind, 'PoisonAttack') ? 1 : 0;
+      const pb = isSubtype(ir.types, b.kind, 'PoisonAttack') ? 1 : 0;
+      return pa - pb;
+    });
   const cycleDefenses = db.defenses.filter((d) => d.originDay === day);
 
   const guardEvents = new Map<string, { intercepts: string[]; collaterals: string[] }>();

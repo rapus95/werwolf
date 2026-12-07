@@ -704,7 +704,7 @@ select {
 
 .deck-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
   gap: 8px;
 }
 
@@ -734,12 +734,11 @@ select {
 }
 
 .deck-name {
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 600;
   flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  line-height: 1.2;
 }
 
 .deck-count {
@@ -784,4 +783,95 @@ select {
 
 .glow-pulse {
   animation: glowPulse 1.6s ease-in-out infinite;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 6px;
+}
+
+.catalog-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  background: #0b1222;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--chip-color, var(--border));
+  border-radius: 8px;
+  cursor: grab;
+  font-size: 0.8rem;
+  font-family: inherit;
+}
+
+.catalog-card:hover {
+  border-color: var(--chip-color, var(--accent));
+}
+
+.deck-card.is-merge-hover {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.22);
+  transform: scale(1.03);
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.wake-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.wake-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0b1222;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 0.82rem;
+}
+
+.wake-idx {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  width: 22px;
+}
+
+.wake-name {
+  flex: 1;
+}
+
+.wake-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.queue-item.is-bluff {
+  border-style: dashed;
+  opacity: 0.78;
+}
+
+.is-bluff-card {
+  border-style: dashed;
+  border-color: #64748b;
+}
+
+.inspector-card {
+  border-color: #38bdf8;
 }

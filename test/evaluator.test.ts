@@ -5,6 +5,7 @@ import { createEvaluationCache, evaluateWithCache } from '../src/engine/cache.ts
 import {
   evaluateLog,
   evaluateSpeculativeNight,
+  getCausalSpotlightForPlayer,
   sliceProvenanceForPlayer,
 } from '../src/engine/evaluator.ts';
 import { computePhasePrompts } from '../src/engine/scheduler.ts';
@@ -502,5 +503,109 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(r3.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
     const chain = sliceProvenanceForPlayer(r3, 'Paulina');
     expect(chain.some((n) => n.kind === 'GroundFact' && n.summary.includes('DM-Override'))).toBe(true);
+  });
+
+  it('10. Strict backtracking deduplicates InHouse and causal spotlight fades unrelated edges', () => {
+    const log = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Zoe: ['Zuhaelter'],
+      Paulina: ['Gerber', 'Amor'],
+      Lukas: ['Werwolf'],
+      Esther: ['Seher'],
+      Tom: ['Guard'],
+      Sabrina: ['Hexe'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Lukas']);
+    addAction(log, 1, 'Night', 'pimp_designate', 'Zoe', 'DesignateWorker', ['Paulina']);
+    addAction(log, 1, 'Night', 'pimp_move', 'Zoe', 'ForcedVisit', ['Dealer']);
+    // Unrelated actions that must NOT pollute Paulina's backtracked chain or spotlight
+    addAction(log, 1, 'Night', 'guard_protect', 'Tom', 'GuardHouse', ['Sabrina']);
+    addAction(log, 1, 'Night', 'seer_check', 'Esther', 'SeerLens', ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Sabrina']);
+    addPhase(log, 1, 'Junkie');
+    addAction(log, 1, 'Junkie', 'wolf_drug_kill', 'Lukas', 'WolfDrugKill', ['Dealer']);
+    addPhase(log, 1, 'Dawn');
+
+    const res = evaluateLog(log, ir);
+    // Both Paulina and Dealer die at Dealer's house
+    expect(res.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
+    expect(res.players.find((p) => p.playerId === 'Dealer')?.alive).toBe(false);
+
+    // Zero duplicate InHouse nodes in Paulina's backtracked chain!
+    const paulinaChain = sliceProvenanceForPlayer(res, 'Paulina');
+    const inHouseNodes = paulinaChain.filter((n) => n.kind === 'InHouse');
+    expect(inHouseNodes.length).toBe(1);
+    // Strict backtracking must NOT include unrelated SeerLens / GuardHouse facts
+    expect(paulinaChain.some((n) => n.summary.includes('SeerLens'))).toBe(false);
+    expect(paulinaChain.some((n) => n.summary.includes('GuardHouse'))).toBe(false);
+
+    // Causal spotlight includes Zoe->Dealer & Lukas->Dealer, excludes Esther->Paulina & Tom->Sabrina
+    const spotlight = getCausalSpotlightForPlayer(res, 'Paulina');
+    const pimpEdge = res.edges.find((e) => e.effectType === 'ForcedVisit')!;
+    const drugKillEdge = res.edges.find((e) => e.effectType === 'WolfDrugKill')!;
+    const seerEdge = res.edges.find((e) => e.effectType === 'SeerLens')!;
+    const guardEdge = res.edges.find((e) => e.effectType === 'GuardHouse')!;
+
+    expect(spotlight.edgeIds.has(pimpEdge.id)).toBe(true);
+    expect(spotlight.edgeIds.has(drugKillEdge.id)).toBe(true);
+    expect(spotlight.edgeIds.has(seerEdge.id)).toBe(false);
+    expect(spotlight.edgeIds.has(guardEdge.id)).toBe(false);
+  });
+
+  it('11. Explicit Night Order: Position -> Attacks -> Heals -> Poison -> Dawn', () => {
+    // Even if WitchHeal is logged BEFORE WolfAttack in the log, Stratum 3 evaluates Attacks -> Heals -> Poison!
+    const log = setupBasePlayers({
+      Sabrina: ['Hexe'],
+      Lukas: ['Werwolf'],
+      Paulina: ['Dorfbewohner'],
+      Tim: ['Dorfbewohner'],
+    });
+    addPhase(log, 1, 'Night');
+    // Hexe logs heal before wolves in log, AND poisons Tim
+    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', 'WitchHeal', ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
+    addAction(log, 1, 'Night', 'witch_poison', 'Sabrina', 'WitchPoison', ['Tim']);
+    addPhase(log, 1, 'Junkie');
+    addPhase(log, 1, 'Dawn');
+
+    const res = evaluateLog(log, ir);
+    expect(res.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
+    expect(res.players.find((p) => p.playerId === 'Tim')?.alive).toBe(false);
+  });
+
+  it('12. Ephemeral night subphases: callDeadRoles default true keeps dead roles, false hides them; custom wakeOrder works', () => {
+    const log = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Lukas: ['Werwolf'],
+      Esther: ['Seher'],
+      Tom: ['Dorfbewohner'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Dealer']);
+    addPhase(log, 1, 'Junkie');
+    addPhase(log, 1, 'Dawn');
+    addPhase(log, 1, 'Day');
+    addPhase(log, 1, 'Vote');
+    addPhase(log, 1, 'PostVote');
+    addPhase(log, 2, 'Night');
+
+    const resNight2 = evaluateLog(log, ir);
+    expect(resNight2.players.find((p) => p.playerId === 'Dealer')?.alive).toBe(false);
+
+    // Default (callDeadRoles = true): Drogendealer still appears as an ephemeral bluff subphase!
+    const promptsDefault = computePhasePrompts(log, ir, resNight2);
+    const dealerBluff = promptsDefault.find((p) => p.roleId === 'Drogendealer');
+    expect(dealerBluff).toBeDefined();
+    expect(dealerBluff?.isDeadBluff).toBe(true);
+    expect(dealerBluff?.allowedTargetIds).toEqual([]);
+
+    // Custom wakeOrder puts Seher before Werwolf
+    const promptsOrdered = computePhasePrompts(log, ir, resNight2, {
+      callDeadRoles: false,
+      wakeOrder: ['Seher', 'Werwolf', 'Drogendealer'],
+    });
+    expect(promptsOrdered.some((p) => p.roleId === 'Drogendealer')).toBe(false);
+    expect(promptsOrdered.map((p) => p.roleId)).toEqual(['Seher', 'Werwolf']);
   });
 });

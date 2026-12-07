@@ -1,3 +1,4 @@
+import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
 import type { NightEdge, PlayerRuntimeState, ScheduledPrompt } from '../engine/types.ts';
 import type { StoreState } from '../store/gameStore.ts';
 
@@ -5,7 +6,7 @@ export type CircleCallbacks = {
   readonly onSelectPlayer: (playerId: string) => void;
   readonly onInspectPlayer: (playerId: string) => void;
   readonly onSwapSeats: (playerA: string, playerB: string) => void;
-  readonly onDropRoleOnPlayer: (playerId: string, roleId: string) => void;
+  readonly onDropSlotOnPlayer: (playerId: string, slotId: string) => void;
   readonly onSpatialDrop: (targetId: string, commitImmediately: boolean) => void;
 };
 
@@ -88,6 +89,10 @@ export function renderCircleSvg(
     posById.set(p.playerId, posBySeat.get(idx)!);
   });
 
+  const spotlight = state.inspectedPlayerId
+    ? getCausalSpotlightForPlayer(state.evaluation, state.inspectedPlayerId)
+    : null;
+
   const allowedSet = new Set(activePrompt?.allowedTargetIds ?? []);
   const selectedSet = new Set(state.selectedTargetIds);
   const activeActorSet = new Set(activePrompt?.actorIds ?? []);
@@ -103,11 +108,13 @@ export function renderCircleSvg(
     : `${STAGE_LABEL[currentPhase.stage] ?? currentPhase.stage} ${currentPhase.day}`;
   const aliveCount = players.filter((p) => p.alive).length;
   const centerSub =
-    players.length === 0
-      ? 'Deck wählen & Spieler anlegen'
-      : isSetup
-        ? `${players.length} Plätze · Ziehen zum Tauschen`
-        : `${aliveCount} / ${players.length} lebend`;
+    spotlight
+      ? `Fokus: ${state.inspectedPlayerId}`
+      : players.length === 0
+        ? 'Deck wählen & Spieler anlegen'
+        : isSetup
+          ? `${players.length} Plätze · Ziehen zum Tauschen`
+          : `${aliveCount} / ${players.length} lebend`;
 
   const edgesMarkup = edges
     .map((edge, idx) => {
@@ -121,13 +128,17 @@ export function renderCircleSvg(
             ? 'stroke-dasharray="3 4"'
             : '';
 
+      const isCausal = spotlight ? spotlight.edgeIds.has(edge.id) : true;
+      const edgeOpacity = spotlight ? (isCausal ? '1' : '0.07') : '0.88';
+      const strokeWidth = spotlight && isCausal ? '3.3' : '2.4';
+
       return edge.toTargetIds
         .map((targetId, tIdx) => {
           const toPt = posById.get(targetId);
           if (!toPt) return '';
           const offset = (idx % 2 === 0 ? 1 : -1) * (24 + tIdx * 18);
           const d = curvedEdgePath(fromPt, toPt, offset);
-          return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.4" ${dash} opacity="0.88" marker-end="url(#arrow-${edge.category})" />`;
+          return `<path data-edge-id="${escapeXml(edge.id)}" data-causal="${isCausal ? 'true' : 'false'}" d="${d}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" ${dash} opacity="${edgeOpacity}" marker-end="url(#arrow-${edge.category})" />`;
         })
         .join('');
     })
@@ -142,8 +153,17 @@ export function renderCircleSvg(
       const isActiveActor = activeActorSet.has(p.playerId);
       const isDelegated = delegatedSubjectId === p.playerId;
       const isAnchor = anchorHouseId === p.playerId;
+      const isInspected = state.inspectedPlayerId === p.playerId;
+      const isSpotlightRelevant = spotlight ? spotlight.playerIds.has(p.playerId) : true;
       const isDimmed =
-        activePrompt && !isTargetAllowed && !isTargetSelected && !isActiveActor && !isDelegated && !isAnchor;
+        (spotlight && !isSpotlightRelevant) ||
+        (!spotlight &&
+          activePrompt &&
+          !isTargetAllowed &&
+          !isTargetSelected &&
+          !isActiveActor &&
+          !isDelegated &&
+          !isAnchor);
       const isHouseEmpty = !isSetup && p.alive && p.inHouseId !== p.playerId;
 
       const primaryRole = p.roles[0] ? state.ir.roles[p.roles[0]] : undefined;
@@ -163,30 +183,36 @@ export function renderCircleSvg(
       if (p.protectedBy) statusBadges.push('🛡️');
       if (p.loversWith.length > 0) statusBadges.push('💘');
 
-      const ringStroke = isTargetSelected
-        ? '#f59e0b'
-        : isDelegated
-          ? '#e879f9'
-          : isAnchor
-            ? '#22d3ee'
-            : isActiveActor
-              ? '#fbbf24'
-              : isSetupSelected
-                ? '#38bdf8'
-                : isTargetAllowed && activePrompt
-                  ? '#22c55e'
-                  : accent;
+      const ringStroke = isInspected
+        ? '#38bdf8'
+        : isTargetSelected
+          ? '#f59e0b'
+          : isDelegated
+            ? '#e879f9'
+            : isAnchor
+              ? '#22d3ee'
+              : isActiveActor
+                ? '#fbbf24'
+                : isSetupSelected
+                  ? '#38bdf8'
+                  : isTargetAllowed && activePrompt
+                    ? '#22c55e'
+                    : accent;
       const ringWidth =
-        isTargetSelected || isSetupSelected || isActiveActor || isDelegated || isAnchor ? 3.8 : 2.2;
+        isInspected || isTargetSelected || isSetupSelected || isActiveActor || isDelegated || isAnchor
+          ? 3.8
+          : 2.2;
       const houseDash = isHouseEmpty ? 'stroke-dasharray="5 4"' : '';
 
-      const glowHalo = isActiveActor
-        ? `<circle r="50" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-opacity="0.7" class="glow-pulse" />`
-        : isDelegated
-          ? `<circle r="50" fill="none" stroke="#e879f9" stroke-width="2.8" stroke-dasharray="5 3" class="glow-pulse" />`
-          : isAnchor
-            ? `<circle r="50" fill="none" stroke="#22d3ee" stroke-width="2.5" stroke-dasharray="4 4" class="glow-pulse" />`
-            : '';
+      const glowHalo = isInspected
+        ? `<circle r="50" fill="none" stroke="#38bdf8" stroke-width="2.6" class="glow-pulse" />`
+        : isActiveActor
+          ? `<circle r="50" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-opacity="0.7" class="glow-pulse" />`
+          : isDelegated
+            ? `<circle r="50" fill="none" stroke="#e879f9" stroke-width="2.8" stroke-dasharray="5 3" class="glow-pulse" />`
+            : isAnchor
+              ? `<circle r="50" fill="none" stroke="#22d3ee" stroke-width="2.5" stroke-dasharray="4 4" class="glow-pulse" />`
+              : '';
 
       const guestChips = p.guestsInOwnHouse
         .map((guestId, gIdx) => {
@@ -252,7 +278,7 @@ export function renderCircleSvg(
           <text x="380" y="308" text-anchor="middle" fill="#f8fafc" font-size="15.5" font-weight="700">${escapeXml(centerTitle)}</text>
           <text x="380" y="330" text-anchor="middle" fill="#94a3b8" font-size="11.5">${escapeXml(centerSub)}</text>
           ${
-            spatialMode !== 'none'
+            spatialMode !== 'none' && !spotlight
               ? `<text x="380" y="352" text-anchor="middle" fill="#22d3ee" font-size="10.5">${
                   spatialMode === 'move_self' || spatialMode === 'move_designated'
                     ? '✋ Leuchtende Person aufs Zielhaus ziehen'
@@ -306,9 +332,9 @@ export function renderCircleSvg(
     node.addEventListener('drop', (ev) => {
       ev.preventDefault();
       node.classList.remove('is-drop-hover');
-      const roleId = ev.dataTransfer?.getData('text/stuhlkreis-role');
-      if (roleId) {
-        cb.onDropRoleOnPlayer(playerId, roleId);
+      const slotId = ev.dataTransfer?.getData('text/stuhlkreis-slot');
+      if (slotId) {
+        cb.onDropSlotOnPlayer(playerId, slotId);
       }
     });
 

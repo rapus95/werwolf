@@ -4,7 +4,8 @@ Lokale, offline-fähige **DM-Assistent-PWA** für Werwolf und andere Social-Dedu
 
 ## Kernfunktionen
 
-- **Kartendeck-Katalog & Sitzkreis-Setup:** Katalog-Rollen per Tap zum Deck hinzufügen (`+1`), per Wegziehen/Wischen wieder vom Stapel werfen (`−1`) und anschließend frei auf Sitzplätze (inkl. Kombi-Rollen wie `Gerber + Amor`) verteilen.
+- **Setup (Katalog, Deck-Slots & Aufwachreihenfolge):** Katalog-Tap legt Karten ins Runden-Deck, Deck-Tap erhöht um `+1`, Deck-Slide-Away wirft `−1` vom Stapel, Drag vom Katalog auf eine Deck-Karte merged Kombi-Rollen (z. B. `Gerber + Amor`); zusätzlich frei sortierbare Aufwachreihenfolge und Toggle für Schein-Aufrufe toter Rollen (Default an).
+- **Kausales Backtracking & Diagramm-Spotlight:** Antippen einer Person verfolgt exakt deren kausale Elternkette zurück, dockt den Inspektor nicht-blockierend daneben an und blendet alle unbeteiligten Pfeile im Stuhlkreis fast vollständig transparent aus.
 - **Interaktiver SVG-Stuhlkreis mit Aktiv-Leuchten:** Aktiver Akteur (Gold) und beim Zuhälter die designierte Person (Magenta) leuchten im Kreis; räumliche Züge (`Dorfmatratze`, `Zuhälter`, Hausparty) lassen sich direkt per Drag & Drop ausführen.
 - **Drogendealer, Junkie-Phase & `on_drugs`-Dispatch:** Jede Rolle bindet ihren Drogen-Effekt über `rule on_drugs(Rolle, StandardDrug)` direkt an sich selbst (`GrantPrompt`, `GrantPrompts`, `GrantBuff` wie `GuardExtraLife`/`GerberDrugWin`, `GrantPhaseMod` wie `VoteQuota = 2`, `Announce`).
 - **Stratifizierte Bottom-Up-Datalog-Engine & Provenance-DAG:** Unveränderliches `GroundFact`-Log, 5 Straten über `Night -> Junkie -> Dawn -> Day -> Vote -> PostVote` mit `originDay`-Verknüpfung (z. B. `Hexe` heilt das gesamte Haus vor `Vampir`-Bissen, nicht aber vor eigenem `WitchPoison`), spekulativer Hexen-Vorschau, Guard `ByLocation`-Opferung/Kollateral und per Tap einsehbarem **Chain of Interactions**-Graph.

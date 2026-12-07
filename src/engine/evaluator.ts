@@ -110,6 +110,7 @@ export function evaluateLog(
     const factNodeId = assertFact(db, {
       kind: 'GroundFact',
       stratum: 0,
+      factId: fact.id,
       at: factAt,
       playerId:
         fact.kind === 'PlayerAdded' || fact.kind === 'RoleAssigned' || fact.kind === 'RoleRemoved'
@@ -664,9 +665,44 @@ export function sliceProvenanceForPlayer(
   result: EvaluationResult,
   playerId: string,
 ): readonly ProvenanceNode[] {
-  const roots = result.playerOutcomeNodes[playerId] ?? [];
+  const allForPlayer = (result.playerOutcomeNodes[playerId] ?? [])
+    .map((id) => result.provenance[id])
+    .filter((n): n is ProvenanceNode => Boolean(n))
+    .filter((n) => n.playerId === playerId);
+
+  const PRIMARY_KINDS = new Set<ProvenanceKind>([
+    'Died',
+    'WinAlert',
+    'Survived',
+    'DeferredTrigger',
+    'EmptyHouseMiss',
+    'BuffConsumed',
+  ]);
+  const SECONDARY_KINDS = new Set<ProvenanceKind>([
+    'InspectResult',
+    'InHouse',
+    'HousePull',
+    'Drugged',
+    'DesignatedWorker',
+    'KillClaim',
+    'SaveClaim',
+    'LinkPair',
+  ]);
+
+  let roots = allForPlayer.filter(
+    (n) =>
+      PRIMARY_KINDS.has(n.kind) ||
+      (n.kind === 'GroundFact' && n.summary.startsWith('DM-Override')),
+  );
+  if (roots.length === 0) {
+    roots = allForPlayer.filter((n) => SECONDARY_KINDS.has(n.kind));
+  }
+  if (roots.length === 0) {
+    roots = allForPlayer;
+  }
+
   const visited = new Set<string>();
-  const stack = [...roots];
+  const stack = roots.map((r) => r.id);
 
   while (stack.length > 0) {
     const id = stack.pop()!;
@@ -687,4 +723,29 @@ export function sliceProvenanceForPlayer(
         k === 'Died' || k === 'Survived' || k === 'WinAlert' ? 1 : 0;
       return rank(a.kind) - rank(b.kind);
     });
+}
+
+export function getCausalSpotlightForPlayer(
+  result: EvaluationResult,
+  playerId: string,
+): { readonly edgeIds: ReadonlySet<string>; readonly playerIds: ReadonlySet<string> } {
+  const chain = sliceProvenanceForPlayer(result, playerId);
+  const edgeIds = new Set<string>();
+  const playerIds = new Set<string>([playerId]);
+
+  for (const node of chain) {
+    if (node.playerId) playerIds.add(node.playerId);
+    if (node.houseId) playerIds.add(node.houseId);
+    if (node.kind === 'GroundFact' && node.factId) {
+      const edgeId = `edge_${node.factId}`;
+      edgeIds.add(edgeId);
+      const edge = result.edges.find((e) => e.id === edgeId);
+      if (edge) {
+        playerIds.add(edge.fromPlayerId);
+        edge.toTargetIds.forEach((tid) => playerIds.add(tid));
+      }
+    }
+  }
+
+  return { edgeIds, playerIds };
 }

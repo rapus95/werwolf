@@ -16,6 +16,11 @@ export type FilterContext = {
   readonly designatedWorkerId?: string;
 };
 
+export type SchedulerOptions = {
+  readonly callDeadRoles?: boolean;
+  readonly wakeOrder?: readonly string[];
+};
+
 export function nextPhaseTime(current: PhaseTime): PhaseTime {
   if (current.day <= 0) {
     return { day: 1, stage: 'Night' };
@@ -162,12 +167,15 @@ export function computePhasePrompts(
   log: readonly GroundFact[],
   ir: CompiledProgram,
   result: EvaluationResult,
+  options?: SchedulerOptions,
 ): readonly ScheduledPrompt[] {
   const { stage, day } = result.currentPhase;
   if (stage !== 'Night' && stage !== 'Junkie' && stage !== 'Day') {
     return [];
   }
 
+  const callDeadRoles = options?.callDeadRoles ?? true;
+  const wakeOrder = options?.wakeOrder;
   const targetPhaseKind: PromptDef['at']['phase'] =
     stage === 'Night' ? 'night' : stage === 'Junkie' ? 'junkie' : 'day';
 
@@ -197,8 +205,17 @@ export function computePhasePrompts(
   };
 
   const buckets = new Map<string, PromptBucket>();
+  const allRolesInGame = new Set<string>();
+  const livingHoldersByRole = new Map<string, number>();
 
   for (const player of result.players) {
+    for (const roleId of player.roles) {
+      allRolesInGame.add(roleId);
+      if (player.alive) {
+        livingHoldersByRole.set(roleId, (livingHoldersByRole.get(roleId) ?? 0) + 1);
+      }
+    }
+
     if (!player.alive) continue;
     for (const roleId of player.roles) {
       const roleDef = ir.roles[roleId];
@@ -283,7 +300,6 @@ export function computePhasePrompts(
       }
     }
 
-    // Spatial UI helpers: who glows as moving subject or pull anchor
     const subjectPlayerId =
       b.prompt.spatial === 'move_designated'
         ? b.actor.designatedWorkerId
@@ -319,7 +335,75 @@ export function computePhasePrompts(
     });
   }
 
-  return scheduled.sort(
-    (a, b) => a.prompt.at.order - b.prompt.at.order || a.actorId.localeCompare(b.actorId),
-  );
+  // Ephemeral Night Subphases for dead roles (when callDeadRoles == true, default)
+  if (stage === 'Night' && callDeadRoles) {
+    for (const roleId of allRolesInGame) {
+      if ((livingHoldersByRole.get(roleId) ?? 0) > 0) continue;
+      const roleDef = ir.roles[roleId];
+      if (!roleDef) continue;
+
+      const nightPrompts = roleDef.prompts.filter(
+        (p) => p.at.phase === 'night' && p.cadence.kind !== 'on_drugs',
+      );
+      if (nightPrompts.length === 0) continue;
+
+      // Avoid emitting group bluff if another role in the same group is still alive and scheduled
+      const primaryPrompt = nightPrompts[0]!;
+      if (
+        primaryPrompt.scope.kind === 'group' &&
+        scheduled.some((sp) => sp.promptId === primaryPrompt.id)
+      ) {
+        continue;
+      }
+
+      if (primaryPrompt.cadence.kind === 'every') {
+        const { interval, from } = primaryPrompt.cadence;
+        if (day < from || (day - from) % interval !== 0) continue;
+      } else if (primaryPrompt.cadence.kind === 'once') {
+        if (day < primaryPrompt.cadence.from) continue;
+      }
+
+      const bluffPromptId = `bluff_${roleId}`;
+      const loggedBluff = log.find(
+        (f): f is GroundFact & { kind: 'ActionLogged' } =>
+          f.kind === 'ActionLogged' &&
+          f.at.day === day &&
+          f.at.stage === 'Night' &&
+          f.promptId === bluffPromptId &&
+          f.actorId === '__dead__',
+      );
+
+      scheduled.push({
+        promptId: bluffPromptId,
+        roleId,
+        prompt: {
+          ...primaryPrompt,
+          id: bluffPromptId,
+          label: `💀 ${roleDef.name} (tot — zum Schein aufrufen)`,
+          select: { min: 0, max: 0, pool: 'alive' },
+          hint: { kind: 'none' },
+          spatial: 'none',
+        },
+        actorId: '__dead__',
+        actorIds: [],
+        at: result.currentPhase,
+        allowedTargetIds: [],
+        reactive: false,
+        isDeadBluff: true,
+        completed: Boolean(loggedBluff),
+        skipped: loggedBluff?.skipped,
+      });
+    }
+  }
+
+  return scheduled.sort((a, b) => {
+    if (wakeOrder && wakeOrder.length > 0 && stage === 'Night') {
+      const idxA = wakeOrder.indexOf(a.roleId);
+      const idxB = wakeOrder.indexOf(b.roleId);
+      const rankA = idxA >= 0 ? idxA : 10_000 + a.prompt.at.order;
+      const rankB = idxB >= 0 ? idxB : 10_000 + b.prompt.at.order;
+      if (rankA !== rankB) return rankA - rankB;
+    }
+    return a.prompt.at.order - b.prompt.at.order || a.actorId.localeCompare(b.actorId);
+  });
 }

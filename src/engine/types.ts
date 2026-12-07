@@ -102,6 +102,7 @@ export type ProvenanceNode = {
   readonly id: string;
   readonly kind: ProvenanceKind;
   readonly stratum?: number;
+  readonly factId?: string;
   readonly at: PhaseTime;
   readonly playerId?: string;
   readonly houseId?: string;
@@ -155,6 +156,7 @@ export type ScheduledPrompt = {
   readonly dmHintText?: string;
   readonly speculativeVictims?: readonly string[];
   readonly completed: boolean;
+  readonly isDeadBluff?: boolean;
   readonly loggedTargetIds?: readonly string[];
   readonly skipped?: boolean;
 };

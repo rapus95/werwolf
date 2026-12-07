@@ -1,28 +1,33 @@
 import { loadPersistedState, persistHouseRules, persistLog } from '../storage/idb.ts';
 import {
-  addCardToDeck,
   addPlayer,
+  addRoleFromCatalog,
   advancePhase,
   applyDMOverride,
   assignRole,
+  assignSlotToPlayer,
   clearDeck,
   commitCurrentPrompt,
   commitLynchVotes,
   commitSpatialDrop,
   createInitialStore,
+  decrementDeckSlot,
   deleteFactById,
   getActivePrompt,
+  incrementDeckSlot,
   loadFreiburgDeckPreset,
   loadFreiburgExamplePreset,
-  removeCardFromDeck,
-  removePlayer,
+  mergeCatalogRoleIntoSlot,
+  moveWakeOrderRole,
   removeRole,
+  removePlayer,
   resetGame,
   selectPrompt,
   setSetupStep,
   skipCurrentPrompt,
   startGame,
   swapTwoSeats,
+  toggleCallDeadRoles,
   toggleLynchTarget,
   toggleTargetSelection,
   undoLastFact,
@@ -34,7 +39,7 @@ import { renderActionBar } from './actionBar.ts';
 import { renderCircleSvg } from './circleSvg.ts';
 import { renderDslView } from './dslView.ts';
 import { renderLogView } from './logView.ts';
-import { renderProvenanceDrawer } from './provenanceDrawer.ts';
+import { renderProvenancePanel } from './provenanceDrawer.ts';
 
 function esc(str: string): string {
   return str
@@ -87,7 +92,6 @@ export function mountApp(root: HTMLElement): void {
         }
 
         <main class="main-area" id="main-area"></main>
-        <div class="drawer-root" id="drawer-root"></div>
       </div>
     `;
 
@@ -99,7 +103,6 @@ export function mountApp(root: HTMLElement): void {
     });
 
     const mainEl = root.querySelector<HTMLElement>('#main-area')!;
-    const drawerEl = root.querySelector<HTMLElement>('#drawer-root')!;
 
     if (state.activeTab === 'circle') {
       mainEl.innerHTML = `
@@ -114,11 +117,21 @@ export function mountApp(root: HTMLElement): void {
 
       renderCircleSvg(circlePane, state, activePrompt, {
         onSelectPlayer: (playerId) => {
+          if (state.inspectedPlayerId) {
+            update(
+              {
+                ...state,
+                inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
+              },
+              { saveLog: false },
+            );
+            return;
+          }
           if (isSetup) {
             update({ ...state, selectedSetupPlayerId: playerId }, { saveLog: false });
             return;
           }
-          if (activePrompt) {
+          if (activePrompt && !activePrompt.isDeadBluff) {
             if (activePrompt.allowedTargetIds.includes(playerId)) {
               update(
                 toggleTargetSelection(state, playerId, activePrompt.prompt.select.max),
@@ -137,46 +150,69 @@ export function mountApp(root: HTMLElement): void {
           update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
         },
         onInspectPlayer: (playerId) => {
-          update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
+          update(
+            {
+              ...state,
+              inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
+            },
+            { saveLog: false },
+          );
         },
         onSwapSeats: (a, b) => {
           update(swapTwoSeats(state, a, b));
         },
-        onDropRoleOnPlayer: (playerId, roleId) => {
-          update(assignRole(state, playerId, roleId));
+        onDropSlotOnPlayer: (playerId, slotId) => {
+          update(assignSlotToPlayer(state, playerId, slotId));
         },
         onSpatialDrop: (targetId, commitImmediately) => {
           update(commitSpatialDrop(state, targetId, commitImmediately));
         },
       });
 
-      renderActionBar(sidebarPane, state, activePrompt, {
-        onSetSetupStep: (step) => update(setSetupStep(state, step), { saveLog: false }),
-        onAddCardToDeck: (roleId) => update(addCardToDeck(state, roleId), { saveLog: false }),
-        onRemoveCardFromDeck: (roleId) => update(removeCardFromDeck(state, roleId), { saveLog: false }),
-        onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
-        onClearDeck: () => update(clearDeck(state), { saveLog: false }),
-        onAddPlayer: (name) => update(addPlayer(state, name)),
-        onRemovePlayer: (id) => update(removePlayer(state, id)),
-        onSelectSetupPlayer: (id) =>
-          update({ ...state, selectedSetupPlayerId: id }, { saveLog: false }),
+      const showingInspector = renderProvenancePanel(sidebarPane, state, {
+        onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
+        onDMOverride: (action, targetId, reason, tag) =>
+          update(applyDMOverride(state, action, targetId, reason, tag)),
         onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
         onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
-        onLoadPreset: () => update(loadFreiburgExamplePreset(state)),
-        onResetGame: () => update(resetGame(state)),
-        onStartGame: () => update(startGame(state)),
-        onAdvancePhase: () => update(advancePhase(state)),
-        onUndo: () => update(undoLastFact(state)),
-        onSelectPrompt: (key) => update(selectPrompt(state, key), { saveLog: false }),
-        onToggleTarget: (tId, max) =>
-          update(toggleTargetSelection(state, tId, max), { saveLog: false }),
-        onCommitPrompt: () => update(commitCurrentPrompt(state)),
-        onSkipPrompt: () => update(skipCurrentPrompt(state)),
-        onToggleLynch: (tId) => update(toggleLynchTarget(state, tId), { saveLog: false }),
-        onCommitLynch: () => update(commitLynchVotes(state)),
-        onSkipLynch: () => update(commitLynchVotes(state, [])),
-        onInspectPlayer: (pId) => update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
       });
+
+      if (!showingInspector) {
+        renderActionBar(sidebarPane, state, activePrompt, {
+          onSetSetupStep: (step) => update(setSetupStep(state, step), { saveLog: false }),
+          onAddRoleFromCatalog: (roleId) =>
+            update(addRoleFromCatalog(state, roleId), { saveLog: false }),
+          onIncrementSlot: (slotId) => update(incrementDeckSlot(state, slotId), { saveLog: false }),
+          onDecrementSlot: (slotId) => update(decrementDeckSlot(state, slotId), { saveLog: false }),
+          onMergeRoleIntoSlot: (roleId, slotId) =>
+            update(mergeCatalogRoleIntoSlot(state, roleId, slotId), { saveLog: false }),
+          onMoveWakeRole: (roleId, delta) =>
+            update(moveWakeOrderRole(state, roleId, delta), { saveLog: false }),
+          onToggleCallDeadRoles: () => update(toggleCallDeadRoles(state), { saveLog: false }),
+          onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
+          onClearDeck: () => update(clearDeck(state), { saveLog: false }),
+          onAddPlayer: (name) => update(addPlayer(state, name)),
+          onRemovePlayer: (id) => update(removePlayer(state, id)),
+          onSelectSetupPlayer: (id) =>
+            update({ ...state, selectedSetupPlayerId: id }, { saveLog: false }),
+          onAssignSlotToPlayer: (pId, slotId) => update(assignSlotToPlayer(state, pId, slotId)),
+          onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
+          onLoadPreset: () => update(loadFreiburgExamplePreset(state)),
+          onResetGame: () => update(resetGame(state)),
+          onStartGame: () => update(startGame(state)),
+          onAdvancePhase: () => update(advancePhase(state)),
+          onUndo: () => update(undoLastFact(state)),
+          onSelectPrompt: (key) => update(selectPrompt(state, key), { saveLog: false }),
+          onToggleTarget: (tId, max) =>
+            update(toggleTargetSelection(state, tId, max), { saveLog: false }),
+          onCommitPrompt: () => update(commitCurrentPrompt(state)),
+          onSkipPrompt: () => update(skipCurrentPrompt(state)),
+          onToggleLynch: (tId) => update(toggleLynchTarget(state, tId), { saveLog: false }),
+          onCommitLynch: () => update(commitLynchVotes(state)),
+          onSkipLynch: () => update(commitLynchVotes(state, [])),
+          onInspectPlayer: (pId) => update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
+        });
+      }
     } else if (state.activeTab === 'log') {
       renderLogView(mainEl, state, {
         onDeleteFact: (factId) => update(deleteFactById(state, factId)),
@@ -188,14 +224,6 @@ export function mountApp(root: HTMLElement): void {
           update(updateHouseRules(state, src), { saveLog: false, saveRules: true }),
       });
     }
-
-    renderProvenanceDrawer(drawerEl, state, {
-      onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
-      onDMOverride: (action, targetId, reason, tag) =>
-        update(applyDMOverride(state, action, targetId, reason, tag)),
-      onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
-      onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
-    });
   };
 
   render();
