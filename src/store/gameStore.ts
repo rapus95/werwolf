@@ -49,38 +49,48 @@ function makeSlotId(roles: readonly string[]): string {
   return `slot_${roles.join('+')}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function isNightActiveRole(ir: CompiledProgram, roleId: string): boolean {
+function isNightActiveOrRevealRole(ir: CompiledProgram, roleId: string): boolean {
   const roleDef = ir.roles[roleId];
   if (!roleDef) return false;
+  if (ir.wakeOrder.active.includes(roleId) || ir.wakeOrder.revealOnly.includes(roleId)) {
+    return true;
+  }
   return roleDef.prompts.some((p) => p.at.phase === 'night' && p.cadence.kind !== 'on_drugs');
 }
 
-function defaultNightOrderForRole(ir: CompiledProgram, roleId: string): number {
+function canonicalOrderRank(ir: CompiledProgram, roleId: string): number {
+  const activeIdx = ir.wakeOrder.active.indexOf(roleId);
+  if (activeIdx >= 0) return activeIdx;
+  const revIdx = ir.wakeOrder.revealOnly.indexOf(roleId);
+  if (revIdx >= 0) return 1000 + revIdx;
   const roleDef = ir.roles[roleId];
-  if (!roleDef) return 999;
+  if (!roleDef) return 9999;
   const orders = roleDef.prompts
     .filter((p) => p.at.phase === 'night' && p.cadence.kind !== 'on_drugs')
     .map((p) => p.at.order);
-  return orders.length > 0 ? Math.min(...orders) : 999;
+  return orders.length > 0 ? 500 + Math.min(...orders) : 900;
 }
 
-function syncWakeOrder(
+function slotOrderRank(ir: CompiledProgram, slot: DeckSlot): number {
+  return Math.min(...slot.roles.map((r) => canonicalOrderRank(ir, r)));
+}
+
+function deriveWakeOrderFromDeck(
   ir: CompiledProgram,
   deck: readonly DeckSlot[],
-  currentOrder: readonly string[],
 ): readonly string[] {
-  const needed = new Set<string>();
+  const seen = new Set<string>();
+  const order: string[] = [];
   for (const slot of deck) {
     if (slot.count <= 0) continue;
     for (const rId of slot.roles) {
-      if (isNightActiveRole(ir, rId)) needed.add(rId);
+      if (isNightActiveOrRevealRole(ir, rId) && !seen.has(rId)) {
+        seen.add(rId);
+        order.push(rId);
+      }
     }
   }
-  const kept = currentOrder.filter((rId) => needed.has(rId));
-  const missing = Array.from(needed)
-    .filter((rId) => !kept.includes(rId))
-    .sort((a, b) => defaultNightOrderForRole(ir, a) - defaultNightOrderForRole(ir, b));
-  return [...kept, ...missing];
+  return order;
 }
 
 export function getActivePrompt(state: StoreState): ScheduledPrompt | null {
@@ -129,7 +139,7 @@ export function createInitialStore(
 ): StoreState {
   const ir = loadBuiltinProgram(customHouseRules);
   const cache = createEvaluationCache();
-  const wakeOrder = syncWakeOrder(ir, setupDeck, []);
+  const wakeOrder = deriveWakeOrderFromDeck(ir, setupDeck);
   const base: StoreState = {
     log: initialLog,
     customHouseRules,
@@ -166,12 +176,22 @@ export function addRoleFromCatalog(state: StoreState, roleId: string): StoreStat
       s.id === existing.id ? { ...s, count: s.count + 1 } : s,
     );
   } else {
-    nextDeck = [
-      ...state.setupDeck,
-      { id: makeSlotId([roleId]), roles: [roleId], count: 1 },
-    ];
+    const newSlot: DeckSlot = { id: makeSlotId([roleId]), roles: [roleId], count: 1 };
+    const newRank = canonicalOrderRank(state.ir, roleId);
+    const insertIdx = state.setupDeck.findIndex(
+      (s) => slotOrderRank(state.ir, s) > newRank,
+    );
+    if (insertIdx < 0) {
+      nextDeck = [...state.setupDeck, newSlot];
+    } else {
+      nextDeck = [
+        ...state.setupDeck.slice(0, insertIdx),
+        newSlot,
+        ...state.setupDeck.slice(insertIdx),
+      ];
+    }
   }
-  const wakeOrder = syncWakeOrder(state.ir, nextDeck, state.wakeOrder);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
     ...state,
     setupDeck: nextDeck,
@@ -195,7 +215,7 @@ export function decrementDeckSlot(state: StoreState, slotId: string): StoreState
   const nextDeck = state.setupDeck
     .map((s) => (s.id === slotId ? { ...s, count: s.count - 1 } : s))
     .filter((s) => s.count > 0);
-  const wakeOrder = syncWakeOrder(state.ir, nextDeck, state.wakeOrder);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
     ...state,
     setupDeck: nextDeck,
@@ -214,7 +234,7 @@ export function mergeCatalogRoleIntoSlot(
     if (slot.roles.includes(roleId)) return slot;
     return { ...slot, roles: [...slot.roles, roleId] };
   });
-  const wakeOrder = syncWakeOrder(state.ir, nextDeck, state.wakeOrder);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
     ...state,
     setupDeck: nextDeck,
@@ -223,23 +243,48 @@ export function mergeCatalogRoleIntoSlot(
   });
 }
 
+export function reorderDeckSlot(
+  state: StoreState,
+  fromSlotId: string,
+  toSlotId: string,
+): StoreState {
+  if (fromSlotId === toSlotId) return state;
+  const fromIdx = state.setupDeck.findIndex((s) => s.id === fromSlotId);
+  const toIdx = state.setupDeck.findIndex((s) => s.id === toSlotId);
+  if (fromIdx < 0 || toIdx < 0) return state;
+
+  const nextDeck = [...state.setupDeck];
+  const [moved] = nextDeck.splice(fromIdx, 1);
+  nextDeck.splice(toIdx, 0, moved!);
+
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
+  return recomputeStore({
+    ...state,
+    setupDeck: nextDeck,
+    wakeOrder,
+    lastNotice: 'Reihenfolge im Deck verschoben.',
+  });
+}
+
+export function moveDeckSlot(
+  state: StoreState,
+  slotId: string,
+  delta: -1 | 1,
+): StoreState {
+  const idx = state.setupDeck.findIndex((s) => s.id === slotId);
+  const targetIdx = idx + delta;
+  if (idx < 0 || targetIdx < 0 || targetIdx >= state.setupDeck.length) return state;
+  return reorderDeckSlot(state, slotId, state.setupDeck[targetIdx]!.id);
+}
+
 export function moveWakeOrderRole(
   state: StoreState,
   roleId: string,
   delta: -1 | 1,
 ): StoreState {
-  const idx = state.wakeOrder.indexOf(roleId);
-  const targetIdx = idx + delta;
-  if (idx < 0 || targetIdx < 0 || targetIdx >= state.wakeOrder.length) return state;
-  const next = [...state.wakeOrder];
-  const tmp = next[targetIdx]!;
-  next[targetIdx] = next[idx]!;
-  next[idx] = tmp;
-  return recomputeStore({
-    ...state,
-    wakeOrder: next,
-    lastNotice: `Aufwachreihenfolge angepasst.`,
-  });
+  const slot = state.setupDeck.find((s) => s.roles.includes(roleId));
+  if (!slot) return state;
+  return moveDeckSlot(state, slot.id, delta);
 }
 
 export function toggleCallDeadRoles(state: StoreState): StoreState {
@@ -265,8 +310,8 @@ export function loadFreiburgDeckPreset(state: StoreState): StoreState {
   const deck: DeckSlot[] = [
     { id: 'slot_dealer', roles: ['Drogendealer'], count: 1 },
     { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
-    { id: 'slot_dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
     { id: 'slot_guard', roles: ['Guard'], count: 1 },
+    { id: 'slot_dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
     { id: 'slot_zuhaelter', roles: ['Zuhaelter'], count: 1 },
     { id: 'slot_vampir', roles: ['Vampir'], count: 2 },
     { id: 'slot_werwolf', roles: ['Werwolf'], count: 2 },
@@ -275,7 +320,7 @@ export function loadFreiburgDeckPreset(state: StoreState): StoreState {
     { id: 'slot_seher', roles: ['Seher'], count: 1 },
     { id: 'slot_inquisitor', roles: ['Inquisitor'], count: 1 },
   ];
-  const wakeOrder = syncWakeOrder(state.ir, deck, []);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, deck);
   return recomputeStore({
     ...state,
     setupDeck: deck,
@@ -424,27 +469,27 @@ export function removeRole(state: StoreState, playerId: string, roleId: string):
 export function loadFreiburgExamplePreset(state: StoreState): StoreState {
   const preset: readonly [string, readonly string[]][] = [
     ['Dealer', ['Drogendealer']],
+    ['Paulina', ['Gerber', 'Amor']],
+    ['Tom', ['Guard']],
     ['Sina', ['Dorfmatratze']],
     ['Zoe', ['Zuhaelter']],
     ['Vanessa', ['Vampir']],
     ['Lukas', ['Werwolf']],
     ['Sabrina', ['Hexe']],
-    ['Tom', ['Guard']],
     ['Esther', ['Seher']],
-    ['Paulina', ['Gerber', 'Amor']],
     ['Inq', ['Inquisitor']],
   ];
 
   const deck: DeckSlot[] = [
     { id: 'slot_dealer', roles: ['Drogendealer'], count: 1 },
+    { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
+    { id: 'slot_guard', roles: ['Guard'], count: 1 },
     { id: 'slot_dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
     { id: 'slot_zuhaelter', roles: ['Zuhaelter'], count: 1 },
     { id: 'slot_vampir', roles: ['Vampir'], count: 1 },
     { id: 'slot_werwolf', roles: ['Werwolf'], count: 1 },
     { id: 'slot_hexe', roles: ['Hexe'], count: 1 },
-    { id: 'slot_guard', roles: ['Guard'], count: 1 },
     { id: 'slot_seher', roles: ['Seher'], count: 1 },
-    { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
     { id: 'slot_inquisitor', roles: ['Inquisitor'], count: 1 },
   ];
 
@@ -473,7 +518,7 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
     }
   }
 
-  const wakeOrder = syncWakeOrder(state.ir, deck, []);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, deck);
   return recomputeStore({
     ...state,
     log: facts,
@@ -589,8 +634,9 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
   const prompt = getActivePrompt(state);
   if (!prompt) return state;
 
-  const targets = prompt.isDeadBluff ? [] : state.selectedTargetIds;
-  if (!prompt.isDeadBluff && targets.length < prompt.prompt.select.min) {
+  const isEphemeral = Boolean(prompt.isDeadBluff || prompt.isRevealOnly);
+  const targets = isEphemeral ? [] : state.selectedTargetIds;
+  if (!isEphemeral && targets.length < prompt.prompt.select.min) {
     return {
       ...state,
       lastNotice: `Mindestens ${prompt.prompt.select.min} Ziel(e) wählen.`,
@@ -607,7 +653,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     actorId: prompt.actorId,
     effectType: prompt.prompt.emit,
     targetIds: [...targets],
-    skipped: prompt.isDeadBluff || targets.length === 0,
+    skipped: isEphemeral || targets.length === 0,
   };
 
   const nextState = recomputeStore({
@@ -616,7 +662,9 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     selectedTargetIds: [],
     lastNotice: prompt.isDeadBluff
       ? `${prompt.roleId} (Schein-Aufruf) weiter.`
-      : `${prompt.prompt.emit} geloggt.`,
+      : prompt.isRevealOnly
+        ? `${prompt.roleId} gemerkt.`
+        : `${prompt.prompt.emit} geloggt.`,
   });
 
   const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);

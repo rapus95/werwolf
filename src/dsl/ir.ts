@@ -190,6 +190,11 @@ export type RoleDef = {
   readonly packId: string;
 };
 
+export type WakeOrderDef = {
+  readonly active: readonly string[];
+  readonly revealOnly: readonly string[];
+};
+
 export type PackIR = {
   readonly id: string;
   readonly layer: RuleLayer;
@@ -199,6 +204,7 @@ export type PackIR = {
   readonly bundles: readonly BundleDef[];
   readonly roles: readonly RoleDef[];
   readonly rules: readonly RuleDef[];
+  readonly wakeOrder?: WakeOrderDef;
 };
 
 export type CompiledProgram = {
@@ -207,6 +213,7 @@ export type CompiledProgram = {
   readonly bundles: Readonly<Record<string, BundleDef>>;
   readonly roles: Readonly<Record<string, RoleDef>>;
   readonly rules: readonly RuleDef[];
+  readonly wakeOrder: WakeOrderDef;
   readonly packs: readonly PackIR[];
   readonly errors: readonly DslDiagnostic[];
   readonly ambiguities: readonly AmbiguityDiagnostic[];

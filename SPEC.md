@@ -1,4 +1,4 @@
-# Stuhlkreis — Architektur- & DSL-Spezifikation (v0.2)
+# Stuhlkreis — Architektur- & DSL-Spezifikation (v0.4)
 
 **Stuhlkreis** ist eine lokale, offline-fähige PWA als Spielleiter-Assistent (DM-Assistent) für Werwolf- und Social-Deduction-Runden im Sitzkreis.
 
@@ -14,7 +14,8 @@
      - **Stratum 3 (Claims, Defenses & `originDay`-Resolution):** Expansion über `TargetMode` (`ByHouse`, `ByOwner`, `ByPlayer`, `ByLocation`), `intrinsic_defense` (`VampireImmunity`) und deterministische Nacht-Evaluationsreihenfolge: **Position (`InHouse`/`Pull`) → Angriffe (`WolfAttack`/`VampireBite`) → Heilungen & Guard (`WitchHeal`/`GuardHouse`) → Hexen-Gift (`WitchPoison`)**. Alle Claims und Defenses desselben Nacht-Zyklus (`originDay == k`) werden gegeneinander aufgelöst, sodass `WitchHeal` und `GuardHouse` auch verzögerte `PostVote`-Bisse abfangen.
      - **Stratum 4 (Phasen-Ausführung & Fixpunkt-Kaskaden):** `Dawn(k)`, `Day(k)` (z. B. Inquisitor-„Brenn!“), `Vote(k)` (mit `VoteQuota`, Gerber-Siegprüfung) und `PostVote(k)` (Vampirbisse) mit monotoner Fixpunkt-Schleife über `LoverEdge`.
    - **Striktes Backtracking & Diagramm-Spotlight:** `sliceProvenanceForPlayer` startet exakt bei den entscheidenden Ergebnis-Knoten einer Person und verfolgt strikt deren `parents` (ohne fremde Fakten). `getCausalSpotlightForPlayer` blendet im Stuhlkreis alle nicht-kausalen Pfeile auf ~7 % Transparenz ab, während der Inspektor nicht-blockierend daneben sichtbar bleibt.
-   - **Ephemere Nacht-Subphasen & Setup-Konfiguration:** Das Setup trennt Katalog (`Tap` → ins Deck, `Drag` auf Deck-Karte → Kombi-Rolle mergen) von Deck-Slots (`Tap` → `+1`, `Slide-Away` → `−1`) und konfigurierbarer Aufwachreihenfolge inkl. `callDeadRoles` (Default `true`: tote Rollen werden nachts zum Schein weiter aufgerufen).
+   - **`.kreis`-Aufwachreihenfolge (`wake_order`) & Smart-Merge-Skip:** Packs können eine Default-Order (`active: [...]`, `reveal_only: [...]`) definieren (`core < pack < houserule`). Rollen in `reveal_only` (`Jaeger`, `Gerber`, `Inquisitor`) wachen nur in **Nacht 1** zum Rollen-Kennenlernen am Ende auf; liegt eine `reveal_only`-Rolle als Kombi-Slot auf derselben Person wie eine aktive Nacht-1-Rolle (z. B. `Gerber + Amor`), entfällt der separate Kennenlern-Aufruf automatisch.
+   - **Touch-Setup, Outline-Highlights & Smartphone-Stuhlkreis:** Das Setup kombiniert Katalog (`Tap` → ins Deck, `Drag` oder `⊕` → Kombi-Rolle mergen) mit einem einheitlichen vertikalen Deck+Order-Feld (`Swipe-Rechts` → `+1`, `Swipe-Links` → `−1`, vertikaler `Drag` → Aufwachreihenfolge, Toggle `callDeadRoles`, klickbares `Konflikte`-Badge zur DSL-Diagnose). Der SVG-Stuhlkreis (`540×540`, unter `820px` sticky) markiert aktive/designierte/inspizierte Sitze ausschließlich per **Outline**, während Pfeile farblich nach Bedeutung codiert sind (Gelb = Besuch, Pink = Drogen, Grün = Heilung/Guard, Rot = Angriff, Cyan = Scan, Violett = Paar/Zuhälter).
 3. **Geschichtetes Multiple Dispatch in `.kreis` (`core < pack < houserule`):**
    - Vier symmetrische 2-stellige Multi-Methoden: `resolve`, `reroute`, `inspect`, `on_drugs`.
    - Jede `role` wird automatisch als `struct <RoleName> <: Role` ins Typsystem eingetragen — damit dispatchen `on_drugs`-Regeln ohne Sonderfall über dieselbe Julia-Spezifitätstabelle und dieselbe statische `AmbiguousMethodError`-Prüfung.
@@ -71,4 +72,9 @@ role <RoleName> [with Bundle1, ...] {
 rule resolve(<KillType>, <DefenseType>) => Blocked("...") | Pierced("...") | SacrificeDefender("...") | CollateralDefender("...")
 rule inspect(<LensType>, <AuraType>) => AuraSignal(<sig>, "<label>", "<reason>")
 rule on_drugs(<RoleType>, <DrugType>) => GrantPrompt(<id>, "...") | GrantPrompts(<id1>, <id2>, "...") | GrantBuff(<Buff>, "...") | GrantPhaseMod(<Mod>, <Val>, "...") | Announce("<text>", "...")
+
+wake_order {
+  active: [Drogendealer, Amor, ...]
+  reveal_only: [Jaeger, Gerber, Inquisitor]
+}
 ```

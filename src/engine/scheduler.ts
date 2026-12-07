@@ -175,7 +175,11 @@ export function computePhasePrompts(
   }
 
   const callDeadRoles = options?.callDeadRoles ?? true;
-  const wakeOrder = options?.wakeOrder;
+  const effectiveWakeOrder =
+    options?.wakeOrder && options.wakeOrder.length > 0
+      ? options.wakeOrder
+      : [...ir.wakeOrder.active, ...ir.wakeOrder.revealOnly];
+
   const targetPhaseKind: PromptDef['at']['phase'] =
     stage === 'Night' ? 'night' : stage === 'Junkie' ? 'junkie' : 'day';
 
@@ -248,7 +252,7 @@ export function computePhasePrompts(
     }
   }
 
-  const scheduled: ScheduledPrompt[] = [];
+  let scheduled: ScheduledPrompt[] = [];
 
   for (const b of buckets.values()) {
     if (!isGuardSatisfied(b.prompt, b.actor)) continue;
@@ -335,7 +339,84 @@ export function computePhasePrompts(
     });
   }
 
-  // Ephemeral Night Subphases for dead roles (when callDeadRoles == true, default)
+  // Night 1 reveal_only roles (e.g., Jaeger, Gerber, Inquisitor) with smart merge-skip
+  if (stage === 'Night' && day === 1) {
+    const revealSet = new Set(ir.wakeOrder.revealOnly);
+    for (const rId of revealSet) {
+      const holders = result.players.filter((p) => p.roles.includes(rId));
+      if (holders.length === 0) continue;
+      const roleDef = ir.roles[rId];
+      if (!roleDef) continue;
+
+      const pairedNotes: string[] = [];
+      let allHoldersAlreadyWoken = true;
+
+      for (const h of holders) {
+        const pairedPromptIdx = scheduled.findIndex(
+          (sp) => !sp.isDeadBluff && !sp.isRevealOnly && sp.actorIds.includes(h.playerId),
+        );
+        if (pairedPromptIdx >= 0) {
+          pairedNotes.push(`${h.name} ist auch ${rId}`);
+          const targetSp = scheduled[pairedPromptIdx]!;
+          const mergeHint = `Kombi-Rolle: ${h.name} ist auch ${rId} (Aufwecken entfällt)`;
+          scheduled = scheduled.map((sp, i) =>
+            i === pairedPromptIdx
+              ? {
+                  ...sp,
+                  dmHintText: targetSp.dmHintText
+                    ? `${targetSp.dmHintText} · ${mergeHint}`
+                    : mergeHint,
+                }
+              : sp,
+          );
+        } else {
+          allHoldersAlreadyWoken = false;
+        }
+      }
+
+      if (allHoldersAlreadyWoken && pairedNotes.length > 0) {
+        continue;
+      }
+
+      const revealPromptId = `reveal_${rId}`;
+      const loggedReveal = log.find(
+        (f): f is GroundFact & { kind: 'ActionLogged' } =>
+          f.kind === 'ActionLogged' &&
+          f.at.day === 1 &&
+          f.at.stage === 'Night' &&
+          f.promptId === revealPromptId &&
+          f.actorId === '__reveal__',
+      );
+
+      scheduled.push({
+        promptId: revealPromptId,
+        roleId: rId,
+        prompt: {
+          id: revealPromptId,
+          label: `👁️ ${roleDef.name} zeigt sich dem DM (nur Nacht 1)`,
+          scope: { kind: 'self' },
+          at: { phase: 'night', order: 900 },
+          guard: 'always',
+          spatial: 'none',
+          select: { min: 0, max: 0, pool: 'alive' },
+          cadence: { kind: 'once', from: 1 },
+          emit: '',
+          hint: { kind: 'none' },
+        },
+        actorId: '__reveal__',
+        actorIds: holders.map((h) => h.playerId),
+        at: result.currentPhase,
+        allowedTargetIds: [],
+        reactive: false,
+        isRevealOnly: true,
+        dmHintText: `Einmaliges Kennen in Nacht 1: ${holders.map((h) => h.name).join(', ')}`,
+        completed: Boolean(loggedReveal),
+        skipped: loggedReveal?.skipped,
+      });
+    }
+  }
+
+  // Ephemeral Night Subphases for dead active roles (when callDeadRoles == true, default)
   if (stage === 'Night' && callDeadRoles) {
     for (const roleId of allRolesInGame) {
       if ((livingHoldersByRole.get(roleId) ?? 0) > 0) continue;
@@ -347,7 +428,6 @@ export function computePhasePrompts(
       );
       if (nightPrompts.length === 0) continue;
 
-      // Avoid emitting group bluff if another role in the same group is still alive and scheduled
       const primaryPrompt = nightPrompts[0]!;
       if (
         primaryPrompt.scope.kind === 'group' &&
@@ -397,9 +477,9 @@ export function computePhasePrompts(
   }
 
   return scheduled.sort((a, b) => {
-    if (wakeOrder && wakeOrder.length > 0 && stage === 'Night') {
-      const idxA = wakeOrder.indexOf(a.roleId);
-      const idxB = wakeOrder.indexOf(b.roleId);
+    if (effectiveWakeOrder.length > 0 && stage === 'Night') {
+      const idxA = effectiveWakeOrder.indexOf(a.roleId);
+      const idxB = effectiveWakeOrder.indexOf(b.roleId);
       const rankA = idxA >= 0 ? idxA : 10_000 + a.prompt.at.order;
       const rankB = idxB >= 0 ? idxB : 10_000 + b.prompt.at.order;
       if (rankA !== rankB) return rankA - rankB;

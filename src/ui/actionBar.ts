@@ -9,10 +9,13 @@ export type ActionBarCallbacks = {
   readonly onIncrementSlot: (slotId: string) => void;
   readonly onDecrementSlot: (slotId: string) => void;
   readonly onMergeRoleIntoSlot: (roleId: string, slotId: string) => void;
-  readonly onMoveWakeRole: (roleId: string, delta: -1 | 1) => void;
+  readonly onReorderDeckSlot: (fromSlotId: string, toSlotId: string) => void;
+  readonly onMoveDeckSlot: (slotId: string, delta: -1 | 1) => void;
   readonly onToggleCallDeadRoles: () => void;
   readonly onLoadFreiburgDeck: () => void;
   readonly onClearDeck: () => void;
+  readonly onOpenDslTab: () => void;
+  readonly onSetMergeTargetSlot: (slotId: string | null) => void;
   readonly onAddPlayer: (name: string) => void;
   readonly onRemovePlayer: (playerId: string) => void;
   readonly onSelectSetupPlayer: (playerId: string) => void;
@@ -45,6 +48,7 @@ export function renderActionBar(
   container: HTMLElement,
   state: StoreState,
   activePrompt: ScheduledPrompt | null,
+  mergeTargetSlotId: string | null,
   cb: ActionBarCallbacks,
 ): void {
   const { currentPhase, players, latestReport, voteQuota, morningAnnouncements } = state.evaluation;
@@ -56,8 +60,8 @@ export function renderActionBar(
     const allRoles = Object.values(state.ir.roles);
     const diagCount = state.ir.errors.length + state.ir.ambiguities.length;
     const totalDeckCards = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
+    const revealSet = new Set(state.ir.wakeOrder.revealOnly);
 
-    // Count how many players carry every role of each slot
     const assignedSlotCounts: Record<string, number> = {};
     for (const slot of state.setupDeck) {
       assignedSlotCounts[slot.id] = players.filter((p) =>
@@ -65,11 +69,15 @@ export function renderActionBar(
       ).length;
     }
 
+    const activeMergeSlot = mergeTargetSlotId
+      ? state.setupDeck.find((s) => s.id === mergeTargetSlotId) ?? null
+      : null;
+
     container.innerHTML = `
       <div class="panel-stack">
         <div class="setup-tabs">
           <button type="button" class="setup-tab ${state.setupStep === 'deck' ? 'is-active' : ''}" data-setup-step="deck">
-            1. Setup &amp; Deck (${totalDeckCards})
+            1. Deck &amp; Reihenfolge (${totalDeckCards})
           </button>
           <button type="button" class="setup-tab ${state.setupStep === 'seats' ? 'is-active' : ''}" data-setup-step="seats">
             2. Sitzkreis (${players.length})
@@ -82,25 +90,31 @@ export function renderActionBar(
           <section class="card">
             <div class="card-head">
               <h2>Rollen-Katalog</h2>
-              <span class="badge ${diagCount === 0 ? 'badge-ok' : 'badge-err'}">
-                ${diagCount === 0 ? '0 Konflikte' : `${diagCount} Fehler`}
-              </span>
+              <button type="button"
+                      class="badge-btn ${diagCount === 0 ? 'badge-ok' : 'badge-err'}"
+                      id="conflicts-pill-btn"
+                      title="Statische Prüfung der .kreis-DSL (Typ-Hierarchie &amp; Multiple-Dispatch-Ambiguitäten). Tippen zum Öffnen.">
+                ${diagCount === 0 ? '✓ 0 Konflikte' : `⚠ ${diagCount} Konflikte`}
+              </button>
             </div>
-            <p class="muted">Tap: ins Deck legen · Drag auf Deck-Karte: Kombi-Rolle mergen (z. B. Gerber + Amor).</p>
+            ${
+              activeMergeSlot
+                ? `<div class="dm-hint">⊕ Kombi-Modus für <strong>${esc(activeMergeSlot.roles.join(' + '))}</strong>: Tippe eine Rolle zum Mergen an (oder erneut ⊕ zum Abbrechen).</div>`
+                : `<p class="muted">Tap: ins Deck · Drag (oder ⊕): mit Deck-Slot zu Kombi-Rolle mergen.</p>`
+            }
             <div class="btn-row">
               <button type="button" class="btn btn-secondary btn-sm" id="load-freiburg-deck-btn">Freiburg-Deck</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="clear-deck-btn">Deck leeren</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="load-preset-btn">10er-Beispiel direkt</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="clear-deck-btn">Leeren</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="load-preset-btn">10er-Beispiel</button>
             </div>
             <div class="catalog-grid">
               ${allRoles
                 .map(
                   (r) => `
                 <button type="button"
-                        class="catalog-card"
+                        class="catalog-card ${activeMergeSlot ? 'is-merge-ready' : ''}"
                         draggable="true"
-                        data-catalog-role="${esc(r.id)}"
-                        style="--chip-color:${r.color}">
+                        data-catalog-role="${esc(r.id)}">
                   <span class="deck-icon">${esc(r.icon)}</span>
                   <span class="deck-name">${esc(r.name)}</span>
                 </button>`,
@@ -111,63 +125,45 @@ export function renderActionBar(
 
           <section class="card">
             <div class="card-head">
-              <h3>Runden-Deck (${totalDeckCards} Karten)</h3>
-              <span class="muted">Tap = +1 · Wegwischen = −1</span>
+              <h3>Runden-Deck &amp; Reihenfolge (${totalDeckCards})</h3>
+              <span class="muted">→ +1 · ← −1 · ↕ Sortieren</span>
             </div>
+            <label class="toggle-row">
+              <input type="checkbox" id="call-dead-roles-chk" ${state.callDeadRoles ? 'checked' : ''} />
+              <span>Tote Rollen weiter zum Schein aufrufen</span>
+            </label>
             ${
               state.setupDeck.length === 0
                 ? '<p class="muted">Noch keine Karten im Deck. Tippe oben im Katalog auf Rollen.</p>'
-                : `<div class="deck-grid">
+                : `<div class="deck-vertical-list" id="deck-vertical-list">
                     ${state.setupDeck
-                      .map((slot) => {
+                      .map((slot, idx) => {
                         const icons = slot.roles
                           .map((rId) => state.ir.roles[rId]?.icon ?? '🎭')
                           .join('');
                         const label = slot.roles.join(' + ');
-                        const primaryColor =
-                          state.ir.roles[slot.roles[0] ?? '']?.color ?? '#f59e0b';
+                        const isPureReveal = slot.roles.every((r) => revealSet.has(r));
+                        const isMergeSelected = mergeTargetSlotId === slot.id;
                         return `
-                        <div class="deck-card has-cards"
-                             data-deck-slot="${esc(slot.id)}"
-                             style="--chip-color:${primaryColor}">
+                        <div class="deck-row ${isPureReveal ? 'is-reveal-only' : ''} ${isMergeSelected ? 'is-merge-hover' : ''}"
+                             data-deck-slot="${esc(slot.id)}">
+                          <span class="deck-row-idx" title="Ziehen zum Sortieren">☰ ${idx + 1}.</span>
                           <span class="deck-icon">${esc(icons)}</span>
-                          <span class="deck-name" title="${esc(label)}">${esc(label)}</span>
+                          <span class="deck-row-name" title="${esc(label)}">
+                            ${esc(label)}
+                            ${isPureReveal ? '<small class="reveal-tag">👁️ N1</small>' : ''}
+                          </span>
                           <span class="deck-count">×${slot.count}</span>
-                          <button type="button" class="deck-minus" data-slot-minus="${esc(slot.id)}" title="−1">−</button>
+                          <div class="deck-row-btns">
+                            <button type="button" class="btn-mini ${isMergeSelected ? 'is-active' : ''}" data-slot-merge="${esc(slot.id)}" title="Rolle dazumergen">⊕</button>
+                            <button type="button" class="btn-mini" data-slot-minus="${esc(slot.id)}" title="−1">−</button>
+                            <button type="button" class="btn-mini" data-slot-up="${esc(slot.id)}" ${idx === 0 ? 'disabled' : ''} title="Hoch">↑</button>
+                            <button type="button" class="btn-mini" data-slot-down="${esc(slot.id)}" ${idx === state.setupDeck.length - 1 ? 'disabled' : ''} title="Runter">↓</button>
+                          </div>
                         </div>`;
                       })
                       .join('')}
                   </div>`
-            }
-          </section>
-
-          <section class="card">
-            <div class="card-head">
-              <h3>Aufwachreihenfolge (${state.wakeOrder.length})</h3>
-            </div>
-            <label class="toggle-row">
-              <input type="checkbox" id="call-dead-roles-chk" ${state.callDeadRoles ? 'checked' : ''} />
-              <span>Tote Rollen weiter zum Schein aufrufen (Default)</span>
-            </label>
-            ${
-              state.wakeOrder.length === 0
-                ? '<p class="muted">Nachtaktive Rollen erscheinen hier automatisch.</p>'
-                : `<ol class="wake-list">
-                    ${state.wakeOrder
-                      .map((rId, idx) => {
-                        const r = state.ir.roles[rId];
-                        return `
-                        <li class="wake-item">
-                          <span class="wake-idx">${idx + 1}.</span>
-                          <span class="wake-name">${esc(r?.icon ?? '🎭')} ${esc(rId)}</span>
-                          <div class="wake-btns">
-                            <button type="button" class="btn btn-ghost btn-sm" data-wake-up="${esc(rId)}" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                            <button type="button" class="btn btn-ghost btn-sm" data-wake-down="${esc(rId)}" ${idx === state.wakeOrder.length - 1 ? 'disabled' : ''}>↓</button>
-                          </div>
-                        </li>`;
-                      })
-                      .join('')}
-                  </ol>`
             }
           </section>
 
@@ -217,7 +213,7 @@ export function renderActionBar(
                     ${selectedPlayer.roles
                       .map((rId) => {
                         const r = state.ir.roles[rId];
-                        return `<button type="button" class="role-chip assigned" data-remove-role="${esc(rId)}" style="--chip-color:${r?.color ?? '#64748b'}">
+                        return `<button type="button" class="role-chip assigned" data-remove-role="${esc(rId)}">
                           ${esc(r?.icon ?? '🎭')} ${esc(rId)} ×
                         </button>`;
                       })
@@ -227,15 +223,13 @@ export function renderActionBar(
             }
             ${
               state.setupDeck.length === 0
-                ? '<p class="muted">Dein Runden-Deck ist leer. Lege unter „1. Setup &amp; Deck“ Karten an.</p>'
+                ? '<p class="muted">Dein Runden-Deck ist leer. Lege unter „1. Deck &amp; Reihenfolge“ Karten an.</p>'
                 : `<div class="role-palette">
                     ${state.setupDeck
                       .map((slot) => {
                         const icons = slot.roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join('');
                         const label = slot.roles.join(' + ');
                         const used = assignedSlotCounts[slot.id] ?? 0;
-                        const primaryColor =
-                          state.ir.roles[slot.roles[0] ?? '']?.color ?? '#64748b';
                         const isOnPlayer =
                           selectedPlayer !== null &&
                           slot.roles.every((r) => selectedPlayer.roles.includes(r));
@@ -243,8 +237,7 @@ export function renderActionBar(
                           <button type="button"
                                   class="role-chip ${isOnPlayer ? 'is-on-player' : ''}"
                                   draggable="true"
-                                  data-slot-chip="${esc(slot.id)}"
-                                  style="--chip-color:${primaryColor}">
+                                  data-slot-chip="${esc(slot.id)}">
                             <span>${esc(icons)}</span>
                             <span>${esc(label)}</span>
                             <span class="chip-frac">${used}/${slot.count}</span>
@@ -273,6 +266,7 @@ export function renderActionBar(
       });
     });
 
+    container.querySelector('#conflicts-pill-btn')?.addEventListener('click', cb.onOpenDslTab);
     container.querySelector('#load-freiburg-deck-btn')?.addEventListener('click', cb.onLoadFreiburgDeck);
     container.querySelector('#clear-deck-btn')?.addEventListener('click', cb.onClearDeck);
     container.querySelector('#goto-seats-btn')?.addEventListener('click', () => cb.onSetSetupStep('seats'));
@@ -282,20 +276,7 @@ export function renderActionBar(
     container.querySelector('#start-game-btn')?.addEventListener('click', cb.onStartGame);
     container.querySelector('#call-dead-roles-chk')?.addEventListener('change', cb.onToggleCallDeadRoles);
 
-    container.querySelectorAll<HTMLElement>('[data-wake-up]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const r = btn.dataset.wakeUp;
-        if (r) cb.onMoveWakeRole(r, -1);
-      });
-    });
-    container.querySelectorAll<HTMLElement>('[data-wake-down]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const r = btn.dataset.wakeDown;
-        if (r) cb.onMoveWakeRole(r, 1);
-      });
-    });
-
-    // Katalog cards: Tap -> add to deck; Drag -> merge into DeckSlot!
+    // Katalog cards: Tap -> add to deck (or merge if activeMergeSlot); Drag -> merge into DeckSlot!
     container.querySelectorAll<HTMLElement>('[data-catalog-role]').forEach((card) => {
       const roleId = card.dataset.catalogRole;
       if (!roleId) return;
@@ -303,11 +284,26 @@ export function renderActionBar(
         ev.dataTransfer?.setData('text/stuhlkreis-catalog-role', roleId);
       });
       card.addEventListener('click', () => {
-        cb.onAddRoleFromCatalog(roleId);
+        if (mergeTargetSlotId) {
+          cb.onMergeRoleIntoSlot(roleId, mergeTargetSlotId);
+          cb.onSetMergeTargetSlot(null);
+        } else {
+          cb.onAddRoleFromCatalog(roleId);
+        }
       });
     });
 
-    // Deck cards: Tap -> +1, Slide away -> -1, Drop Katalog role -> merge!
+    // Deck row buttons
+    container.querySelectorAll<HTMLElement>('[data-slot-merge]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const slotId = btn.dataset.slotMerge;
+        if (!slotId) return;
+        cb.onSetMergeTargetSlot(mergeTargetSlotId === slotId ? null : slotId);
+      });
+    });
+
     container.querySelectorAll<HTMLElement>('[data-slot-minus]').forEach((btn) => {
       btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
       btn.addEventListener('click', (ev) => {
@@ -317,20 +313,39 @@ export function renderActionBar(
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-deck-slot]').forEach((card) => {
-      const slotId = card.dataset.deckSlot;
+    container.querySelectorAll<HTMLElement>('[data-slot-up]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const slotId = btn.dataset.slotUp;
+        if (slotId) cb.onMoveDeckSlot(slotId, -1);
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-slot-down]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const slotId = btn.dataset.slotDown;
+        if (slotId) cb.onMoveDeckSlot(slotId, 1);
+      });
+    });
+
+    // Unified vertical Deck rows: Tap = +1, Swipe Right = +1, Swipe Left = -1, Vertical Drag = Reorder
+    container.querySelectorAll<HTMLElement>('[data-deck-slot]').forEach((row) => {
+      const slotId = row.dataset.deckSlot;
       if (!slotId) return;
 
-      card.addEventListener('dragover', (ev) => {
+      row.addEventListener('dragover', (ev) => {
         ev.preventDefault();
-        card.classList.add('is-merge-hover');
+        row.classList.add('is-merge-hover');
       });
-      card.addEventListener('dragleave', () => {
-        card.classList.remove('is-merge-hover');
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('is-merge-hover');
       });
-      card.addEventListener('drop', (ev) => {
+      row.addEventListener('drop', (ev) => {
         ev.preventDefault();
-        card.classList.remove('is-merge-hover');
+        row.classList.remove('is-merge-hover');
         const catalogRole = ev.dataTransfer?.getData('text/stuhlkreis-catalog-role');
         if (catalogRole) {
           cb.onMergeRoleIntoSlot(catalogRole, slotId);
@@ -339,45 +354,75 @@ export function renderActionBar(
 
       let startX = 0;
       let startY = 0;
-      let swiped = false;
+      let axis: 'none' | 'horizontal' | 'vertical' = 'none';
       let active = false;
+      let lastDx = 0;
 
-      card.addEventListener('pointerdown', (ev) => {
+      row.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0) return;
         active = true;
         startX = ev.clientX;
         startY = ev.clientY;
-        swiped = false;
-        card.setPointerCapture(ev.pointerId);
+        lastDx = 0;
+        axis = 'none';
+        row.setPointerCapture(ev.pointerId);
       });
 
-      card.addEventListener('pointermove', (ev) => {
+      row.addEventListener('pointermove', (ev) => {
         if (!active) return;
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
-        if (Math.hypot(dx, dy) > 28) {
-          swiped = true;
-          card.style.transform = `translate(${dx * 0.45}px, ${dy * 0.45}px) rotate(${dx * 0.05}deg)`;
-          card.style.opacity = '0.55';
+        lastDx = dx;
+
+        if (axis === 'none' && Math.hypot(dx, dy) > 12) {
+          axis = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
+        }
+
+        if (axis === 'horizontal') {
+          row.style.transform = `translateX(${dx * 0.4}px)`;
+          row.classList.toggle('swipe-plus', dx > 28);
+          row.classList.toggle('swipe-minus', dx < -28);
+        } else if (axis === 'vertical') {
+          row.style.transform = `translateY(${dy * 0.35}px)`;
+          row.style.opacity = '0.78';
+          const overEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-deck-slot]');
+          container.querySelectorAll('[data-deck-slot]').forEach((r) => r.classList.remove('is-drag-target'));
+          if (overEl && overEl.dataset.deckSlot !== slotId) {
+            overEl.classList.add('is-drag-target');
+          }
         }
       });
 
-      card.addEventListener('pointerup', () => {
+      row.addEventListener('pointerup', (ev) => {
         if (!active) return;
         active = false;
-        card.style.transform = '';
-        card.style.opacity = '';
-        if (swiped) {
-          cb.onDecrementSlot(slotId);
+        const currentAxis = axis;
+        axis = 'none';
+        row.style.transform = '';
+        row.style.opacity = '';
+        row.classList.remove('swipe-plus', 'swipe-minus');
+        container.querySelectorAll('[data-deck-slot]').forEach((r) => r.classList.remove('is-drag-target'));
+
+        if (currentAxis === 'horizontal') {
+          if (lastDx > 36) cb.onIncrementSlot(slotId);
+          else if (lastDx < -36) cb.onDecrementSlot(slotId);
+        } else if (currentAxis === 'vertical') {
+          const overEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-deck-slot]');
+          const targetSlotId = overEl?.dataset.deckSlot;
+          if (targetSlotId && targetSlotId !== slotId) {
+            cb.onReorderDeckSlot(slotId, targetSlotId);
+          }
         } else {
           cb.onIncrementSlot(slotId);
         }
       });
 
-      card.addEventListener('pointercancel', () => {
+      row.addEventListener('pointercancel', () => {
         active = false;
-        card.style.transform = '';
-        card.style.opacity = '';
+        axis = 'none';
+        row.style.transform = '';
+        row.style.opacity = '';
+        row.classList.remove('swipe-plus', 'swipe-minus');
       });
     });
 
@@ -464,14 +509,16 @@ export function renderActionBar(
                 activePrompt && !activePrompt.reactive && `${activePrompt.promptId}:${activePrompt.actorId}` === key;
               const actorLabel = sp.isDeadBluff
                 ? 'tot'
-                : sp.actorIds.length > 1
-                  ? `Rudel (${sp.actorIds.join(', ')})`
-                  : sp.actorId;
+                : sp.isRevealOnly
+                  ? `N1 (${sp.actorIds.join(', ')})`
+                  : sp.actorIds.length > 1
+                    ? `Rudel (${sp.actorIds.join(', ')})`
+                    : sp.actorId;
               return `
                 <button type="button"
-                        class="queue-item ${isActive ? 'is-active' : ''} ${sp.completed ? 'is-done' : ''} ${sp.isDeadBluff ? 'is-bluff' : ''}"
+                        class="queue-item ${isActive ? 'is-active' : ''} ${sp.completed ? 'is-done' : ''} ${sp.isDeadBluff || sp.isRevealOnly ? 'is-bluff' : ''}"
                         data-prompt-key="${esc(key)}">
-                  <span class="q-status">${sp.completed ? (sp.skipped ? '⏭' : '✓') : sp.isDeadBluff ? '💀' : '•'}</span>
+                  <span class="q-status">${sp.completed ? (sp.skipped ? '⏭' : '✓') : sp.isDeadBluff ? '💀' : sp.isRevealOnly ? '👁️' : '•'}</span>
                   <span class="q-title">${esc(sp.roleId)}: ${esc(actorLabel)}</span>
                 </button>`;
             })
@@ -481,17 +528,17 @@ export function renderActionBar(
 
   let activePromptHtml = '';
   if (activePrompt) {
-    if (activePrompt.isDeadBluff) {
+    if (activePrompt.isDeadBluff || activePrompt.isRevealOnly) {
       activePromptHtml = `
         <section class="card prompt-card is-bluff-card">
           <div class="card-head">
-            <h3>💀 Schein-Aufruf (Rolle tot)</h3>
+            <h3>${activePrompt.isRevealOnly ? '👁️ Kennenlern-Aufruf (nur Nacht 1)' : '💀 Schein-Aufruf (Rolle tot)'}</h3>
             <span class="badge">${esc(activePrompt.roleId)}</span>
           </div>
           <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
-          <p class="muted">Kurze Stille am Tisch abwarten, damit keine Tode geleakt werden.</p>
+          ${activePrompt.dmHintText ? `<div class="dm-hint">💡 ${esc(activePrompt.dmHintText)}</div>` : ''}
           <button type="button" class="btn btn-secondary" id="commit-prompt-btn">
-            ✓ Weiter (Schein-Aufruf)
+            ${activePrompt.isRevealOnly ? '✓ Gesehen / Weiter' : '✓ Weiter (Schein-Aufruf)'}
           </button>
         </section>
       `;
@@ -503,7 +550,7 @@ export function renderActionBar(
       const canCommit = state.selectedTargetIds.length >= min;
 
       let liveHint = activePrompt.dmHintText;
-      if (!liveHint && activePrompt.prompt.hint.kind === 'aura_inspect' && state.selectedTargetIds.length > 0) {
+      if (activePrompt.prompt.hint.kind === 'aura_inspect' && state.selectedTargetIds.length > 0) {
         const targetPlayer = players.find((p) => p.playerId === state.selectedTargetIds[0]);
         if (targetPlayer) {
           const aura = getAuraStructForPlayer(
@@ -538,7 +585,7 @@ export function renderActionBar(
           <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
           <p class="muted">
             Akteur: <strong>${esc(actorNames)}</strong>
-            ${activePrompt.subjectPlayerId && activePrompt.subjectPlayerId !== activePrompt.actorId ? ` · Designierte: <strong style="color:#e879f9">${esc(activePrompt.subjectPlayerId)}</strong>` : ''}
+            ${activePrompt.subjectPlayerId && activePrompt.subjectPlayerId !== activePrompt.actorId ? ` · Designierte: <strong>${esc(activePrompt.subjectPlayerId)}</strong>` : ''}
             · Wahl: ${min}..${max}
           </p>
           ${

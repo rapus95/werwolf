@@ -254,3 +254,8 @@ role Jaeger {
 
   on Self => defer when Died(self) emit Prompt(hunter_shot)
 }
+
+wake_order {
+  active: [Amor, Werwolf, Hexe, Seher]
+  reveal_only: [Jaeger]
+}

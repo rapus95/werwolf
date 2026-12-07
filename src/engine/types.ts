@@ -157,6 +157,7 @@ export type ScheduledPrompt = {
   readonly speculativeVictims?: readonly string[];
   readonly completed: boolean;
   readonly isDeadBluff?: boolean;
+  readonly isRevealOnly?: boolean;
   readonly loggedTargetIds?: readonly string[];
   readonly skipped?: boolean;
 };

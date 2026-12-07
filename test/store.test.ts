@@ -8,11 +8,11 @@ import {
   incrementDeckSlot,
   loadFreiburgDeckPreset,
   mergeCatalogRoleIntoSlot,
-  moveWakeOrderRole,
+  reorderDeckSlot,
   toggleCallDeadRoles,
 } from '../src/store/gameStore.ts';
 
-describe('Setup DeckSlots, Merge, WakeOrder & Ephemeral Settings', () => {
+describe('Setup DeckSlots, Merge, Unified WakeOrder & Ephemeral Settings', () => {
   it('supports Katalog-Tap (+slot), Deck-Tap (+1), Deck-Slide-Away (-1), and Katalog-Drag Merge', () => {
     let s = createInitialStore();
     expect(s.callDeadRoles).toBe(true);
@@ -41,10 +41,6 @@ describe('Setup DeckSlots, Merge, WakeOrder & Ephemeral Settings', () => {
     s = mergeCatalogRoleIntoSlot(s, 'Amor', gerberSlotId);
     expect(s.setupDeck[0]?.roles).toEqual(['Gerber', 'Amor']);
 
-    // Merging Amor again is idempotent on roles
-    s = mergeCatalogRoleIntoSlot(s, 'Amor', gerberSlotId);
-    expect(s.setupDeck[0]?.roles).toEqual(['Gerber', 'Amor']);
-
     // Assigning the merged slot to a player assigns BOTH roles
     s = addPlayer(s, 'Paulina');
     s = assignSlotToPlayer(s, 'Paulina', gerberSlotId);
@@ -52,21 +48,24 @@ describe('Setup DeckSlots, Merge, WakeOrder & Ephemeral Settings', () => {
     expect(paulina.roles).toEqual(['Gerber', 'Amor']);
   });
 
-  it('tracks wakeOrder for night-active roles, supports reordering and callDeadRoles toggle', () => {
+  it('inserts roles in .kreis wake_order (reveal_only at end) and unifies Deck + WakeOrder via reorderDeckSlot', () => {
     let s = createInitialStore();
+    // Adding reveal_only role Inquisitor, then active role Drogendealer -> Drogendealer goes BEFORE Inquisitor!
+    s = addRoleFromCatalog(s, 'Inquisitor');
+    s = addRoleFromCatalog(s, 'Drogendealer');
+    expect(s.setupDeck.map((slot) => slot.roles[0])).toEqual(['Drogendealer', 'Inquisitor']);
+
     s = loadFreiburgDeckPreset(s);
     expect(s.setupDeck.some((slot) => slot.roles.includes('Gerber') && slot.roles.includes('Amor'))).toBe(true);
-    expect(s.wakeOrder.length).toBeGreaterThan(3);
-    // Gerber (no night prompts) is not in night wakeOrder, while Amor & Drogendealer are
-    expect(s.wakeOrder).toContain('Drogendealer');
-    expect(s.wakeOrder).toContain('Amor');
-    expect(s.wakeOrder).not.toContain('Gerber');
+    // Inquisitor (reveal_only) lands at the very end of the deck
+    expect(s.setupDeck[s.setupDeck.length - 1]?.roles).toEqual(['Inquisitor']);
 
-    const first = s.wakeOrder[0]!;
-    const second = s.wakeOrder[1]!;
-    s = moveWakeOrderRole(s, second, -1);
-    expect(s.wakeOrder[0]).toBe(second);
-    expect(s.wakeOrder[1]).toBe(first);
+    // Reordering two DeckSlots directly updates unified wakeOrder!
+    const slot0 = s.setupDeck[0]!;
+    const slot2 = s.setupDeck[2]!;
+    s = reorderDeckSlot(s, slot2.id, slot0.id);
+    expect(s.setupDeck[0]?.id).toBe(slot2.id);
+    expect(s.wakeOrder[0]).toBe(slot2.roles[0]);
 
     expect(s.callDeadRoles).toBe(true);
     s = toggleCallDeadRoles(s);

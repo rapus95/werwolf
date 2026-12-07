@@ -50,6 +50,21 @@ describe('.kreis DSL Lexer, Parser & Compiler', () => {
     expect(program.roles['WeisserWolf']?.traits).not.toContain('Faction.Wolf');
     expect(program.targetModes['GuardHouse']).toBe('ByLocation');
     expect(program.targetModes['SeerLens']).toBe('ByPlayer');
+    expect((program as { wakeOrder?: { active: readonly string[]; revealOnly: readonly string[] } }).wakeOrder).toEqual({
+      active: [
+        'Drogendealer',
+        'Amor',
+        'Guard',
+        'Dorfmatratze',
+        'Zuhaelter',
+        'Vampir',
+        'Werwolf',
+        'WeisserWolf',
+        'Hexe',
+        'Seher',
+      ],
+      revealOnly: ['Jaeger', 'Gerber', 'Inquisitor'],
+    });
   });
 
   it('supports loadBuiltinProgram with custom houserule overrides including on_drugs', () => {

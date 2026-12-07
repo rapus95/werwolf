@@ -18,9 +18,10 @@ import {
   loadFreiburgDeckPreset,
   loadFreiburgExamplePreset,
   mergeCatalogRoleIntoSlot,
-  moveWakeOrderRole,
-  removeRole,
+  moveDeckSlot,
   removePlayer,
+  removeRole,
+  reorderDeckSlot,
   resetGame,
   selectPrompt,
   setSetupStep,
@@ -51,9 +52,13 @@ function esc(str: string): string {
 
 export function mountApp(root: HTMLElement): void {
   let state: StoreState = createInitialStore();
+  let mergeTargetSlotId: string | null = null;
 
   const update = (next: StoreState, options?: { saveLog?: boolean; saveRules?: boolean }): void => {
     state = next;
+    if (mergeTargetSlotId && !state.setupDeck.some((s) => s.id === mergeTargetSlotId)) {
+      mergeTargetSlotId = null;
+    }
     render();
     if (options?.saveLog !== false) {
       void persistLog(state.log);
@@ -72,16 +77,16 @@ export function mountApp(root: HTMLElement): void {
       <div class="app-shell">
         <header class="topbar">
           <div class="brand">
-            <img src="./icon.svg" alt="" class="brand-icon" width="28" height="28" />
+            <img src="./icon.svg" alt="" class="brand-icon" width="26" height="26" />
             <div>
               <h1>Stuhlkreis</h1>
-              <span class="brand-sub">DM-Assistent · Social Deduction</span>
+              <span class="brand-sub">DM-Assistent</span>
             </div>
           </div>
           <nav class="tab-nav" aria-label="Bereiche">
-            <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Stuhlkreis</button>
-            <button type="button" class="tab-btn ${state.activeTab === 'log' ? 'is-active' : ''}" data-tab="log">Protokoll (${state.log.length})</button>
-            <button type="button" class="tab-btn ${state.activeTab === 'dsl' ? 'is-active' : ''}" data-tab="dsl">Rollen &amp; DSL</button>
+            <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Kreis</button>
+            <button type="button" class="tab-btn ${state.activeTab === 'log' ? 'is-active' : ''}" data-tab="log">Log (${state.log.length})</button>
+            <button type="button" class="tab-btn ${state.activeTab === 'dsl' ? 'is-active' : ''}" data-tab="dsl">DSL</button>
           </nav>
         </header>
 
@@ -131,7 +136,7 @@ export function mountApp(root: HTMLElement): void {
             update({ ...state, selectedSetupPlayerId: playerId }, { saveLog: false });
             return;
           }
-          if (activePrompt && !activePrompt.isDeadBluff) {
+          if (activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) {
             if (activePrompt.allowedTargetIds.includes(playerId)) {
               update(
                 toggleTargetSelection(state, playerId, activePrompt.prompt.select.max),
@@ -178,7 +183,7 @@ export function mountApp(root: HTMLElement): void {
       });
 
       if (!showingInspector) {
-        renderActionBar(sidebarPane, state, activePrompt, {
+        renderActionBar(sidebarPane, state, activePrompt, mergeTargetSlotId, {
           onSetSetupStep: (step) => update(setSetupStep(state, step), { saveLog: false }),
           onAddRoleFromCatalog: (roleId) =>
             update(addRoleFromCatalog(state, roleId), { saveLog: false }),
@@ -186,11 +191,18 @@ export function mountApp(root: HTMLElement): void {
           onDecrementSlot: (slotId) => update(decrementDeckSlot(state, slotId), { saveLog: false }),
           onMergeRoleIntoSlot: (roleId, slotId) =>
             update(mergeCatalogRoleIntoSlot(state, roleId, slotId), { saveLog: false }),
-          onMoveWakeRole: (roleId, delta) =>
-            update(moveWakeOrderRole(state, roleId, delta), { saveLog: false }),
+          onReorderDeckSlot: (fromId, toId) =>
+            update(reorderDeckSlot(state, fromId, toId), { saveLog: false }),
+          onMoveDeckSlot: (slotId, delta) =>
+            update(moveDeckSlot(state, slotId, delta), { saveLog: false }),
           onToggleCallDeadRoles: () => update(toggleCallDeadRoles(state), { saveLog: false }),
           onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
           onClearDeck: () => update(clearDeck(state), { saveLog: false }),
+          onOpenDslTab: () => update({ ...state, activeTab: 'dsl' }, { saveLog: false }),
+          onSetMergeTargetSlot: (slotId) => {
+            mergeTargetSlotId = slotId;
+            render();
+          },
           onAddPlayer: (name) => update(addPlayer(state, name)),
           onRemovePlayer: (id) => update(removePlayer(state, id)),
           onSelectSetupPlayer: (id) =>

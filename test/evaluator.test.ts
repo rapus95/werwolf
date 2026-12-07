@@ -608,4 +608,63 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(promptsOrdered.some((p) => p.roleId === 'Drogendealer')).toBe(false);
     expect(promptsOrdered.map((p) => p.roleId)).toEqual(['Seher', 'Werwolf']);
   });
+
+  it('13. Night-1 wake_order from .kreis + reveal_only smart merge-skip for Gerber+Amor', () => {
+    // Case A: Gerber and Amor on SEPARATE players -> reveal_Gerber & reveal_Inquisitor appear at end of Night 1 (not Night 2!)
+    const sepLog = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Amelie: ['Amor'],
+      Tom: ['Guard'],
+      Sina: ['Dorfmatratze'],
+      Zoe: ['Zuhaelter'],
+      V1: ['Vampir'],
+      Lukas: ['Werwolf'],
+      Willi: ['WeisserWolf'],
+      Sabrina: ['Hexe'],
+      Esther: ['Seher'],
+      Gerd: ['Gerber'],
+      Inq: ['Inquisitor'],
+    });
+    addPhase(sepLog, 1, 'Night');
+    const sepPromptsN1 = computePhasePrompts(sepLog, ir, evaluateLog(sepLog, ir));
+    expect(sepPromptsN1.map((p) => p.roleId)).toEqual([
+      'Drogendealer',
+      'Amor',
+      'Guard',
+      'Dorfmatratze',
+      'Zuhaelter',
+      'Vampir',
+      'Werwolf',
+      'Hexe',
+      'Hexe',
+      'Seher',
+      'Gerber',
+      'Inquisitor',
+    ]);
+    const gerberReveal = sepPromptsN1.find((p) => p.roleId === 'Gerber');
+    expect((gerberReveal as { isRevealOnly?: boolean })?.isRevealOnly).toBe(true);
+
+    // Night 2: reveal_only roles do NOT wake up anymore
+    addPhase(sepLog, 1, 'Junkie');
+    addPhase(sepLog, 1, 'Dawn');
+    addPhase(sepLog, 1, 'Day');
+    addPhase(sepLog, 1, 'Vote');
+    addPhase(sepLog, 1, 'PostVote');
+    addPhase(sepLog, 2, 'Night');
+    const sepPromptsN2 = computePhasePrompts(sepLog, ir, evaluateLog(sepLog, ir));
+    expect(sepPromptsN2.some((p) => p.roleId === 'Gerber' || p.roleId === 'Inquisitor')).toBe(false);
+
+    // Case B: Gerber + Amor MERGED on the same player (Paulina) -> Gerber reveal is skipped; Amor hint mentions Gerber!
+    const mergedLog = setupBasePlayers({
+      Paulina: ['Gerber', 'Amor'],
+      Inq: ['Inquisitor'],
+      Esther: ['Seher'],
+    });
+    addPhase(mergedLog, 1, 'Night');
+    const mergedPrompts = computePhasePrompts(mergedLog, ir, evaluateLog(mergedLog, ir));
+    expect(mergedPrompts.some((p) => p.roleId === 'Gerber')).toBe(false);
+    expect(mergedPrompts.some((p) => p.roleId === 'Inquisitor')).toBe(true);
+    const amorPrompt = mergedPrompts.find((p) => p.roleId === 'Amor');
+    expect(amorPrompt?.dmHintText).toContain('Gerber');
+  });
 });

@@ -135,7 +135,7 @@ role Zuhaelter {
   prompt pimp_designate {
     label: "Zuhälter designiert seine Zwangsprostituierte"
     scope: self
-    at: night(15)
+    at: night(28)
     guard: no_living_designated
     select: 1..1 from alive where !self
     cadence: every(1)
@@ -173,7 +173,7 @@ role Guard {
   prompt guard_protect {
     label: "Guard schützt das Haus einer Person (ByLocation)"
     scope: self
-    at: night(25)
+    at: night(18)
     select: 1..1 from alive where !last_target
     cadence: every(1)
     emit: GuardHouse
@@ -194,4 +194,9 @@ role Inquisitor {
     emit: InquisitorBurn
     hint: aura_inspect(InquisitorLens)
   }
+}
+
+wake_order {
+  active: [Drogendealer, Amor, Guard, Dorfmatratze, Zuhaelter, Vampir, Werwolf, WeisserWolf, Hexe, Seher]
+  reveal_only: [Jaeger, Gerber, Inquisitor]
 }

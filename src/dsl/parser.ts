@@ -563,6 +563,7 @@ export function parseKreis(
   const bundles: BundleDef[] = [];
   const roles: RoleDef[] = [];
   const rules: RuleDef[] = [];
+  let wakeOrder: PackIR['wakeOrder'];
   let ruleCounter = 0;
 
   while (peek(c).kind !== 'eof') {
@@ -823,6 +824,31 @@ export function parseKreis(
       continue;
     }
 
+    if (isIdent(head, 'wake_order')) {
+      advance(c);
+      if (!expectSym(c, '{')) continue;
+      let active: string[] = [];
+      let revealOnly: string[] = [];
+      while (peek(c).kind !== 'eof' && !isSym(peek(c), '}')) {
+        const inner = peek(c);
+        if (isIdent(inner, 'active')) {
+          advance(c);
+          expectSym(c, ':');
+          active = parseTraitList(c);
+        } else if (isIdent(inner, 'reveal_only')) {
+          advance(c);
+          expectSym(c, ':');
+          revealOnly = parseTraitList(c);
+        } else {
+          addError(c, inner, `Unbekanntes Feld "${inner.value}" in wake_order.`);
+          advance(c);
+        }
+      }
+      expectSym(c, '}');
+      wakeOrder = { active, revealOnly };
+      continue;
+    }
+
     addError(c, head, `Unbekanntes Top-Level-Konstrukt "${head.value}".`);
     advance(c);
   }
@@ -837,6 +863,7 @@ export function parseKreis(
       bundles,
       roles,
       rules,
+      wakeOrder,
     },
     errors,
   };

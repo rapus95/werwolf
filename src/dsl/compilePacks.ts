@@ -7,15 +7,23 @@ import type {
   PromptDef,
   RoleDef,
   RuleDef,
+  RuleLayer,
   TargetModeKind,
   TriggerRuleDef,
   TypeNode,
+  WakeOrderDef,
 } from './ir.ts';
 import { parseKreis } from './parser.ts';
 
 export type PackSourceInput = {
   readonly file: string;
   readonly source: string;
+};
+
+const LAYER_RANK: Readonly<Record<RuleLayer, number>> = {
+  core: 0,
+  pack: 1,
+  houserule: 2,
 };
 
 export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgram {
@@ -26,6 +34,9 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
   const bundles: Record<string, BundleDef> = {};
   const rawRoles: RoleDef[] = [];
   const rules: RuleDef[] = [];
+
+  let bestWakeOrder: WakeOrderDef = { active: [], revealOnly: [] };
+  let bestWakeRank = -1;
 
   for (const input of sources) {
     const parsed = parseKreis(input.source, input.file);
@@ -44,6 +55,11 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
     }
     rawRoles.push(...parsed.pack.roles);
     rules.push(...parsed.pack.rules);
+
+    if (parsed.pack.wakeOrder && LAYER_RANK[parsed.pack.layer] >= bestWakeRank) {
+      bestWakeOrder = parsed.pack.wakeOrder;
+      bestWakeRank = LAYER_RANK[parsed.pack.layer];
+    }
   }
 
   // Register every role automatically as `struct <RoleName> <: Role` for first-class `on_drugs` dispatch
@@ -145,6 +161,18 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
     }
   }
 
+  for (const rId of [...bestWakeOrder.active, ...bestWakeOrder.revealOnly]) {
+    if (!roles[rId]) {
+      errors.push({
+        severity: 'error',
+        message: `wake_order referenziert unbekannte Rolle "${rId}".`,
+        file: '<wake_order>',
+        line: 1,
+        col: 1,
+      });
+    }
+  }
+
   const ambiguities = checkAmbiguities(rules, types);
 
   return {
@@ -153,6 +181,7 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
     bundles,
     roles,
     rules,
+    wakeOrder: bestWakeOrder,
     packs,
     errors,
     ambiguities,
