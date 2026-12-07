@@ -724,18 +724,11 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
 }
 
 export function toggleLynchTarget(state: StoreState, targetId: string): StoreState {
-  const quota = Math.max(1, state.evaluation.voteQuota);
   const cur = state.selectedLynchIds;
   if (cur.includes(targetId)) {
     return { ...state, selectedLynchIds: cur.filter((id) => id !== targetId) };
   }
-  if (quota === 1) {
-    return { ...state, selectedLynchIds: [targetId] };
-  }
-  if (cur.length >= quota) {
-    return { ...state, selectedLynchIds: [...cur.slice(1), targetId] };
-  }
-  return { ...state, selectedLynchIds: [...cur, targetId] };
+  return { ...state, selectedLynchIds: [targetId] };
 }
 
 export function commitLynchVotes(state: StoreState, explicitTargets?: readonly string[]): StoreState {
@@ -754,23 +747,45 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
     });
   }
 
-  factsToAdd.push({
-    id: makeFactId(seq),
-    seq,
-    kind: 'PhaseReached',
-    at: { day: at.day, stage: 'PostVote' },
-  });
-
-  return recomputeStore({
+  const withLynchLog = [...state.log, ...factsToAdd];
+  const afterLynch = recomputeStore({
     ...state,
-    log: [...state.log, ...factsToAdd],
+    log: withLynchLog,
     selectedTargetIds: [],
     selectedLynchIds: [],
-    lastNotice:
-      targets.length > 0
-        ? `${targets.join(', ')} gehängt → PostVote ${at.day}`
-        : `Niemand gehängt → PostVote ${at.day}`,
   });
+
+  const quota = Math.max(1, afterLynch.evaluation.voteQuota);
+  const used = afterLynch.evaluation.lynchesUsedToday;
+  const doneWithVote = targets.length === 0 || used >= quota;
+
+  if (doneWithVote && afterLynch.evaluation.reactivePrompts.length === 0) {
+    const phaseSeq = nextSeq(withLynchLog);
+    const phaseFact: GroundFact = {
+      id: makeFactId(phaseSeq),
+      seq: phaseSeq,
+      kind: 'PhaseReached',
+      at: { day: at.day, stage: 'PostVote' },
+    };
+    return recomputeStore({
+      ...afterLynch,
+      log: [...withLynchLog, phaseFact],
+      selectedTargetIds: [],
+      selectedLynchIds: [],
+      lastNotice:
+        targets.length > 0
+          ? `${targets.join(', ')} gehängt → PostVote ${at.day}`
+          : `Niemand gehängt → PostVote ${at.day}`,
+    });
+  }
+
+  return {
+    ...afterLynch,
+    lastNotice:
+      afterLynch.evaluation.reactivePrompts.length > 0
+        ? `Reaktive Aktion offen nach Abstimmung ${used}/${quota}.`
+        : `Abstimmung ${used}/${quota} abgeschlossen — nächste Abstimmung offen.`,
+  };
 }
 
 export function applyDMOverride(

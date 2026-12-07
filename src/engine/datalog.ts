@@ -69,6 +69,7 @@ export type DatalogState = {
   readonly announcementsByDay: Map<number, { text: string; nodeId: string }[]>;
   readonly claims: ClaimFact[];
   readonly defenses: DefenseFact[];
+  readonly consumedIntrinsicDefenses: Set<string>;
   readonly nightOccupancyByDay: Map<number, Record<string, string[]>>;
   readonly junkiePullsAppliedDays: Set<number>;
   nodeSeq: number;
@@ -89,6 +90,7 @@ export function createDatalogState(): DatalogState {
     announcementsByDay: new Map(),
     claims: [],
     defenses: [],
+    consumedIntrinsicDefenses: new Set<string>(),
     nightOccupancyByDay: new Map(),
     junkiePullsAppliedDays: new Set<number>(),
     nodeSeq: 0,
@@ -447,7 +449,10 @@ export function expandCycleClaimsAndDefenses(
     if (!p.alive) continue;
     for (const rId of p.roles) {
       const rDef: RoleDef | undefined = ir.roles[rId];
-      if (rDef?.intrinsicDefense) {
+      if (
+        rDef?.intrinsicDefense &&
+        !db.consumedIntrinsicDefenses.has(`${p.playerId}:${rDef.intrinsicDefense}`)
+      ) {
         db.defenses.push({
           id: `intrinsic_${day}_${p.playerId}_${rDef.intrinsicDefense}`,
           originDay: day,
@@ -696,8 +701,12 @@ export function resolveCycleClaimsStratum3(
 
     let prevented = false;
 
-    // 1. Check non-sacrificing defenses (VampireImmunity, WitchHeal, WitchDrugHeal) first
+    // 1. Check non-sacrificing defenses (VampireImmunity, PrincePardon, WitchHeal, WitchDrugHeal) first
     for (const def of nonSacrificing) {
+      const consumeKey = `${claim.targetPlayerId}:${def.kind}`;
+      if (def.passive && db.consumedIntrinsicDefenses.has(consumeKey)) {
+        continue;
+      }
       const disp = dispatchMethod('resolve', [claim.kind, def.kind], ir.rules, ir.types);
       const outcomeKind = disp.ok ? disp.outcome.kind : 'Pierced';
       const reason = disp.ok && 'reason' in disp.outcome ? disp.outcome.reason : 'Kein Schutz';
@@ -715,7 +724,10 @@ export function resolveCycleClaimsStratum3(
         parents,
       });
 
-      if (outcomeKind === 'Blocked') {
+      if (outcomeKind === 'Blocked' || outcomeKind === 'RevealAndBlock') {
+        if (outcomeKind === 'RevealAndBlock') {
+          db.consumedIntrinsicDefenses.add(consumeKey);
+        }
         claim.resolved = true;
         prevented = true;
         const tp = db.playersMap.get(claim.targetPlayerId);
@@ -852,6 +864,8 @@ export function executeStratum4DeathsAndCascades(
   reactivePromptsOut: ScheduledPrompt[],
   report: {
     deaths: { playerId: string; cause: string; nodeId: string }[];
+    saved?: { playerId: string; by: string; nodeId: string }[];
+    announcements?: { text: string; nodeId: string }[];
     winAlerts: { playerId: string; roleId: string; message: string }[];
   },
 ): void {
@@ -868,6 +882,62 @@ export function executeStratum4DeathsAndCascades(
 
       const player = db.playersMap.get(claim.targetPlayerId);
       if (!player || !player.alive) continue;
+
+      let blocked = false;
+      for (const rId of player.roles) {
+        const rDef = ir.roles[rId];
+        if (!rDef?.intrinsicDefense) continue;
+        const defKind = rDef.intrinsicDefense;
+        const consumeKey = `${player.playerId}:${defKind}`;
+        if (db.consumedIntrinsicDefenses.has(consumeKey)) continue;
+
+        const disp = dispatchMethod('resolve', [claim.kind, defKind], ir.rules, ir.types);
+        if (disp.ok && (disp.outcome.kind === 'Blocked' || disp.outcome.kind === 'RevealAndBlock')) {
+          const resId = assertFact(db, {
+            kind: 'Resolution',
+            stratum: 4,
+            at,
+            playerId: player.playerId,
+            summary: `${disp.outcome.kind}: ${claim.kind} vs. ${defKind} (${disp.outcome.reason})`,
+            ruleId: disp.winner.id,
+            ruleLayer: disp.winner.layer,
+            overriddenRuleIds: disp.overridden.map((r) => r.id),
+            parents: [claim.nodeId],
+          });
+
+          if (disp.outcome.kind === 'RevealAndBlock') {
+            db.consumedIntrinsicDefenses.add(consumeKey);
+            const tagName = `${rId}-enthüllt`;
+            if (!player.tags.includes(tagName)) {
+              player.tags.push(tagName);
+            }
+            const annText = `👑 ${player.name} outet sich als ${rDef.name} und überlebt diese Abstimmung!`;
+            const annId = assertFact(db, {
+              kind: 'Announcement',
+              stratum: 4,
+              at,
+              playerId: player.playerId,
+              summary: annText,
+              parents: [resId],
+            });
+            report.announcements?.push({ text: annText, nodeId: annId });
+          }
+
+          const survId = assertFact(db, {
+            kind: 'Survived',
+            stratum: 4,
+            at,
+            playerId: player.playerId,
+            summary: `${player.playerId} überlebt ${claim.kind} durch ${defKind}`,
+            parents: [resId],
+          });
+          report.saved?.push({ playerId: player.playerId, by: `${defKind} (${rId})`, nodeId: survId });
+          blocked = true;
+          break;
+        }
+      }
+
+      if (blocked) continue;
 
       const d = dispatchMethod('resolve', [claim.kind, 'NoDefense'], ir.rules, ir.types);
       const reason = d.ok && 'reason' in d.outcome ? d.outcome.reason : 'Unaufhaltsam';

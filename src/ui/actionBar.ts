@@ -51,7 +51,8 @@ export function renderActionBar(
   mergeTargetSlotId: string | null,
   cb: ActionBarCallbacks,
 ): void {
-  const { currentPhase, players, latestReport, voteQuota, morningAnnouncements } = state.evaluation;
+  const { currentPhase, players, latestReport, voteQuota, lynchesUsedToday, morningAnnouncements } =
+    state.evaluation;
   const isSetup = currentPhase.day === 0;
 
   if (isSetup) {
@@ -615,26 +616,29 @@ export function renderActionBar(
   } else if (currentPhase.stage === 'Vote') {
     const alivePlayers = players.filter((p) => p.alive);
     const quota = Math.max(1, voteQuota);
+    const used = lynchesUsedToday;
+    const turnNum = Math.min(quota, used + 1);
     activePromptHtml = `
       <section class="card prompt-card">
         <div class="card-head">
           <h3>⚖️ Dorf-Abstimmung (Tag ${currentPhase.day})</h3>
-          <span class="badge ${quota > 1 ? 'badge-err' : ''}">Quote: ${quota} ${quota > 1 ? '(Inquisitor-Drogen!)' : ''}</span>
+          <span class="badge ${quota > 1 ? 'badge-err' : ''}">Abstimmung ${turnNum}/${quota}${quota > 1 ? ' (Inquisitor-Drogen!)' : ''}</span>
         </div>
-        <p class="muted">Wähle ${quota} Person(en) zum Hängen (löst anschließend Vampirbisse in PostVote aus).</p>
+        <p class="muted">Wähle 1 Person zum Hängen${quota > 1 ? ` (Runde ${turnNum} von ${quota}; nach dem ${quota}. Urteil folgt PostVote)` : ' (löst anschließend Vampirbisse in PostVote aus)'}.</p>
         <div class="target-chips">
           ${alivePlayers
             .map((p) => {
               const isSel = state.selectedLynchIds.includes(p.playerId);
-              return `<button type="button" class="target-chip danger ${isSel ? 'is-selected' : ''}" data-lynch-id="${esc(p.playerId)}">🪓 ${esc(p.name)}</button>`;
+              const revealedPrince = p.tags.includes('Prinz-enthüllt');
+              return `<button type="button" class="target-chip danger ${isSel ? 'is-selected' : ''}" data-lynch-id="${esc(p.playerId)}">🪓 ${esc(p.name)}${revealedPrince ? ' 👑 (Prinz enthüllt)' : ''}</button>`;
             })
             .join('')}
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-danger" id="commit-lynch-btn" ${state.selectedLynchIds.length === 0 ? 'disabled' : ''}>
-            ⚖️ Hängen bestätigen (${state.selectedLynchIds.length}/${quota})
+            ⚖️ Hängen bestätigen${quota > 1 ? ` (${turnNum}/${quota})` : ''}
           </button>
-          <button type="button" class="btn btn-secondary" id="lynch-none-btn">Niemand wird gehängt</button>
+          <button type="button" class="btn btn-secondary" id="lynch-none-btn">Niemand wird gehängt${used > 0 ? ' (weiter)' : ''}</button>
         </div>
       </section>
     `;
@@ -642,6 +646,10 @@ export function renderActionBar(
 
   let reportHtml = '';
   const hasAnnouncements = morningAnnouncements.length > 0 && (currentPhase.stage === 'Dawn' || currentPhase.stage === 'Day');
+  const repAnnouncements = latestReport?.announcements.map((a) => a.text) ?? [];
+  const mergedAnnouncements = Array.from(
+    new Set([...(hasAnnouncements ? morningAnnouncements : []), ...repAnnouncements]),
+  );
   if (
     hasAnnouncements ||
     (latestReport &&
@@ -659,8 +667,8 @@ export function renderActionBar(
           <span class="muted">Antippen für Diagramm-Fokus</span>
         </div>
         ${
-          morningAnnouncements.length > 0
-            ? `<div class="win-alerts">${morningAnnouncements.map((a) => `<div class="dm-hint">💉 ${esc(a)}</div>`).join('')}</div>`
+          mergedAnnouncements.length > 0
+            ? `<div class="win-alerts">${mergedAnnouncements.map((a) => `<div class="dm-hint">📣 ${esc(a)}</div>`).join('')}</div>`
             : ''
         }
         ${

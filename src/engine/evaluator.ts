@@ -611,6 +611,9 @@ export function evaluateLog(
   }));
 
   const voteQuota = db.voteQuotaByDay.get(currentPhase.day) ?? 1;
+  const lynchesUsedToday = log.filter(
+    (f) => f.kind === 'Lynched' && f.at.day === currentPhase.day && f.at.stage === 'Vote',
+  ).length;
   const morningAnnouncements = (db.announcementsByDay.get(currentPhase.day) ?? []).map(
     (a) => a.text,
   );
@@ -623,6 +626,7 @@ export function evaluateLog(
     houseOccupancy: currentHouseOccupancy,
     activeSwaps: [],
     voteQuota,
+    lynchesUsedToday,
     morningAnnouncements,
     edges: currentNightEdges,
     provenance: db.provenance,

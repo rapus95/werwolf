@@ -188,6 +188,7 @@ export type EvaluationResult = {
   readonly houseOccupancy: Readonly<Record<string, readonly string[]>>;
   readonly activeSwaps: readonly { readonly a: string; readonly b: string; readonly byPlayerId: string }[];
   readonly voteQuota: number;
+  readonly lynchesUsedToday: number;
   readonly morningAnnouncements: readonly string[];
   readonly edges: readonly NightEdge[];
   readonly provenance: Readonly<Record<string, ProvenanceNode>>;

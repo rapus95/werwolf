@@ -2,14 +2,22 @@ import { describe, expect, it } from 'vitest';
 import {
   addPlayer,
   addRoleFromCatalog,
+  advancePhase,
+  assignRole,
   assignSlotToPlayer,
+  commitCurrentPrompt,
+  commitLynchVotes,
   createInitialStore,
   decrementDeckSlot,
   incrementDeckSlot,
   loadFreiburgDeckPreset,
   mergeCatalogRoleIntoSlot,
   reorderDeckSlot,
+  selectPrompt,
+  startGame,
   toggleCallDeadRoles,
+  toggleLynchTarget,
+  toggleTargetSelection,
 } from '../src/store/gameStore.ts';
 
 describe('Setup DeckSlots, Merge, Unified WakeOrder & Ephemeral Settings', () => {
@@ -70,5 +78,47 @@ describe('Setup DeckSlots, Merge, Unified WakeOrder & Ephemeral Settings', () =>
     expect(s.callDeadRoles).toBe(true);
     s = toggleCallDeadRoles(s);
     expect(s.callDeadRoles).toBe(false);
+  });
+
+  it('handles sequential VoteQuota=2 lynch turns so Prinz reveals on turn 1 and dies if lynched again on turn 2', () => {
+    let s = createInitialStore();
+    s = addPlayer(s, 'Dealer');
+    s = assignRole(s, 'Dealer', 'Drogendealer');
+    s = addPlayer(s, 'Inq');
+    s = assignRole(s, 'Inq', 'Inquisitor');
+    s = addPlayer(s, 'P');
+    s = assignRole(s, 'P', 'Prinz');
+    s = addPlayer(s, 'A');
+    s = assignRole(s, 'A', 'Dorfbewohner');
+
+    s = startGame(s);
+    s = selectPrompt(s, 'give_drugs:Dealer');
+    s = toggleTargetSelection(s, 'Inq', 1);
+    s = commitCurrentPrompt(s);
+
+    // Advance Night -> Junkie -> Dawn -> Day -> Vote
+    s = advancePhase(s);
+    s = advancePhase(s);
+    s = advancePhase(s);
+    s = advancePhase(s);
+
+    expect(s.evaluation.currentPhase.stage).toBe('Vote');
+    expect(s.evaluation.voteQuota).toBe(2);
+
+    // Turn 1: lynch Prinz -> survives & stays in Vote for turn 2
+    s = toggleLynchTarget(s, 'P');
+    s = commitLynchVotes(s);
+    expect(s.evaluation.currentPhase.stage).toBe('Vote');
+    expect(s.evaluation.lynchesUsedToday).toBe(1);
+    const p1 = s.evaluation.players.find((p) => p.playerId === 'P');
+    expect(p1?.alive).toBe(true);
+    expect(p1?.tags).toContain('Prinz-enthüllt');
+
+    // Turn 2: lynch Prinz again -> dies & advances to PostVote
+    s = toggleLynchTarget(s, 'P');
+    s = commitLynchVotes(s);
+    const p2 = s.evaluation.players.find((p) => p.playerId === 'P');
+    expect(p2?.alive).toBe(false);
+    expect(s.evaluation.currentPhase.stage).toBe('PostVote');
   });
 });

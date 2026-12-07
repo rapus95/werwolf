@@ -43,6 +43,9 @@ describe('.kreis DSL Lexer, Parser & Compiler', () => {
     // Role features
     expect(program.roles['Drogendealer']).toBeDefined();
     expect(program.roles['Guard']).toBeDefined();
+    expect(program.roles['Prinz']).toBeDefined();
+    expect(program.roles['Prinz']?.intrinsicDefense).toBe('PrincePardon');
+    expect(program.types['PrincePardon']?.parent).toBe('PassiveDefense');
     expect(program.roles['Vampir']?.intrinsicDefense).toBe('VampireImmunity');
     expect(program.roles['Gerber']?.winCondition?.day).toBe(1);
     expect(program.roles['Gerber']?.winCondition?.buff).toBe('GerberDrugWin');
@@ -63,7 +66,7 @@ describe('.kreis DSL Lexer, Parser & Compiler', () => {
         'Hexe',
         'Seher',
       ],
-      revealOnly: ['Jaeger', 'Gerber', 'Inquisitor'],
+      revealOnly: ['Jaeger', 'Gerber', 'Inquisitor', 'Prinz'],
     });
   });
 

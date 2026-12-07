@@ -4,6 +4,7 @@ pack freiburg_house layer pack
 struct WhiteWolfAttack(actor, target) <: WolfLethal
 struct VampireBite(actor, target)     <: NightAttack
 struct VampireDrugBite(actor, target) <: NightAttack
+struct PrincePardon()                 <: PassiveDefense
 
 // Holy-Trait-Bindings
 bind TargetMode(WhiteWolfAttack) = ByHouse
@@ -13,6 +14,10 @@ bind TargetMode(VampireDrugBite) = ByHouse
 // Multiple-Dispatch: 2D Inquisitor vs. Hexe/Vampir
 rule inspect(InquisitorLens, AuraWitch)   => AuraSignal(evil, "Böse (Hexe)", "Inquisitor erkennt die Hexe als böse")
 rule inspect(InquisitorLens, AuraVampire) => AuraSignal(vampire, "Böse (Vampir)", "Inquisitor erkennt den Vampir als böse")
+
+// Multiple-Dispatch: Prinz überlebt einmalig die Dorf-Abstimmung (nicht Nachtangriffe/Inquisitor/Liebeskummer)
+rule resolve(Lethal, PrincePardon) => Pierced("Prinz-Schutz gilt nur gegen Dorf-Abstimmung")
+rule resolve(Lynch, PrincePardon)  => RevealAndBlock("Prinz enthüllt sich und überlebt diese Abstimmung")
 
 // Multiple-Dispatch: on_drugs Bindings direkt an den Rollen
 rule on_drugs(WeisserWolf, StandardDrug)  => GrantPrompt(wolf_drug_kill, "Weißer Wolf auf Drogen: zusätzlicher Solo-Angriff")
@@ -196,7 +201,14 @@ role Inquisitor {
   }
 }
 
+role Prinz {
+  icon: "👑"
+  color: "#facc15"
+  traits: [Faction.Village, Aura.Good]
+  intrinsic_defense: PrincePardon
+}
+
 wake_order {
   active: [Drogendealer, Amor, Guard, Dorfmatratze, Zuhaelter, Vampir, Werwolf, WeisserWolf, Hexe, Seher]
-  reveal_only: [Jaeger, Gerber, Inquisitor]
+  reveal_only: [Jaeger, Gerber, Inquisitor, Prinz]
 }

@@ -667,4 +667,84 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     const amorPrompt = mergedPrompts.find((p) => p.roleId === 'Amor');
     expect(amorPrompt?.dmHintText).toContain('Gerber');
   });
+
+  it('14. Prinz survives first Lynch, reveals and consumes PrincePardon; dies on second Lynch or non-Lynch lethal', () => {
+    const log = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Inq: ['Inquisitor'],
+      Prinz: ['Prinz'],
+      Wolf: ['Werwolf'],
+      A: ['Dorfbewohner'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Inq']);
+    addPhase(log, 1, 'Junkie');
+    addPhase(log, 1, 'Dawn');
+    addPhase(log, 1, 'Day');
+    addPhase(log, 1, 'Vote');
+
+    // 1st Lynch on Prinz: survives, reveals, consumes PrincePardon
+    log.push({
+      id: `f_${log.length + 1}`,
+      seq: log.length + 1,
+      kind: 'Lynched',
+      at: { day: 1, stage: 'Vote' },
+      targetId: 'Prinz',
+    });
+    const afterFirstLynch = evaluateLog(log, ir);
+    const prinz1 = afterFirstLynch.players.find((p) => p.playerId === 'Prinz');
+    expect(prinz1?.alive).toBe(true);
+    expect(prinz1?.tags).toContain('Prinz-enthüllt');
+    expect(afterFirstLynch.lynchesUsedToday).toBe(1);
+    expect(afterFirstLynch.latestReport?.deaths).toEqual([]);
+    expect(afterFirstLynch.latestReport?.saved.some((s) => s.playerId === 'Prinz')).toBe(true);
+    expect(
+      afterFirstLynch.latestReport?.announcements.some((a) => a.text.includes('Prinz')),
+    ).toBe(true);
+    const hasRevealResolution = Object.values(afterFirstLynch.provenance).some(
+      (n) => n.kind === 'Resolution' && n.playerId === 'Prinz' && n.summary.includes('RevealAndBlock'),
+    );
+    expect(hasRevealResolution).toBe(true);
+
+    // 2nd Lynch on Prinz (same day, turn 2): dies regularly!
+    log.push({
+      id: `f_${log.length + 1}`,
+      seq: log.length + 1,
+      kind: 'Lynched',
+      at: { day: 1, stage: 'Vote' },
+      targetId: 'Prinz',
+    });
+    const afterSecondLynch = evaluateLog(log, ir);
+    const prinz2 = afterSecondLynch.players.find((p) => p.playerId === 'Prinz');
+    expect(prinz2?.alive).toBe(false);
+    expect(prinz2?.deathCause).toBe('Lynch');
+    expect(afterSecondLynch.lynchesUsedToday).toBe(2);
+    expect(afterSecondLynch.latestReport?.deaths.some((d) => d.playerId === 'Prinz')).toBe(true);
+
+    // Non-Lynch lethals still kill an unrevealed Prinz immediately:
+    const wolfLog = setupBasePlayers({
+      Prinz: ['Prinz'],
+      Wolf: ['Werwolf'],
+    });
+    addPhase(wolfLog, 1, 'Night');
+    addAction(wolfLog, 1, 'Night', 'pack_hunt', 'Wolf', 'WolfAttack', ['Prinz']);
+    addPhase(wolfLog, 1, 'Junkie');
+    addPhase(wolfLog, 1, 'Dawn');
+    const wolfRes = evaluateLog(wolfLog, ir);
+    expect(wolfRes.players.find((p) => p.playerId === 'Prinz')?.alive).toBe(false);
+    expect(wolfRes.players.find((p) => p.playerId === 'Prinz')?.deathCause).toBe('WolfAttack');
+
+    const burnLog = setupBasePlayers({
+      Prinz: ['Prinz'],
+      Inq: ['Inquisitor'],
+    });
+    addPhase(burnLog, 1, 'Night');
+    addPhase(burnLog, 1, 'Junkie');
+    addPhase(burnLog, 1, 'Dawn');
+    addPhase(burnLog, 1, 'Day');
+    addAction(burnLog, 1, 'Day', 'inquisitor_burn', 'Inq', 'InquisitorBurn', ['Prinz']);
+    const burnRes = evaluateLog(burnLog, ir);
+    expect(burnRes.players.find((p) => p.playerId === 'Prinz')?.alive).toBe(false);
+    expect(burnRes.players.find((p) => p.playerId === 'Prinz')?.deathCause).toBe('InquisitorBurn');
+  });
 });

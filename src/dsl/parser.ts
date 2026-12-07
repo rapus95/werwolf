@@ -505,6 +505,8 @@ function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
   switch (kindTok.value) {
     case 'Blocked':
       return { kind: 'Blocked', reason };
+    case 'RevealAndBlock':
+      return { kind: 'RevealAndBlock', reason };
     case 'Pierced':
       return { kind: 'Pierced', reason };
     case 'SacrificeDefender':

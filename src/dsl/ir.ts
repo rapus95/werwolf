@@ -112,6 +112,7 @@ export type DispatchFnName = 'resolve' | 'reroute' | 'inspect' | 'on_drugs';
 
 export type RuleOutcomeSpec =
   | { readonly kind: 'Blocked'; readonly reason: string }
+  | { readonly kind: 'RevealAndBlock'; readonly reason: string }
   | { readonly kind: 'Pierced'; readonly reason: string }
   | { readonly kind: 'SacrificeDefender'; readonly reason: string }
   | { readonly kind: 'CollateralDefender'; readonly reason: string }
