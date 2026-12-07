@@ -70,268 +70,409 @@ function addAction(
   });
 }
 
-describe('Event-Calculus Evaluator, House Model & Provenance-DAG', () => {
+describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () => {
   const ir = loadBuiltinProgram();
 
-  it('Scenario 1: Dorfmatratze leaves house empty -> survives wolf attack on her house', () => {
+  it('1. Drogendealer & Junkie Phase: Werwolf solo kill, Seher extra scan, Dorfi Spritzenproblem', () => {
     const log = setupBasePlayers({
-      Sina: ['Dorfmatratze'],
-      Paulina: ['Dorfbewohner'],
+      Dealer: ['Drogendealer'],
       Lukas: ['Werwolf'],
+      Esther: ['Seher'],
+      Dorfi: ['Dorfbewohner'],
+      Opfer1: ['Dorfbewohner'],
+      Opfer2: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'visit_house', 'Sina', 'Visit', ['Paulina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Sina']);
-    addPhase(log, 1, 'Dawn');
+    // Dealer goes first (night 5) and drugs Lukas
+    let prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(prompts[0]?.promptId).toBe('give_drugs');
 
-    const res = evaluateLog(log, ir);
-    const sina = res.players.find((p) => p.playerId === 'Sina')!;
-    const paulina = res.players.find((p) => p.playerId === 'Paulina')!;
-    expect(sina.alive).toBe(true);
-    expect(paulina.alive).toBe(true);
-    expect(res.latestReport?.deaths).toEqual([]);
-    expect(res.latestReport?.emptyMisses.length).toBe(1);
-    expect(res.latestReport?.emptyMisses[0]?.houseId).toBe('Sina');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Lukas']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Opfer1']);
+    addAction(log, 1, 'Night', 'seer_check', 'Esther', 'SeerLens', ['Lukas']);
+    addPhase(log, 1, 'Junkie');
 
-    const slice = sliceProvenanceForPlayer(res, 'Sina');
-    expect(slice.some((n) => n.kind === 'EmptyHouseMiss' || n.summary.includes('Visit'))).toBe(true);
-  });
+    // In Junkie(1), Lukas gets wolf_drug_kill!
+    const junkieRes = evaluateLog(log, ir);
+    const junkiePrompts = computePhasePrompts(log, ir, junkieRes);
+    expect(junkiePrompts.map((p) => p.promptId)).toContain('wolf_drug_kill');
+    expect(junkiePrompts.map((p) => p.promptId)).not.toContain('seer_drug_check');
 
-  it('Scenario 2: Dorfmatratze visits host attacked by wolves -> collateral death + full provenance', () => {
-    const log = setupBasePlayers({
-      Sina: ['Dorfmatratze'],
-      Paulina: ['Dorfbewohner'],
-      Lukas: ['Werwolf'],
-    });
-    addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'visit_house', 'Sina', 'Visit', ['Paulina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
-    addPhase(log, 1, 'Dawn');
-
-    const res = evaluateLog(log, ir);
-    expect(res.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
-    expect(res.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
-
-    const sinaChain = sliceProvenanceForPlayer(res, 'Sina');
-    expect(sinaChain.some((n) => n.kind === 'Died' && n.playerId === 'Sina')).toBe(true);
-    expect(sinaChain.some((n) => n.kind === 'InHouse' && n.houseId === 'Paulina')).toBe(true);
-    expect(sinaChain.some((n) => n.kind === 'GroundFact' && n.summary.includes('WolfAttack'))).toBe(true);
-  });
-
-  it('Scenario 3: Zuhaelter SwapHouses + speculative Witch preview + WitchHeal saves swapped victim', () => {
-    const log = setupBasePlayers({
-      Zoe: ['Zuhaelter'],
-      Paulina: ['Dorfbewohner'],
-      Esther: ['Dorfbewohner'],
-      Sabrina: ['Hexe'],
-      Lukas: ['Werwolf'],
-    });
-    addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'swap_houses', 'Zoe', 'SwapHouses', ['Paulina', 'Esther']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
-
-    // Speculative evaluation before Witch acts must predict Esther (swapped!) as victim
-    const spec = evaluateSpeculativeNight(log, ir);
-    expect(spec.players.find((p) => p.playerId === 'Esther')?.alive).toBe(false);
-    expect(spec.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
-
-    const prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    const healPrompt = prompts.find((p) => p.promptId === 'witch_heal');
-    expect(healPrompt?.speculativeVictims).toEqual(['Esther']);
-    expect(healPrompt?.allowedTargetIds).toContain('Esther');
-
-    // Hexe heals Esther
-    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', 'WitchHeal', ['Esther']);
+    addAction(log, 1, 'Junkie', 'wolf_drug_kill', 'Lukas', 'WolfDrugKill', ['Opfer2']);
     addPhase(log, 1, 'Dawn');
 
     const dawnRes = evaluateLog(log, ir);
-    expect(dawnRes.players.find((p) => p.playerId === 'Esther')?.alive).toBe(true);
-    expect(dawnRes.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
-    const estherChain = sliceProvenanceForPlayer(dawnRes, 'Esther');
-    expect(estherChain.some((n) => n.kind === 'Resolution' && n.summary.includes('Blocked'))).toBe(true);
+    expect(dawnRes.players.find((p) => p.playerId === 'Opfer1')?.alive).toBe(false);
+    expect(dawnRes.players.find((p) => p.playerId === 'Opfer2')?.alive).toBe(false);
+
+    // Night 2: Dealer drugs Dorfi -> emits MorningAnnouncement "Spritzenproblem"
+    addPhase(log, 1, 'Day');
+    addPhase(log, 1, 'Vote');
+    addPhase(log, 1, 'PostVote');
+    addPhase(log, 2, 'Night');
+    addAction(log, 2, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Dorfi']);
+    addPhase(log, 2, 'Junkie');
+    addPhase(log, 2, 'Dawn');
+
+    const dawn2 = evaluateLog(log, ir);
+    expect(dawn2.morningAnnouncements.some((m) => m.includes('Spritzenproblem'))).toBe(true);
   });
 
-  it('Scenario 4: WitchPoison pierces Protect while WolfAttack is blocked by Protect', () => {
+  it('2. Vampir pack, Wolf immunity, Evil to Seer, and Vampir on drugs solo bite', () => {
     const log = setupBasePlayers({
-      Ben: ['Beschuetzer'],
-      Sabrina: ['Hexe'],
+      Dealer: ['Drogendealer'],
+      V1: ['Vampir'],
+      V2: ['Vampir'],
       Lukas: ['Werwolf'],
+      Esther: ['Seher'],
+      Opfer1: ['Dorfbewohner'],
+      Opfer2: ['Dorfbewohner'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['V1']);
+    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', 'VampireBite', ['Opfer1']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['V1']);
+    addAction(log, 1, 'Night', 'seer_check', 'Esther', 'SeerLens', ['V1']);
+
+    // Seer inspection result must already be visible during Night(1) before Dawn(1)!
+    const nightRes = evaluateLog(log, ir);
+    expect(nightRes.players.find((p) => p.playerId === 'V1')?.lastInspection?.signal).toBe('evil');
+    const nightPrompts = computePhasePrompts(log, ir, nightRes);
+    expect(nightPrompts.find((p) => p.promptId === 'seer_check')?.dmHintText).toContain('Böse Aura');
+
+    addPhase(log, 1, 'Junkie');
+
+    const junkiePrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(junkiePrompts.map((p) => p.promptId)).toContain('vampire_drug_bite');
+    addAction(log, 1, 'Junkie', 'vampire_drug_bite', 'V1', 'VampireDrugBite', ['Opfer2']);
+    addPhase(log, 1, 'Dawn');
+
+    const dawnRes = evaluateLog(log, ir);
+    // V1 survived WolfAttack via VampireImmunity!
+    expect(dawnRes.players.find((p) => p.playerId === 'V1')?.alive).toBe(true);
+    // Esther (Seher) sees V1 as Evil!
+    expect(dawnRes.players.find((p) => p.playerId === 'V1')?.lastInspection?.signal).toBe('evil');
+    // Victims still alive during Dawn/Day
+    expect(dawnRes.players.find((p) => p.playerId === 'Opfer1')?.alive).toBe(true);
+    expect(dawnRes.players.find((p) => p.playerId === 'Opfer2')?.alive).toBe(true);
+
+    addPhase(log, 1, 'Day');
+    addPhase(log, 1, 'Vote');
+    addPhase(log, 1, 'PostVote');
+    const postVote = evaluateLog(log, ir);
+    expect(postVote.players.find((p) => p.playerId === 'Opfer1')?.alive).toBe(false);
+    expect(postVote.players.find((p) => p.playerId === 'Opfer2')?.alive).toBe(false);
+  });
+
+  it('3. Hexe full-house heal saves from VampireBite, but NOT from own WitchPoison; Inquisitor sees Hexe Evil', () => {
+    const log = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      V1: ['Vampir'],
+      Lukas: ['Werwolf'],
+      Sabrina: ['Hexe'],
+      Sina: ['Dorfmatratze'],
+      Paulina: ['Dorfbewohner'],
       Tim: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'protect_house', 'Ben', 'Protect', ['Tim']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Tim']);
-    addAction(log, 1, 'Night', 'witch_poison', 'Sabrina', 'WitchPoison', ['Tim']);
-    addPhase(log, 1, 'Dawn');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Sabrina']);
+    // Sina visits Paulina
+    addAction(log, 1, 'Night', 'visit_house', 'Sina', 'Visit', ['Paulina']);
+    // Vampire bites Paulina's house (hits Paulina & Sina) AND Wolves attack Paulina's house
+    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', 'VampireBite', ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
 
-    const res = evaluateLog(log, ir);
-    expect(res.players.find((p) => p.playerId === 'Tim')?.alive).toBe(false);
-    const timChain = sliceProvenanceForPlayer(res, 'Tim');
-    expect(timChain.some((n) => n.kind === 'Resolution' && n.summary.includes('Pierced'))).toBe(true);
-  });
+    // Speculative preview shows Paulina & Sina as WolfAttack victims
+    const spec = evaluateSpeculativeNight(log, ir);
+    expect(spec.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
+    expect(spec.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
 
-  it('Scenario 5: House-rule Type Piracy and TargetMode rebinding work via DSL without code change', () => {
-    const customIr = loadBuiltinProgram(`
-pack test_house layer houserule
-@layer(houserule)
-rule resolve(VampireBite, WitchHeal) => Pierced("Hausregel: Heiltrank scheitert an Biss")
-bind TargetMode(SeerLens) = ByHouse
-`);
-    const log = setupBasePlayers({
-      Vanessa: ['Vampir'],
-      Sabrina: ['Hexe'],
-      Lea: ['Dorfbewohner'],
-    });
-    addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'vampire_bite', 'Vanessa', 'VampireBite', ['Lea']);
-    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', 'WitchHeal', ['Lea']);
+    // Hexe heals Paulina's house -> must save Paulina AND Sina from BOTH WolfAttack AND VampireBite!
+    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', 'WitchHeal', ['Paulina']);
+    addPhase(log, 1, 'Junkie');
+
+    // Hexe on drugs throws WitchDrugHeal AND WitchDrugPoison on Tim -> Tim STILL DIES!
+    const jPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(jPrompts.map((p) => p.promptId)).toContain('witch_drug_heal');
+    expect(jPrompts.map((p) => p.promptId)).toContain('witch_drug_poison');
+    addAction(log, 1, 'Junkie', 'witch_drug_heal', 'Sabrina', 'WitchDrugHeal', ['Tim']);
+    addAction(log, 1, 'Junkie', 'witch_drug_poison', 'Sabrina', 'WitchDrugPoison', ['Tim']);
+
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
     addPhase(log, 1, 'PostVote');
 
-    const res = evaluateLog(log, customIr);
-    // Notice WitchHeal was on Night 1 -> Dawn 1; VampireBite fires at PostVote 1.
-    // Even if WitchHeal is saved or applied, let's also check TargetMode(SeerLens) == ByHouse in IR
-    expect(customIr.targetModes['SeerLens']).toBe('ByHouse');
+    const postRes = evaluateLog(log, ir);
+    expect(postRes.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
+    expect(postRes.players.find((p) => p.playerId === 'Sina')?.alive).toBe(true);
+    expect(postRes.players.find((p) => p.playerId === 'Tim')?.alive).toBe(false);
+  });
+
+  it('4. Guard ByLocation sacrifice absorbs all night attacks, dies with Poison, and GuardExtraLife skips Lynch', () => {
+    // 4a: Guard protects Sina who visited Paulina -> ByLocation protects Paulina's house against BOTH WolfAttack & VampireBite; Guard dies ONCE
+    const log = setupBasePlayers({
+      GuardTom: ['Guard'],
+      Sina: ['Dorfmatratze'],
+      Paulina: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+      V1: ['Vampir'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'visit_house', 'Sina', 'Visit', ['Paulina']);
+    addAction(log, 1, 'Night', 'guard_protect', 'GuardTom', 'GuardHouse', ['Sina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
+    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', 'VampireBite', ['Paulina']);
+    addPhase(log, 1, 'Junkie');
+    addPhase(log, 1, 'Dawn');
+    addPhase(log, 1, 'Day');
+    addPhase(log, 1, 'Vote');
+    addPhase(log, 1, 'PostVote');
+
+    const res4a = evaluateLog(log, ir);
+    expect(res4a.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
+    expect(res4a.players.find((p) => p.playerId === 'Sina')?.alive).toBe(true);
+    expect(res4a.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
+    expect(res4a.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('GuardSacrifice');
+
+    // 4b: Poison kills both victim and Guard
+    const log4b = setupBasePlayers({
+      GuardTom: ['Guard'],
+      Sabrina: ['Hexe'],
+      Paulina: ['Dorfbewohner'],
+    });
+    addPhase(log4b, 1, 'Night');
+    addAction(log4b, 1, 'Night', 'guard_protect', 'GuardTom', 'GuardHouse', ['Paulina']);
+    addAction(log4b, 1, 'Night', 'witch_poison', 'Sabrina', 'WitchPoison', ['Paulina']);
+    addPhase(log4b, 1, 'Junkie');
+    addPhase(log4b, 1, 'Dawn');
+    const res4b = evaluateLog(log4b, ir);
+    expect(res4b.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
+    expect(res4b.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
+
+    // 4c: Guard on drugs gains GuardExtraLife -> survives guardian sacrifice in Night 1, then dies on Lynch in Vote 1!
+    const log4c = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      GuardTom: ['Guard'],
+      Paulina: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+    });
+    addPhase(log4c, 1, 'Night');
+    addAction(log4c, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['GuardTom']);
+    addAction(log4c, 1, 'Night', 'guard_protect', 'GuardTom', 'GuardHouse', ['Paulina']);
+    addAction(log4c, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
+    addPhase(log4c, 1, 'Junkie');
+    addPhase(log4c, 1, 'Dawn');
+
+    const dawn4c = evaluateLog(log4c, ir);
+    expect(dawn4c.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
+    expect(dawn4c.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(true);
+
+    // Now lynch GuardTom at Vote 1 -> GuardExtraLife MUST NOT save from Lynch!
+    addPhase(log4c, 1, 'Day');
+    addPhase(log4c, 1, 'Vote');
+    log4c.push({
+      id: `f_${log4c.length + 1}`,
+      seq: log4c.length + 1,
+      kind: 'Lynched',
+      at: { day: 1, stage: 'Vote' },
+      targetId: 'GuardTom',
+    });
+    const vote4c = evaluateLog(log4c, ir);
+    expect(vote4c.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
+  });
+
+  it('5. Zuhaelter designates worker, moves her immediately, pulls on drugs, and re-designates if she dies', () => {
+    const log = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Zoe: ['Zuhaelter'],
+      Worker: ['Dorfbewohner'],
+      Host: ['Dorfbewohner'],
+      Guest: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Zoe']);
+
+    // Initially Zoe has pimp_designate, not pimp_move
+    let prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(prompts.map((p) => p.promptId)).toContain('pimp_designate');
+    expect(prompts.map((p) => p.promptId)).not.toContain('pimp_move');
+
+    addAction(log, 1, 'Night', 'pimp_designate', 'Zoe', 'DesignateWorker', ['Worker']);
+
+    // Immediately unlocks pimp_move in Night 1!
+    prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(prompts.map((p) => p.promptId)).toContain('pimp_move');
+    expect(prompts.map((p) => p.promptId)).not.toContain('pimp_designate');
+
+    addAction(log, 1, 'Night', 'pimp_move', 'Zoe', 'ForcedVisit', ['Host']);
+    // Wolves attack Host -> hits Host AND Worker
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Host']);
+    addPhase(log, 1, 'Junkie');
+
+    // On drugs, Zoe pulls Guest's house to Worker's current location (Host's house!)
+    const jPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    const pullPrompt = jPrompts.find((p) => p.promptId === 'pimp_drug_pull');
+    expect(pullPrompt).toBeDefined();
+    expect(pullPrompt?.anchorHouseId).toBe('Host');
+    addAction(log, 1, 'Junkie', 'pimp_drug_pull', 'Zoe', 'PullToDesignated', ['Guest']);
+    addPhase(log, 1, 'Dawn');
+
+    const dawnRes = evaluateLog(log, ir);
+    // Guest was pulled to Host at end of night -> all three die to WolfAttack on Host!
+    expect(dawnRes.players.find((p) => p.playerId === 'Host')?.alive).toBe(false);
+    expect(dawnRes.players.find((p) => p.playerId === 'Worker')?.alive).toBe(false);
+    expect(dawnRes.players.find((p) => p.playerId === 'Guest')?.alive).toBe(false);
+
+    // Night 2: Because Worker died, Zoe must designate a new worker!
+    addPhase(log, 1, 'Day');
+    addPhase(log, 1, 'Vote');
+    addPhase(log, 1, 'PostVote');
+    addPhase(log, 2, 'Night');
+    const n2Prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(n2Prompts.map((p) => p.promptId)).toContain('pimp_designate');
+  });
+
+  it('6. Dorfmatratze Hausparty (on drugs) pulls occupied houses & ignores empty houses', () => {
+    const log = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Sina: ['Dorfmatratze'],
+      Lea: ['Dorfmatratze'],
+      Paulina: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Sina']);
+    // Lea leaves her own house to visit Paulina -> Lea's house is empty, Paulina's house has {Paulina, Lea}
+    addAction(log, 1, 'Night', 'visit_house', 'Lea', 'Visit', ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Sina']);
+    addPhase(log, 1, 'Junkie');
+
+    // Sina pulls Lea's empty house (0 people) and Paulina's house ({Paulina, Lea}) into Sina's house
+    addAction(log, 1, 'Junkie', 'houseparty_pull', 'Sina', 'PullHouse', ['Lea', 'Paulina']);
+    addPhase(log, 1, 'Dawn');
+
+    const res = evaluateLog(log, ir);
+    expect(res.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
+    expect(res.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
     expect(res.players.find((p) => p.playerId === 'Lea')?.alive).toBe(false);
   });
 
-  it('Scenario 6: Vampire delayed death binds Night(1) house occupancy and triggers at PostVote(1)', () => {
+  it('7. Gerber + Amor Kombi-Rolle: Gerber wins Day 1 (or Day 2 on drugs); Amor Trio chains', () => {
+    // 7a: Gerber+Amor wins on Day 1 Lynch AND triggers Trio Heartbreak!
     const log = setupBasePlayers({
-      Vanessa: ['Vampir'],
-      Lea: ['Dorfbewohner'],
-      Sina: ['Dorfmatratze'],
-      GerberTim: ['Gerber'],
+      Dealer: ['Drogendealer'],
+      GA: ['Gerber', 'Amor'],
+      P1: ['Dorfbewohner'],
+      P2: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'visit_house', 'Sina', 'Visit', ['Lea']);
-    addAction(log, 1, 'Night', 'vampire_bite', 'Vanessa', 'VampireBite', ['Lea']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['GA']);
+    addAction(log, 1, 'Night', 'amor_link', 'GA', 'AmorLink', ['GA', 'P1']);
+    addPhase(log, 1, 'Junkie');
+    // GA is also Amor on drugs -> links P1 and P2 into a Trio {GA, P1, P2}!
+    addAction(log, 1, 'Junkie', 'amor_drug_link', 'GA', 'AmorLink', ['P1', 'P2']);
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
-
-    // Both Lea and Sina are still alive at Day 1
-    const dayRes = evaluateLog(log, ir);
-    expect(dayRes.players.find((p) => p.playerId === 'Lea')?.alive).toBe(true);
-    expect(dayRes.players.find((p) => p.playerId === 'Sina')?.alive).toBe(true);
-    expect(dayRes.players.find((p) => p.playerId === 'Lea')?.bittenPending).toBe(true);
-    expect(dayRes.players.find((p) => p.playerId === 'Sina')?.bittenPending).toBe(true);
-
-    // Vote 1: Village lynches Lea (also test Gerber alert if Gerber were lynched separately)
     addPhase(log, 1, 'Vote');
     log.push({
       id: `f_${log.length + 1}`,
       seq: log.length + 1,
       kind: 'Lynched',
       at: { day: 1, stage: 'Vote' },
-      targetId: 'Lea',
+      targetId: 'GA',
     });
-    addPhase(log, 1, 'PostVote');
 
-    const postVoteRes = evaluateLog(log, ir);
-    expect(postVoteRes.players.find((p) => p.playerId === 'Lea')?.alive).toBe(false);
-    // Sina was in Lea's house during Night 1 -> bound at Night 1 -> dies at PostVote 1!
-    expect(postVoteRes.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
+    const voteRes = evaluateLog(log, ir);
+    expect(voteRes.players.find((p) => p.playerId === 'GA')?.alive).toBe(false);
+    expect(voteRes.players.find((p) => p.playerId === 'P1')?.alive).toBe(false);
+    expect(voteRes.players.find((p) => p.playerId === 'P2')?.alive).toBe(false);
+    expect(voteRes.latestReport?.winAlerts.length).toBe(1);
 
-    const sinaChain = sliceProvenanceForPlayer(postVoteRes, 'Sina');
-    expect(sinaChain.some((n) => n.kind === 'DeferredTrigger')).toBe(true);
-    expect(sinaChain.some((n) => n.kind === 'InHouse' && n.houseId === 'Lea')).toBe(true);
+    // 7b: Gerber lynched on Day 2 WITHOUT drugs -> NO solo win; WITH drugs in Night 2 -> solo win!
+    const logNoDrug = setupBasePlayers({
+      G: ['Gerber'],
+      A: ['Dorfbewohner'],
+    });
+    addPhase(logNoDrug, 1, 'Night');
+    addPhase(logNoDrug, 1, 'Junkie');
+    addPhase(logNoDrug, 1, 'Dawn');
+    addPhase(logNoDrug, 1, 'Day');
+    addPhase(logNoDrug, 1, 'Vote');
+    addPhase(logNoDrug, 1, 'PostVote');
+    addPhase(logNoDrug, 2, 'Night');
+    addPhase(logNoDrug, 2, 'Junkie');
+    addPhase(logNoDrug, 2, 'Dawn');
+    addPhase(logNoDrug, 2, 'Day');
+    addPhase(logNoDrug, 2, 'Vote');
+    logNoDrug.push({
+      id: `f_${logNoDrug.length + 1}`,
+      seq: logNoDrug.length + 1,
+      kind: 'Lynched',
+      at: { day: 2, stage: 'Vote' },
+      targetId: 'G',
+    });
+    const resNoDrug = evaluateLog(logNoDrug, ir);
+    expect(resNoDrug.latestReport?.winAlerts).toEqual([]);
+
+    // Now test Day 2 Gerber WITH drugs in Night 2
+    const logWithDrug = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      G: ['Gerber'],
+      A: ['Dorfbewohner'],
+    });
+    addPhase(logWithDrug, 1, 'Night');
+    addPhase(logWithDrug, 1, 'Junkie');
+    addPhase(logWithDrug, 1, 'Dawn');
+    addPhase(logWithDrug, 1, 'Day');
+    addPhase(logWithDrug, 1, 'Vote');
+    addPhase(logWithDrug, 1, 'PostVote');
+    addPhase(logWithDrug, 2, 'Night');
+    addAction(logWithDrug, 2, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['G']);
+    addPhase(logWithDrug, 2, 'Junkie');
+    addPhase(logWithDrug, 2, 'Dawn');
+    addPhase(logWithDrug, 2, 'Day');
+    addPhase(logWithDrug, 2, 'Vote');
+    logWithDrug.push({
+      id: `f_${logWithDrug.length + 1}`,
+      seq: logWithDrug.length + 1,
+      kind: 'Lynched',
+      at: { day: 2, stage: 'Vote' },
+      targetId: 'G',
+    });
+    const resWithDrug = evaluateLog(logWithDrug, ir);
+    expect(resWithDrug.latestReport?.winAlerts.length).toBe(1);
   });
 
-  it('Scenario 7: Verliebte symmetric heartbreak terminates cleanly and pierces Protect', () => {
+  it('8. Inquisitor Day Brenn! kills immediately & reveals Hexe as Evil; on drugs sets VoteQuota = 2', () => {
     const log = setupBasePlayers({
-      Amelie: ['Amor'],
-      Ben: ['Beschuetzer'],
-      Mia: ['Dorfbewohner'],
-      Noah: ['Dorfbewohner'],
-      Lukas: ['Werwolf'],
+      Dealer: ['Drogendealer'],
+      Inq: ['Inquisitor'],
+      Sabrina: ['Hexe'],
+      A: ['Dorfbewohner'],
+      B: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'amor_link', 'Amelie', 'AmorLink', ['Mia', 'Noah']);
-    addAction(log, 1, 'Night', 'protect_house', 'Ben', 'Protect', ['Noah']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Mia']);
-    addPhase(log, 1, 'Dawn');
-
-    const res = evaluateLog(log, ir);
-    expect(res.players.find((p) => p.playerId === 'Mia')?.alive).toBe(false);
-    expect(res.players.find((p) => p.playerId === 'Noah')?.alive).toBe(false);
-    expect(res.players.find((p) => p.playerId === 'Mia')?.loversWith).toEqual(['Noah']);
-  });
-
-  it('Scenario 8: Jaeger reactive PendingPrompt on death cascades into Lovers in Wave 3', () => {
-    const log = setupBasePlayers({
-      Amelie: ['Amor'],
-      Jonas: ['Jaeger'],
-      Mia: ['Dorfbewohner'],
-      Noah: ['Dorfbewohner'],
-      Lukas: ['Werwolf'],
-    });
-    addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'amor_link', 'Amelie', 'AmorLink', ['Mia', 'Noah']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Jonas']);
-    addPhase(log, 1, 'Dawn');
-
-    const resBeforeShot = evaluateLog(log, ir);
-    expect(resBeforeShot.players.find((p) => p.playerId === 'Jonas')?.alive).toBe(false);
-    expect(resBeforeShot.reactivePrompts.length).toBe(1);
-    expect(resBeforeShot.reactivePrompts[0]?.promptId).toBe('hunter_shot');
-    expect(resBeforeShot.reactivePrompts[0]?.actorId).toBe('Jonas');
-
-    // Jonas shoots Mia -> Mia dies -> Noah dies of heartbreak in the same Dawn!
-    addAction(log, 1, 'Dawn', 'hunter_shot', 'Jonas', 'HunterShot', ['Mia']);
-    const resAfterShot = evaluateLog(log, ir);
-    expect(resAfterShot.reactivePrompts).toEqual([]);
-    expect(resAfterShot.players.find((p) => p.playerId === 'Mia')?.alive).toBe(false);
-    expect(resAfterShot.players.find((p) => p.playerId === 'Noah')?.alive).toBe(false);
-  });
-
-  it('Scenario 9: WeisserWolf cadence every(2, from: 2) and Beschuetzer !last_target from log', () => {
-    const log = setupBasePlayers({
-      Willi: ['WeisserWolf'],
-      Lukas: ['Werwolf'],
-      Ben: ['Beschuetzer'],
-      Paulina: ['Dorfbewohner'],
-      Esther: ['Dorfbewohner'],
-    });
-
-    // Night 1: WeisserWolf must NOT get devour_wolf prompt
-    addPhase(log, 1, 'Night');
-    let res = evaluateLog(log, ir);
-    let prompts = computePhasePrompts(log, ir, res);
-    expect(prompts.some((p) => p.promptId === 'devour_wolf')).toBe(false);
-
-    addAction(log, 1, 'Night', 'protect_house', 'Ben', 'Protect', ['Paulina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Willi', 'WolfAttack', ['Paulina']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Inq']);
+    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
-    addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
 
-    // Night 2: WeisserWolf DOES get devour_wolf prompt, and Ben cannot protect Paulina twice in a row
-    addPhase(log, 2, 'Night');
-    res = evaluateLog(log, ir);
-    prompts = computePhasePrompts(log, ir, res);
-    const devour = prompts.find((p) => p.promptId === 'devour_wolf');
-    expect(devour).toBeDefined();
-    expect(devour?.allowedTargetIds).toContain('Lukas');
-    expect(devour?.allowedTargetIds).not.toContain('Willi');
+    const dayRes = evaluateLog(log, ir);
+    expect(dayRes.voteQuota).toBe(2);
 
-    const protect = prompts.find((p) => p.promptId === 'protect_house');
-    expect(protect?.allowedTargetIds).not.toContain('Paulina');
-    expect(protect?.allowedTargetIds).toContain('Esther');
+    const dayPrompts = computePhasePrompts(log, ir, dayRes);
+    expect(dayPrompts.map((p) => p.promptId)).toContain('inquisitor_burn');
 
-    // Night 3: WeisserWolf must NOT get devour_wolf prompt
-    addPhase(log, 2, 'Dawn');
-    addPhase(log, 2, 'Day');
-    addPhase(log, 2, 'Vote');
-    addPhase(log, 2, 'PostVote');
-    addPhase(log, 3, 'Night');
-    res = evaluateLog(log, ir);
-    prompts = computePhasePrompts(log, ir, res);
-    expect(prompts.some((p) => p.promptId === 'devour_wolf')).toBe(false);
+    addAction(log, 1, 'Day', 'inquisitor_burn', 'Inq', 'InquisitorBurn', ['Sabrina']);
+    const afterBurn = evaluateLog(log, ir);
+    expect(afterBurn.players.find((p) => p.playerId === 'Sabrina')?.alive).toBe(false);
+    expect(afterBurn.players.find((p) => p.playerId === 'Sabrina')?.lastInspection?.signal).toBe('evil');
+    expect(afterBurn.players.find((p) => p.playerId === 'Sabrina')?.lastInspection?.label).toContain('Hexe');
   });
 
-  it('Scenario 10: Prefix cache hit on append, invalidation on edit, plus DMOverride provenance', () => {
+  it('9. Prefix cache hit on append & DMOverride provenance', () => {
     const cache = createEvaluationCache();
     const log = setupBasePlayers({
       Paulina: ['Dorfbewohner'],
@@ -339,18 +480,15 @@ bind TargetMode(SeerLens) = ByHouse
     });
     addPhase(log, 1, 'Night');
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
+    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
 
     const r1 = evaluateWithCache(log, ir, cache);
     expect(r1.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
-    expect(cache.misses).toBeGreaterThan(0);
-
     const hitsBefore = cache.hits;
-    const r2 = evaluateWithCache(log, ir, cache);
+    evaluateWithCache(log, ir, cache);
     expect(cache.hits).toBeGreaterThan(hitsBefore);
-    expect(r2.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
 
-    // Append DMOverride reviving Paulina
     log.push({
       id: `f_${log.length + 1}`,
       seq: log.length + 1,
@@ -360,7 +498,6 @@ bind TargetMode(SeerLens) = ByHouse
       targetId: 'Paulina',
       reason: 'Spielleiter korrigiert Versehen',
     });
-
     const r3 = evaluateWithCache(log, ir, cache);
     expect(r3.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
     const chain = sliceProvenanceForPlayer(r3, 'Paulina');

@@ -4,10 +4,10 @@ Lokale, offline-fähige **DM-Assistent-PWA** für Werwolf und andere Social-Dedu
 
 ## Kernfunktionen
 
-- **Interaktiver SVG-Stuhlkreis:** Spieler per Drag & Drop im Kreis anordnen, Rollen-Chips per Drag & Drop oder Tap zuweisen (mehrere Rollen je Person möglich), Besuchs-Tokens und Aktionspfeile live sehen.
-- **Haus-Modell & `TargetMode` Holy Traits:** Jeder Sitzplatz ist ein Haus (`ByHouse`, `ByOwner`, `ByPlayer`). Besuche (z. B. Dorfmatratze) verändern nur die Nacht-Belegung; verlassene Häuser erzeugen explizite `EmptyHouseMiss`-Fakten.
-- **Deklarative `.kreis`-DSL & geschichtetes Multiple Dispatch:** Typ-Taxonomie (`Effect`, `Lethal`, `Defense`, `Info`, `Route`), wiederverwendbare `bundle`s (`WolfPack`), Rollen mit `replace`-Overrides (`WeisserWolf`) und geschichtete Regeln (`core < pack < houserule`) inklusive statischer `AmbiguousMethodError`-Prüfung.
-- **Event-Calculus-Evaluator & Provenance-DAG:** Unveränderliches `GroundFact`-Log, spekulative Vorschau für die Hexe (`Vorläufiges Wolfsopfer`), verzögerte Trigger (`Vampir` -> `PostVote`), reaktive Kaskaden (`Amor`, `Jäger`), DM-Gottmodus und per Tap einsehbarer **Chain of Interactions**-Graph für jede Person.
+- **Kartendeck-Katalog & Sitzkreis-Setup:** Katalog-Rollen per Tap zum Deck hinzufügen (`+1`), per Wegziehen/Wischen wieder vom Stapel werfen (`−1`) und anschließend frei auf Sitzplätze (inkl. Kombi-Rollen wie `Gerber + Amor`) verteilen.
+- **Interaktiver SVG-Stuhlkreis mit Aktiv-Leuchten:** Aktiver Akteur (Gold) und beim Zuhälter die designierte Person (Magenta) leuchten im Kreis; räumliche Züge (`Dorfmatratze`, `Zuhälter`, Hausparty) lassen sich direkt per Drag & Drop ausführen.
+- **Drogendealer, Junkie-Phase & `on_drugs`-Dispatch:** Jede Rolle bindet ihren Drogen-Effekt über `rule on_drugs(Rolle, StandardDrug)` direkt an sich selbst (`GrantPrompt`, `GrantPrompts`, `GrantBuff` wie `GuardExtraLife`/`GerberDrugWin`, `GrantPhaseMod` wie `VoteQuota = 2`, `Announce`).
+- **Stratifizierte Bottom-Up-Datalog-Engine & Provenance-DAG:** Unveränderliches `GroundFact`-Log, 5 Straten über `Night -> Junkie -> Dawn -> Day -> Vote -> PostVote` mit `originDay`-Verknüpfung (z. B. `Hexe` heilt das gesamte Haus vor `Vampir`-Bissen, nicht aber vor eigenem `WitchPoison`), spekulativer Hexen-Vorschau, Guard `ByLocation`-Opferung/Kollateral und per Tap einsehbarem **Chain of Interactions**-Graph.
 - **Local-First PWA:** Persistenz in IndexedDB, Live-Hausregel-Editor mit `.kreis`-Export für Git-Commits.
 
 ## Entwicklung & Prüfung

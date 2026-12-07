@@ -183,7 +183,7 @@ export function checkAmbiguities(
 
   if (concreteTypes.length === 0) return [];
 
-  const fns: readonly DispatchFnName[] = ['resolve', 'reroute', 'inspect'];
+  const fns: readonly DispatchFnName[] = ['resolve', 'reroute', 'inspect', 'on_drugs'];
   const layers: readonly RuleLayer[] = ['core', 'pack', 'houserule'];
   const found = new Map<string, AmbiguityDiagnostic>();
 

@@ -54,6 +54,9 @@ export function renderProvenanceDrawer(
             Rollen: ${esc(player.roles.join(', ') || 'Keine')} ·
             Haus: ${esc(player.inHouseId)}
             ${player.loversWith.length > 0 ? ` · 💘 ${esc(player.loversWith.join(', '))}` : ''}
+            ${player.druggedDay === state.evaluation.currentPhase.day ? ' · 💊 Auf Drogen' : ''}
+            ${player.buffs.length > 0 ? ` · ✨ ${esc(player.buffs.join(', '))}` : ''}
+            ${player.designatedWorkerId ? ` · ⛓️ Designierte: ${esc(player.designatedWorkerId)}` : ''}
             ${player.bittenPending ? ' · 🩸 Gebissen' : ''}
           </p>
         </div>

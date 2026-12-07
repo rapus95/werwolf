@@ -5,16 +5,20 @@ import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
 
 export type AppTab = 'circle' | 'log' | 'dsl';
+export type SetupStep = 'deck' | 'seats';
 
 export type StoreState = {
   readonly log: readonly GroundFact[];
   readonly customHouseRules: string;
+  readonly setupDeck: Readonly<Record<string, number>>;
+  readonly setupStep: SetupStep;
   readonly ir: CompiledProgram;
   readonly cache: EvaluationCache;
   readonly evaluation: EvaluationResult;
   readonly scheduledPrompts: readonly ScheduledPrompt[];
   readonly activePromptKey: string | null;
   readonly selectedTargetIds: readonly string[];
+  readonly selectedLynchIds: readonly string[];
   readonly inspectedPlayerId: string | null;
   readonly selectedSetupPlayerId: string | null;
   readonly activeTab: AppTab;
@@ -72,18 +76,22 @@ export function recomputeStore(state: StoreState): StoreState {
 export function createInitialStore(
   initialLog: readonly GroundFact[] = [],
   customHouseRules = '',
+  setupDeck: Readonly<Record<string, number>> = {},
 ): StoreState {
   const ir = loadBuiltinProgram(customHouseRules);
   const cache = createEvaluationCache();
   const base: StoreState = {
     log: initialLog,
     customHouseRules,
+    setupDeck,
+    setupStep: initialLog.length > 0 ? 'seats' : 'deck',
     ir,
     cache,
     evaluation: evaluateWithCache(initialLog, ir, cache),
     scheduledPrompts: [],
     activePromptKey: null,
     selectedTargetIds: [],
+    selectedLynchIds: [],
     inspectedPlayerId: null,
     selectedSetupPlayerId: null,
     activeTab: 'circle',
@@ -92,11 +100,70 @@ export function createInitialStore(
   return recomputeStore(base);
 }
 
+export function setSetupStep(state: StoreState, step: SetupStep): StoreState {
+  return { ...state, setupStep: step };
+}
+
+export function addCardToDeck(state: StoreState, roleId: string): StoreState {
+  const cur = state.setupDeck[roleId] ?? 0;
+  return {
+    ...state,
+    setupDeck: { ...state.setupDeck, [roleId]: cur + 1 },
+    lastNotice: `${roleId} zum Deck hinzugefügt (×${cur + 1}).`,
+  };
+}
+
+export function removeCardFromDeck(state: StoreState, roleId: string): StoreState {
+  const cur = state.setupDeck[roleId] ?? 0;
+  if (cur <= 0) return state;
+  const next = { ...state.setupDeck };
+  if (cur === 1) {
+    delete next[roleId];
+  } else {
+    next[roleId] = cur - 1;
+  }
+  return {
+    ...state,
+    setupDeck: next,
+    lastNotice: `${roleId} vom Stapel geworfen.`,
+  };
+}
+
+export function clearDeck(state: StoreState): StoreState {
+  return {
+    ...state,
+    setupDeck: {},
+    lastNotice: 'Kartendeck geleert.',
+  };
+}
+
+export function loadFreiburgDeckPreset(state: StoreState): StoreState {
+  // Freiburg-Set ohne Dorfbewohner & ohne Jaeger
+  const deck: Record<string, number> = {
+    Drogendealer: 1,
+    Vampir: 2,
+    Werwolf: 2,
+    WeisserWolf: 1,
+    Gerber: 1,
+    Amor: 1,
+    Dorfmatratze: 1,
+    Hexe: 1,
+    Inquisitor: 1,
+    Zuhaelter: 1,
+    Guard: 1,
+    Seher: 1,
+  };
+  return {
+    ...state,
+    setupDeck: deck,
+    lastNotice: 'Freiburg-Kartendeck geladen (ohne Dorfi/Jäger).',
+  };
+}
+
 export function addPlayer(state: StoreState, rawName: string): StoreState {
   const name = rawName.trim();
   if (!name) return state;
 
-  // Unique playerId from name
   let playerId = name;
   let suffix = 2;
   while (state.evaluation.players.some((p) => p.playerId === playerId)) {
@@ -201,17 +268,19 @@ export function removeRole(state: StoreState, playerId: string, roleId: string):
 
 export function loadFreiburgExamplePreset(state: StoreState): StoreState {
   const preset: readonly [string, readonly string[]][] = [
-    ['Paulina', ['Dorfbewohner']],
+    ['Dealer', ['Drogendealer']],
     ['Sina', ['Dorfmatratze']],
     ['Zoe', ['Zuhaelter']],
     ['Vanessa', ['Vampir']],
     ['Lukas', ['Werwolf']],
     ['Sabrina', ['Hexe']],
-    ['Ben', ['Beschuetzer']],
+    ['Tom', ['Guard']],
     ['Esther', ['Seher']],
-    ['Jonas', ['Jaeger']],
+    ['Paulina', ['Gerber', 'Amor']],
+    ['Inq', ['Inquisitor']],
   ];
 
+  const deck: Record<string, number> = {};
   const facts: GroundFact[] = [];
   let seq = 1;
   preset.forEach(([name], idx) => {
@@ -227,6 +296,7 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
 
   for (const [name, roles] of preset) {
     for (const roleId of roles) {
+      deck[roleId] = (deck[roleId] ?? 0) + 1;
       facts.push({
         id: `preset_${seq}`,
         seq: seq++,
@@ -240,11 +310,14 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     log: facts,
+    setupDeck: deck,
+    setupStep: 'seats',
     selectedSetupPlayerId: 'Paulina',
     inspectedPlayerId: null,
     selectedTargetIds: [],
+    selectedLynchIds: [],
     activePromptKey: null,
-    lastNotice: 'Freiburger Beispielrunde (9 Personen) geladen.',
+    lastNotice: 'Freiburger Beispielrunde (10 Personen, Kombi Gerber+Amor) geladen.',
   });
 }
 
@@ -253,6 +326,7 @@ export function resetGame(state: StoreState): StoreState {
     ...state,
     log: [],
     selectedTargetIds: [],
+    selectedLynchIds: [],
     inspectedPlayerId: null,
     selectedSetupPlayerId: null,
     activePromptKey: null,
@@ -273,6 +347,7 @@ export function startGame(state: StoreState): StoreState {
     ...state,
     log: [...state.log, fact],
     selectedTargetIds: [],
+    selectedLynchIds: [],
     activePromptKey: null,
     lastNotice: 'Nacht 1 gestartet.',
   });
@@ -282,7 +357,7 @@ export function advancePhase(state: StoreState): StoreState {
   if (state.evaluation.reactivePrompts.length > 0) {
     return {
       ...state,
-      lastNotice: 'Bitte zuerst den reaktiven Prompt (z. B. Jäger-Schuss) auflösen oder überspringen.',
+      lastNotice: 'Bitte zuerst den reaktiven Prompt auflösen oder überspringen.',
     };
   }
   const next: PhaseTime = nextPhaseTime(state.evaluation.currentPhase);
@@ -297,6 +372,7 @@ export function advancePhase(state: StoreState): StoreState {
     ...state,
     log: [...state.log, fact],
     selectedTargetIds: [],
+    selectedLynchIds: [],
     activePromptKey: null,
     lastNotice: `Phase gewechselt: ${next.stage} ${next.day}`,
   });
@@ -315,6 +391,7 @@ export function toggleTargetSelection(
   targetId: string,
   maxTargets: number,
 ): StoreState {
+  if (maxTargets <= 0) return state;
   const cur = state.selectedTargetIds;
   if (cur.includes(targetId)) {
     return {
@@ -372,12 +449,27 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     lastNotice: `${prompt.prompt.emit} geloggt.`,
   });
 
-  // Move selection to next uncompleted prompt in current phase
   const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
   return {
     ...nextState,
-    activePromptKey: nextOpen ? `${nextOpen.promptId}:${nextOpen.actorId}` : nextState.activePromptKey,
+    activePromptKey: nextOpen
+      ? `${nextOpen.promptId}:${nextOpen.actorId}`
+      : nextState.activePromptKey,
   };
+}
+
+export function commitSpatialDrop(
+  state: StoreState,
+  targetId: string,
+  commitImmediately: boolean,
+): StoreState {
+  const prompt = getActivePrompt(state);
+  if (!prompt || !prompt.allowedTargetIds.includes(targetId)) return state;
+  if (commitImmediately) {
+    const withSel: StoreState = { ...state, selectedTargetIds: [targetId] };
+    return commitCurrentPrompt(withSel);
+  }
+  return toggleTargetSelection(state, targetId, prompt.prompt.select.max);
 }
 
 export function skipCurrentPrompt(state: StoreState): StoreState {
@@ -407,30 +499,46 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
   const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
   return {
     ...nextState,
-    activePromptKey: nextOpen ? `${nextOpen.promptId}:${nextOpen.actorId}` : nextState.activePromptKey,
+    activePromptKey: nextOpen
+      ? `${nextOpen.promptId}:${nextOpen.actorId}`
+      : nextState.activePromptKey,
   };
 }
 
-export function logLynchVote(state: StoreState, targetId: string | null): StoreState {
-  const seq = nextSeq(state.log);
+export function toggleLynchTarget(state: StoreState, targetId: string): StoreState {
+  const quota = Math.max(1, state.evaluation.voteQuota);
+  const cur = state.selectedLynchIds;
+  if (cur.includes(targetId)) {
+    return { ...state, selectedLynchIds: cur.filter((id) => id !== targetId) };
+  }
+  if (quota === 1) {
+    return { ...state, selectedLynchIds: [targetId] };
+  }
+  if (cur.length >= quota) {
+    return { ...state, selectedLynchIds: [...cur.slice(1), targetId] };
+  }
+  return { ...state, selectedLynchIds: [...cur, targetId] };
+}
+
+export function commitLynchVotes(state: StoreState, explicitTargets?: readonly string[]): StoreState {
+  const targets = explicitTargets ?? state.selectedLynchIds;
+  let seq = nextSeq(state.log);
   const at = state.evaluation.currentPhase;
   const factsToAdd: GroundFact[] = [];
 
-  if (targetId) {
+  for (const tId of targets) {
     factsToAdd.push({
       id: makeFactId(seq),
-      seq,
+      seq: seq++,
       kind: 'Lynched',
       at,
-      targetId,
+      targetId: tId,
     });
   }
 
-  // Advance automatically to PostVote so delayed triggers (e.g. Vampir) fire cleanly
-  const postSeq = seq + factsToAdd.length;
   factsToAdd.push({
-    id: makeFactId(postSeq),
-    seq: postSeq,
+    id: makeFactId(seq),
+    seq,
     kind: 'PhaseReached',
     at: { day: at.day, stage: 'PostVote' },
   });
@@ -439,9 +547,11 @@ export function logLynchVote(state: StoreState, targetId: string | null): StoreS
     ...state,
     log: [...state.log, ...factsToAdd],
     selectedTargetIds: [],
-    lastNotice: targetId
-      ? `${targetId} gehängt → PostVote ${at.day}`
-      : `Niemand gehängt → PostVote ${at.day}`,
+    selectedLynchIds: [],
+    lastNotice:
+      targets.length > 0
+        ? `${targets.join(', ')} gehängt → PostVote ${at.day}`
+        : `Niemand gehängt → PostVote ${at.day}`,
   });
 }
 
@@ -476,6 +586,7 @@ export function undoLastFact(state: StoreState): StoreState {
     ...state,
     log: state.log.slice(0, -1),
     selectedTargetIds: [],
+    selectedLynchIds: [],
     lastNotice: 'Letzte Eingabe rückgängig gemacht.',
   });
 }
@@ -485,6 +596,7 @@ export function deleteFactById(state: StoreState, factId: string): StoreState {
     ...state,
     log: state.log.filter((f) => f.id !== factId),
     selectedTargetIds: [],
+    selectedLynchIds: [],
     lastNotice: 'Protokoll-Eintrag entfernt & Spielzustand neu berechnet.',
   });
 }

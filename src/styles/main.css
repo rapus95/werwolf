@@ -678,3 +678,110 @@ select {
   justify-content: space-between;
   margin-bottom: 3px;
 }
+
+.setup-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.setup-tab {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  padding: 9px 10px;
+  border-radius: 10px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.setup-tab.is-active {
+  background: var(--surface-2);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.deck-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.deck-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px;
+  background: #0b1222;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--chip-color, var(--border));
+  border-radius: 10px;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition: transform 0.12s ease, opacity 0.12s ease, border-color 0.12s ease;
+}
+
+.deck-card.has-cards {
+  background: rgba(30, 41, 59, 0.9);
+  border-color: var(--chip-color, var(--accent));
+}
+
+.deck-icon {
+  font-size: 1.05rem;
+}
+
+.deck-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deck-count {
+  background: var(--accent);
+  color: #090d16;
+  font-weight: 700;
+  font-size: 0.74rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.deck-minus {
+  background: #334155;
+  color: #f8fafc;
+  border: none;
+  border-radius: 999px;
+  width: 20px;
+  height: 20px;
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.deck-add-hint {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.chip-frac {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+@keyframes glowPulse {
+  0%, 100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.glow-pulse {
+  animation: glowPulse 1.6s ease-in-out infinite;
+}

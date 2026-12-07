@@ -1,4 +1,5 @@
 import type { CompiledProgram, PhaseTime, PromptDef, WhereExpr } from '../dsl/ir.ts';
+import { dispatchMethod } from './dispatch.ts';
 import { evaluateSpeculativeNight } from './evaluator.ts';
 import type {
   EvaluationResult,
@@ -12,6 +13,7 @@ export type FilterContext = {
   readonly candidate: PlayerRuntimeState;
   readonly lastTargetIds: readonly string[];
   readonly speculativeWolfVictims: readonly string[];
+  readonly designatedWorkerId?: string;
 };
 
 export function nextPhaseTime(current: PhaseTime): PhaseTime {
@@ -20,6 +22,8 @@ export function nextPhaseTime(current: PhaseTime): PhaseTime {
   }
   switch (current.stage) {
     case 'Night':
+      return { day: current.day, stage: 'Junkie' };
+    case 'Junkie':
       return { day: current.day, stage: 'Dawn' };
     case 'Dawn':
       return { day: current.day, stage: 'Day' };
@@ -37,6 +41,9 @@ export function evaluateWhereExpr(expr: WhereExpr, ctx: FilterContext): boolean 
     case 'atom':
       if (expr.name === 'self') return ctx.candidate.playerId === ctx.actorId;
       if (expr.name === 'last_target') return ctx.lastTargetIds.includes(ctx.candidate.playerId);
+      if (expr.name === 'designated_worker') {
+        return ctx.candidate.playerId === ctx.designatedWorkerId;
+      }
       return false;
     case 'call':
       if (expr.fn === 'has') return ctx.candidate.resolvedTraits.includes(expr.arg);
@@ -57,21 +64,55 @@ export function evaluateWhereExpr(expr: WhereExpr, ctx: FilterContext): boolean 
   }
 }
 
+function getUnlockedDrugPromptIds(
+  player: PlayerRuntimeState,
+  day: number,
+  log: readonly GroundFact[],
+  ir: CompiledProgram,
+): Set<string> {
+  const unlocked = new Set<string>();
+  const druggedThisNight = log.some(
+    (f) =>
+      f.kind === 'ActionLogged' &&
+      f.at.day === day &&
+      f.effectType === 'GiveDrugs' &&
+      !f.skipped &&
+      f.targetIds.includes(player.playerId),
+  );
+  if (!druggedThisNight) return unlocked;
+
+  for (const roleId of player.roles) {
+    const disp = dispatchMethod('on_drugs', [roleId, 'StandardDrug'], ir.rules, ir.types);
+    if (!disp.ok) continue;
+    if (disp.outcome.kind === 'GrantPrompt') {
+      unlocked.add(disp.outcome.promptId);
+    } else if (disp.outcome.kind === 'GrantPrompts') {
+      disp.outcome.promptIds.forEach((id) => unlocked.add(id));
+    }
+  }
+  return unlocked;
+}
+
 function isCadenceActive(
   prompt: PromptDef,
   day: number,
   log: readonly GroundFact[],
-  actorKey: string,
+  player: PlayerRuntimeState,
   isGroup: boolean,
+  ir: CompiledProgram,
 ): boolean {
+  if (prompt.cadence.kind === 'on_drugs') {
+    const unlocked = getUnlockedDrugPromptIds(player, day, log, ir);
+    return unlocked.has(prompt.id);
+  }
+
   if (prompt.cadence.kind === 'once') {
     if (day < prompt.cadence.from) return false;
-    // Consumed only if previously used with non-empty targets in an earlier day (or current day)
     const usedEarlier = log.some(
       (f) =>
         f.kind === 'ActionLogged' &&
         f.promptId === prompt.id &&
-        (isGroup || f.actorId === actorKey) &&
+        (isGroup || f.actorId === player.playerId) &&
         !f.skipped &&
         f.targetIds.length > 0 &&
         f.at.day < day,
@@ -82,6 +123,16 @@ function isCadenceActive(
   const { interval, from } = prompt.cadence;
   if (day < from) return false;
   return (day - from) % interval === 0;
+}
+
+function isGuardSatisfied(prompt: PromptDef, actor: PlayerRuntimeState): boolean {
+  if (prompt.guard === 'no_living_designated') {
+    return actor.designatedWorkerId === undefined;
+  }
+  if (prompt.guard === 'has_living_designated') {
+    return actor.designatedWorkerId !== undefined;
+  }
+  return true;
 }
 
 function getLastTargetIds(
@@ -113,20 +164,25 @@ export function computePhasePrompts(
   result: EvaluationResult,
 ): readonly ScheduledPrompt[] {
   const { stage, day } = result.currentPhase;
-  if (stage !== 'Night' && stage !== 'Day') {
+  if (stage !== 'Night' && stage !== 'Junkie' && stage !== 'Day') {
     return [];
   }
 
-  const targetPhaseKind = stage === 'Night' ? 'night' : 'day';
+  const targetPhaseKind: PromptDef['at']['phase'] =
+    stage === 'Night' ? 'night' : stage === 'Junkie' ? 'junkie' : 'day';
 
-  // Compute speculative wolf victims lazily if any active prompt needs them
   let speculativeWolfVictimsCache: string[] | null = null;
   const getSpeculativeWolfVictims = (): readonly string[] => {
     if (speculativeWolfVictimsCache !== null) return speculativeWolfVictimsCache;
     const spec = evaluateSpeculativeNight(log, ir);
     const aliveBefore = new Set(result.players.filter((p) => p.alive).map((p) => p.playerId));
     speculativeWolfVictimsCache = spec.players
-      .filter((p) => aliveBefore.has(p.playerId) && !p.alive && p.deathCause === 'WolfAttack')
+      .filter(
+        (p) =>
+          aliveBefore.has(p.playerId) &&
+          !p.alive &&
+          (p.deathCause === 'WolfAttack' || p.deathCause === 'WolfDrugKill'),
+      )
       .map((p) => p.playerId);
     return speculativeWolfVictimsCache;
   };
@@ -135,7 +191,7 @@ export function computePhasePrompts(
     promptId: string;
     roleId: string;
     prompt: PromptDef;
-    actorId: string;
+    actor: PlayerRuntimeState;
     actorIds: string[];
     isGroup: boolean;
   };
@@ -149,7 +205,7 @@ export function computePhasePrompts(
       if (!roleDef) continue;
 
       for (const prompt of roleDef.prompts) {
-        if (prompt.at.phase !== targetPhaseKind || prompt.at.order < 0) continue;
+        if (prompt.at.phase !== targetPhaseKind) continue;
 
         const isGroup = prompt.scope.kind === 'group';
         const bucketKey = isGroup
@@ -166,7 +222,7 @@ export function computePhasePrompts(
             promptId: prompt.id,
             roleId,
             prompt,
-            actorId: player.playerId,
+            actor: player,
             actorIds: [player.playerId],
             isGroup,
           });
@@ -178,11 +234,10 @@ export function computePhasePrompts(
   const scheduled: ScheduledPrompt[] = [];
 
   for (const b of buckets.values()) {
-    if (!isCadenceActive(b.prompt, day, log, b.actorId, b.isGroup)) {
-      continue;
-    }
+    if (!isGuardSatisfied(b.prompt, b.actor)) continue;
+    if (!isCadenceActive(b.prompt, day, log, b.actor, b.isGroup, ir)) continue;
 
-    const lastTargetIds = getLastTargetIds(b.promptId, b.actorId, b.isGroup, day, log);
+    const lastTargetIds = getLastTargetIds(b.promptId, b.actor.playerId, b.isGroup, day, log);
     const specVictims =
       b.prompt.hint.kind === 'speculative_wolf_victims' ||
       (b.prompt.select.where && JSON.stringify(b.prompt.select.where).includes('pending'))
@@ -195,10 +250,11 @@ export function computePhasePrompts(
         if (b.prompt.select.pool === 'dead' && cand.alive) return false;
         if (b.prompt.select.where) {
           return evaluateWhereExpr(b.prompt.select.where, {
-            actorId: b.actorId,
+            actorId: b.actor.playerId,
             candidate: cand,
             lastTargetIds,
             speculativeWolfVictims: specVictims,
+            designatedWorkerId: b.actor.designatedWorkerId,
           });
         }
         return true;
@@ -211,7 +267,7 @@ export function computePhasePrompts(
         f.at.day === day &&
         f.at.stage === stage &&
         f.promptId === b.promptId &&
-        (b.isGroup || f.actorId === b.actorId),
+        (b.isGroup || f.actorId === b.actor.playerId),
     );
 
     let dmHintText: string | undefined;
@@ -227,12 +283,30 @@ export function computePhasePrompts(
       }
     }
 
+    // Spatial UI helpers: who glows as moving subject or pull anchor
+    const subjectPlayerId =
+      b.prompt.spatial === 'move_designated'
+        ? b.actor.designatedWorkerId
+        : b.prompt.spatial === 'move_self'
+          ? b.actor.playerId
+          : undefined;
+
+    let anchorHouseId: string | undefined;
+    if (b.prompt.spatial === 'pull_to_self') {
+      anchorHouseId = b.actor.inHouseId;
+    } else if (b.prompt.spatial === 'pull_to_designated' && b.actor.designatedWorkerId) {
+      const worker = result.players.find((p) => p.playerId === b.actor.designatedWorkerId);
+      anchorHouseId = worker?.inHouseId;
+    }
+
     scheduled.push({
       promptId: b.promptId,
       roleId: b.roleId,
       prompt: b.prompt,
-      actorId: b.actorId,
+      actorId: b.actor.playerId,
       actorIds: b.actorIds,
+      subjectPlayerId,
+      anchorHouseId,
       at: result.currentPhase,
       allowedTargetIds,
       reactive: false,
@@ -245,5 +319,7 @@ export function computePhasePrompts(
     });
   }
 
-  return scheduled.sort((a, b) => a.prompt.at.order - b.prompt.at.order || a.actorId.localeCompare(b.actorId));
+  return scheduled.sort(
+    (a, b) => a.prompt.at.order - b.prompt.at.order || a.actorId.localeCompare(b.actorId),
+  );
 }

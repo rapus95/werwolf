@@ -22,7 +22,7 @@ describe('.kreis DSL Lexer, Parser & Compiler', () => {
     expect(values).toEqual(['pack', 'demo', 'layer', 'core']);
   });
 
-  it('compiles all shipped packs with zero errors and zero dispatch ambiguities', () => {
+  it('compiles all shipped v0.2 packs with zero errors and zero dispatch ambiguities', () => {
     const packsDir = path.resolve(__dirname, '..', 'src', 'packs');
     const files = fs.readdirSync(packsDir).filter((f) => f.endsWith('.kreis')).sort();
     expect(files).toEqual(['core.kreis', 'freiburg-house.kreis', 'houserules.kreis']);
@@ -35,28 +35,39 @@ describe('.kreis DSL Lexer, Parser & Compiler', () => {
 
     expect(program.errors).toEqual([]);
     expect(program.ambiguities).toEqual([]);
-    expect(program.roles['Werwolf']).toBeDefined();
+
+    // Roles registered into type hierarchy for on_drugs dispatch
+    expect(program.types['Vampir']?.parent).toBe('Role');
+    expect(program.types['Gerber']?.parent).toBe('Role');
+
+    // Role features
+    expect(program.roles['Drogendealer']).toBeDefined();
+    expect(program.roles['Guard']).toBeDefined();
+    expect(program.roles['Vampir']?.intrinsicDefense).toBe('VampireImmunity');
+    expect(program.roles['Gerber']?.winCondition?.day).toBe(1);
+    expect(program.roles['Gerber']?.winCondition?.buff).toBe('GerberDrugWin');
     expect(program.roles['WeisserWolf']?.traits).toContain('Faction.Solo');
     expect(program.roles['WeisserWolf']?.traits).not.toContain('Faction.Wolf');
-    expect(program.roles['WeisserWolf']?.traits).toContain('Group.Pack');
-    expect(program.targetModes['WolfAttack']).toBe('ByHouse');
+    expect(program.targetModes['GuardHouse']).toBe('ByLocation');
     expect(program.targetModes['SeerLens']).toBe('ByPlayer');
   });
 
-  it('supports loadBuiltinProgram with custom houserule overrides', () => {
+  it('supports loadBuiltinProgram with custom houserule overrides including on_drugs', () => {
     const extraHouseRule = `
 pack custom_house layer houserule
 @layer(houserule)
 rule resolve(VampireBite, WitchHeal) => Pierced("Heiltrank wirkt nicht gegen Vampirbiss")
+@layer(houserule)
+rule on_drugs(Gerber, StandardDrug) => Announce("Hausregel: Gerber feiert", "Override")
 bind TargetMode(SeerLens) = ByHouse
 `;
     const program = loadBuiltinProgram(extraHouseRule);
     expect(program.errors).toEqual([]);
     expect(program.ambiguities).toEqual([]);
     expect(program.targetModes['SeerLens']).toBe('ByHouse');
-    const houseRule = program.rules.find(
-      (r) => r.layer === 'houserule' && r.argTypes[0] === 'VampireBite',
+    const drugRule = program.rules.find(
+      (r) => r.fn === 'on_drugs' && r.layer === 'houserule' && r.argTypes[0] === 'Gerber',
     );
-    expect(houseRule?.outcome.kind).toBe('Pierced');
+    expect(drugRule?.outcome.kind).toBe('Announce');
   });
 });

@@ -1,8 +1,8 @@
 export type RuleLayer = 'core' | 'pack' | 'houserule';
 
-export type TargetModeKind = 'ByHouse' | 'ByOwner' | 'ByPlayer';
+export type TargetModeKind = 'ByHouse' | 'ByOwner' | 'ByPlayer' | 'ByLocation';
 
-export type Stage = 'Night' | 'Dawn' | 'Day' | 'Vote' | 'PostVote';
+export type Stage = 'Night' | 'Junkie' | 'Dawn' | 'Day' | 'Vote' | 'PostVote';
 
 export type PhaseTime = {
   readonly day: number;
@@ -41,7 +41,7 @@ export type TypeNode = {
 };
 
 export type WhereExpr =
-  | { readonly kind: 'atom'; readonly name: 'self' | 'last_target' }
+  | { readonly kind: 'atom'; readonly name: 'self' | 'last_target' | 'designated_worker' }
   | { readonly kind: 'call'; readonly fn: 'has' | 'has_tag' | 'pending'; readonly arg: string }
   | { readonly kind: 'not'; readonly inner: WhereExpr }
   | { readonly kind: 'and' | 'or'; readonly left: WhereExpr; readonly right: WhereExpr };
@@ -52,18 +52,30 @@ export type PromptScope =
 
 export type PromptCadence =
   | { readonly kind: 'every'; readonly interval: number; readonly from: number }
-  | { readonly kind: 'once'; readonly from: number };
+  | { readonly kind: 'once'; readonly from: number }
+  | { readonly kind: 'on_drugs' };
 
 export type PromptHint =
   | { readonly kind: 'none' }
   | { readonly kind: 'speculative_wolf_victims' }
   | { readonly kind: 'aura_inspect'; readonly lens: string };
 
+export type PromptGuard = 'always' | 'no_living_designated' | 'has_living_designated';
+
+export type SpatialHint =
+  | 'none'
+  | 'move_self'
+  | 'move_designated'
+  | 'pull_to_self'
+  | 'pull_to_designated';
+
 export type PromptDef = {
   readonly id: string;
   readonly label: string;
   readonly scope: PromptScope;
-  readonly at: { readonly phase: 'night' | 'day'; readonly order: number };
+  readonly at: { readonly phase: 'night' | 'junkie' | 'day' | 'reactive'; readonly order: number };
+  readonly guard: PromptGuard;
+  readonly spatial: SpatialHint;
   readonly select: {
     readonly min: number;
     readonly max: number;
@@ -96,11 +108,13 @@ export type TriggerRuleDef = {
     | { readonly kind: 'prompt'; readonly promptId: string };
 };
 
-export type DispatchFnName = 'resolve' | 'reroute' | 'inspect';
+export type DispatchFnName = 'resolve' | 'reroute' | 'inspect' | 'on_drugs';
 
 export type RuleOutcomeSpec =
   | { readonly kind: 'Blocked'; readonly reason: string }
   | { readonly kind: 'Pierced'; readonly reason: string }
+  | { readonly kind: 'SacrificeDefender'; readonly reason: string }
+  | { readonly kind: 'CollateralDefender'; readonly reason: string }
   | { readonly kind: 'Redirected'; readonly reason: string }
   | { readonly kind: 'Bypassed'; readonly reason: string }
   | { readonly kind: 'BlockedRoute'; readonly reason: string }
@@ -108,6 +122,32 @@ export type RuleOutcomeSpec =
       readonly kind: 'AuraSignal';
       readonly signal: 'evil' | 'good' | 'neutral' | 'vampire' | 'unknown';
       readonly label: string;
+      readonly reason: string;
+    }
+  | {
+      readonly kind: 'GrantPrompt';
+      readonly promptId: string;
+      readonly reason: string;
+    }
+  | {
+      readonly kind: 'GrantPrompts';
+      readonly promptIds: readonly string[];
+      readonly reason: string;
+    }
+  | {
+      readonly kind: 'GrantBuff';
+      readonly buffKind: string;
+      readonly reason: string;
+    }
+  | {
+      readonly kind: 'GrantPhaseMod';
+      readonly modKind: string;
+      readonly value: number;
+      readonly reason: string;
+    }
+  | {
+      readonly kind: 'Announce';
+      readonly text: string;
       readonly reason: string;
     };
 
@@ -128,6 +168,12 @@ export type BundleDef = {
   readonly packId: string;
 };
 
+export type WinConditionDef = {
+  readonly triggerCause: string;
+  readonly day?: number;
+  readonly buff?: string;
+};
+
 export type RoleDef = {
   readonly id: string;
   readonly name: string;
@@ -135,6 +181,8 @@ export type RoleDef = {
   readonly color: string;
   readonly uses: readonly string[];
   readonly traits: readonly string[];
+  readonly intrinsicDefense?: string;
+  readonly winCondition?: WinConditionDef;
   readonly replacements: readonly { readonly from: string; readonly to: string }[];
   readonly prompts: readonly PromptDef[];
   readonly triggers: readonly TriggerRuleDef[];

@@ -1,22 +1,29 @@
 import { loadPersistedState, persistHouseRules, persistLog } from '../storage/idb.ts';
 import {
+  addCardToDeck,
   addPlayer,
   advancePhase,
   applyDMOverride,
   assignRole,
+  clearDeck,
   commitCurrentPrompt,
+  commitLynchVotes,
+  commitSpatialDrop,
   createInitialStore,
   deleteFactById,
   getActivePrompt,
+  loadFreiburgDeckPreset,
   loadFreiburgExamplePreset,
-  logLynchVote,
+  removeCardFromDeck,
   removePlayer,
   removeRole,
   resetGame,
   selectPrompt,
+  setSetupStep,
   skipCurrentPrompt,
   startGame,
   swapTwoSeats,
+  toggleLynchTarget,
   toggleTargetSelection,
   undoLastFact,
   updateHouseRules,
@@ -120,6 +127,13 @@ export function mountApp(root: HTMLElement): void {
             }
             return;
           }
+          if (currentPhase.stage === 'Vote') {
+            const p = state.evaluation.players.find((pl) => pl.playerId === playerId);
+            if (p?.alive) {
+              update(toggleLynchTarget(state, playerId), { saveLog: false });
+              return;
+            }
+          }
           update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
         },
         onInspectPlayer: (playerId) => {
@@ -131,9 +145,17 @@ export function mountApp(root: HTMLElement): void {
         onDropRoleOnPlayer: (playerId, roleId) => {
           update(assignRole(state, playerId, roleId));
         },
+        onSpatialDrop: (targetId, commitImmediately) => {
+          update(commitSpatialDrop(state, targetId, commitImmediately));
+        },
       });
 
       renderActionBar(sidebarPane, state, activePrompt, {
+        onSetSetupStep: (step) => update(setSetupStep(state, step), { saveLog: false }),
+        onAddCardToDeck: (roleId) => update(addCardToDeck(state, roleId), { saveLog: false }),
+        onRemoveCardFromDeck: (roleId) => update(removeCardFromDeck(state, roleId), { saveLog: false }),
+        onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
+        onClearDeck: () => update(clearDeck(state), { saveLog: false }),
         onAddPlayer: (name) => update(addPlayer(state, name)),
         onRemovePlayer: (id) => update(removePlayer(state, id)),
         onSelectSetupPlayer: (id) =>
@@ -150,7 +172,9 @@ export function mountApp(root: HTMLElement): void {
           update(toggleTargetSelection(state, tId, max), { saveLog: false }),
         onCommitPrompt: () => update(commitCurrentPrompt(state)),
         onSkipPrompt: () => update(skipCurrentPrompt(state)),
-        onLogLynch: (tId) => update(logLynchVote(state, tId)),
+        onToggleLynch: (tId) => update(toggleLynchTarget(state, tId), { saveLog: false }),
+        onCommitLynch: () => update(commitLynchVotes(state)),
+        onSkipLynch: () => update(commitLynchVotes(state, [])),
         onInspectPlayer: (pId) => update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
       });
     } else if (state.activeTab === 'log') {
@@ -160,7 +184,8 @@ export function mountApp(root: HTMLElement): void {
       });
     } else {
       renderDslView(mainEl, state, {
-        onApplyHouseRules: (src) => update(updateHouseRules(state, src), { saveLog: false, saveRules: true }),
+        onApplyHouseRules: (src) =>
+          update(updateHouseRules(state, src), { saveLog: false, saveRules: true }),
       });
     }
 

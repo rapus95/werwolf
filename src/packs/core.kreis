@@ -1,62 +1,114 @@
 pack core layer core
 
-// 1. Offene Typ-Taxonomie (Julia-Stil)
+// 1. Basis-Hierarchie für Rollen, Drogen und Effekte (Julia-Stil)
+abstract Role
+abstract DrugKind
+struct StandardDrug() <: DrugKind
+
 abstract Effect
-abstract Lethal        <: Effect
-abstract DefenseOrNone <: Effect
-abstract Defense       <: DefenseOrNone
-abstract Spatial       <: Effect
-abstract Info          <: Effect
-abstract Relation      <: Effect
-abstract Route         <: Effect
+abstract Lethal            <: Effect
+abstract NightAttack       <: Lethal
+abstract WolfLethal        <: NightAttack
+abstract PoisonAttack      <: NightAttack
+abstract UnblockableLethal <: Lethal
 
-struct WolfAttack(actor, target)  <: Lethal
-struct WitchPoison(actor, target) <: Lethal
-struct Lynch(actor, target)       <: Lethal
-struct Heartbreak(actor, target)  <: Lethal
-struct HunterShot(actor, target)  <: Lethal
+struct WolfAttack(actor, target)     <: WolfLethal
+struct WolfDrugKill(actor, target)   <: WolfLethal
+struct WitchPoison(actor, target)    <: PoisonAttack
+struct WitchDrugPoison(actor, target)<: PoisonAttack
+struct HunterShot(actor, target)     <: NightAttack
 
-struct NoDefense()                <: DefenseOrNone
-struct Protect(actor, target)     <: Defense
-struct WitchHeal(actor, target)   <: Defense
+struct Lynch(actor, target)          <: UnblockableLethal
+struct Heartbreak(actor, target)     <: UnblockableLethal
+struct GuardSacrifice(actor, target) <: UnblockableLethal
+struct GuardCollateral(actor, target)<: UnblockableLethal
+struct InquisitorBurn(actor, target) <: UnblockableLethal
 
-struct Visit(actor, target)       <: Spatial
-struct SeerLens(actor, target)    <: Info
-struct AmorLink(actor, targets)   <: Relation
-struct NoRoute()                  <: Route
+abstract DefenseOrNone  <: Effect
+struct NoDefense()      <: DefenseOrNone
+abstract Defense        <: DefenseOrNone
+abstract PassiveDefense <: Defense
+abstract ActiveDefense  <: Defense
 
-// Aura-Tags für Multiple Dispatch auf inspect(Lens, AuraTag)
+struct VampireImmunity()          <: PassiveDefense
+struct WitchHeal(actor, target)     <: ActiveDefense
+struct WitchDrugHeal(actor, target) <: ActiveDefense
+struct GuardHouse(actor, target)    <: ActiveDefense
+
+abstract Spatial <: Effect
+struct Visit(actor, target)            <: Spatial
+struct ForcedVisit(actor, target)      <: Spatial
+struct PullHouse(actor, target)        <: Spatial
+struct PullToDesignated(actor, target) <: Spatial
+
+abstract Info <: Effect
+struct SeerLens(actor, target)       <: Info
+struct InquisitorLens(actor, target) <: Info
+
+abstract Relation <: Effect
+struct AmorLink(actor, targets)      <: Relation
+struct DesignateWorker(actor, target)<: Relation
+struct GiveDrugs(actor, target)      <: Relation
+
+abstract Route <: Effect
+struct NoRoute() <: Route
+
+// Aura-Tags für 2D Multiple Dispatch auf inspect(Lens, AuraTag)
 abstract AuraTag
 struct AuraGood()    <: AuraTag
+struct AuraWitch()   <: AuraGood
 struct AuraEvil()    <: AuraTag
+struct AuraVampire() <: AuraEvil
 struct AuraNeutral() <: AuraTag
 
 // 2. Holy-Trait-Bindings: wie Effekte Ziele expandieren
-bind TargetMode(WolfAttack)  = ByHouse
-bind TargetMode(WitchPoison) = ByHouse
-bind TargetMode(WitchHeal)   = ByHouse
-bind TargetMode(Protect)     = ByHouse
-bind TargetMode(Visit)       = ByOwner
-bind TargetMode(SeerLens)    = ByPlayer
-bind TargetMode(AmorLink)    = ByPlayer
-bind TargetMode(Lynch)       = ByPlayer
-bind TargetMode(Heartbreak)  = ByPlayer
-bind TargetMode(HunterShot)  = ByPlayer
+bind TargetMode(WolfAttack)       = ByHouse
+bind TargetMode(WolfDrugKill)     = ByHouse
+bind TargetMode(WitchPoison)      = ByHouse
+bind TargetMode(WitchDrugPoison)  = ByHouse
+bind TargetMode(WitchHeal)        = ByHouse
+bind TargetMode(WitchDrugHeal)    = ByHouse
+bind TargetMode(GuardHouse)       = ByLocation
+bind TargetMode(Visit)            = ByOwner
+bind TargetMode(ForcedVisit)      = ByOwner
+bind TargetMode(PullHouse)        = ByHouse
+bind TargetMode(PullToDesignated) = ByHouse
+bind TargetMode(SeerLens)         = ByPlayer
+bind TargetMode(InquisitorLens)   = ByPlayer
+bind TargetMode(AmorLink)         = ByPlayer
+bind TargetMode(DesignateWorker)  = ByPlayer
+bind TargetMode(GiveDrugs)        = ByPlayer
+bind TargetMode(Lynch)            = ByPlayer
+bind TargetMode(Heartbreak)       = ByPlayer
+bind TargetMode(HunterShot)       = ByPlayer
+bind TargetMode(InquisitorBurn)   = ByPlayer
 
 // 3. Basis-Multiple-Dispatch-Regeln
 rule reroute(Effect, NoRoute) => Bypassed("Keine aktive Haus-Umlenkung")
 
-rule resolve(Lethal, NoDefense)   => Pierced("Kein aktiver Schutz vorhanden")
-rule resolve(Lethal, Defense)     => Blocked("Durch Schutzfähigkeit abgewehrt")
-rule resolve(WitchPoison, Protect) => Pierced("Gifttrank durchdringt normalen Schutz")
-rule resolve(Heartbreak, Defense) => Pierced("Liebeskummer ist unaufhaltsam")
-rule resolve(Lynch, Defense)      => Pierced("Tagesabstimmung ignoriert Nachtschutz")
+rule resolve(Lethal, NoDefense)          => Pierced("Kein aktiver Schutz vorhanden")
+rule resolve(UnblockableLethal, Defense) => Pierced("Unaufhaltsamer Tod")
+rule resolve(NightAttack, WitchHeal)     => Blocked("Heiltrank rettet das gesamte Haus")
+rule resolve(NightAttack, WitchDrugHeal) => Blocked("Drogen-Heiltrank rettet das gesamte Haus")
+rule resolve(PoisonAttack, WitchHeal)    => Pierced("Heiltrank schützt nicht vor Gifttrank")
+rule resolve(PoisonAttack, WitchDrugHeal)=> Pierced("Heiltrank schützt nicht vor Gifttrank")
+rule resolve(NightAttack, GuardHouse)    => SacrificeDefender("Guard opfert sich für das geschützte Haus")
+rule resolve(PoisonAttack, GuardHouse)   => CollateralDefender("Gifttrank durchdringt Guard und tötet ihn mit")
+rule resolve(NightAttack, VampireImmunity)=> Pierced("Vampir-Immunität schützt nur gegen Werwölfe")
+rule resolve(WolfLethal, VampireImmunity) => Blocked("Vampir ist immun gegen Werwolf-Angriffe")
 
-rule inspect(Info, AuraGood)    => AuraSignal(good, "Dorf-Aura", "Keine dunkle Rudel-Aura")
-rule inspect(Info, AuraEvil)    => AuraSignal(evil, "Wolf-Aura", "Dunkle Rudel-Aura erkannt")
-rule inspect(Info, AuraNeutral) => AuraSignal(neutral, "Neutrale Aura", "Weder Dorf noch Wolf")
+rule inspect(Info, AuraGood)    => AuraSignal(good, "Gut (Dorf-Aura)", "Keine böse Aura")
+rule inspect(Info, AuraEvil)    => AuraSignal(evil, "Böse Aura", "Dunkle Aura erkannt")
+rule inspect(Info, AuraNeutral) => AuraSignal(neutral, "Neutrale Aura", "Weder Dorf noch Böse")
 
-// 4. Wiederverwendbare Trait- & Prompt-Bundles
+// Generischer Drug-Fallback (wird von spezifischen Rollen überschrieben)
+rule on_drugs(Role, DrugKind)          => Announce("Es gibt ein Spritzenproblem im Dorf!", "Standard-Drogeneffekt")
+rule on_drugs(Werwolf, StandardDrug)   => GrantPrompt(wolf_drug_kill, "Werwolf auf Drogen: zusätzlicher Solo-Angriff")
+rule on_drugs(Seher, StandardDrug)     => GrantPrompt(seer_drug_check, "Seher auf Drogen: zusätzlicher Scan")
+rule on_drugs(Hexe, StandardDrug)      => GrantPrompts(witch_drug_heal, witch_drug_poison, "Hexe auf Drogen: je ein kostenloser Heil- und Gifttrank")
+rule on_drugs(Amor, StandardDrug)      => GrantPrompt(amor_drug_link, "Amor auf Drogen: zusätzliches Liebespaar oder Trio")
+
+// 4. Wiederverwendbare Bundles
 bundle WolfPack {
   traits: [Faction.Wolf, Aura.Evil, Group.Pack]
 
@@ -80,30 +132,24 @@ role Dorfbewohner {
 role Werwolf with WolfPack {
   icon: "🐺"
   color: "#ef4444"
-}
 
-role Beschuetzer {
-  icon: "🛡️"
-  color: "#38bdf8"
-  traits: [Faction.Village, Aura.Good]
-
-  prompt protect_house {
-    label: "Beschützer schützt ein Haus"
+  prompt wolf_drug_kill {
+    label: "Werwolf (auf Drogen): zusätzlicher Solo-Angriff"
     scope: self
-    at: night(25)
-    select: 1..1 from alive where !last_target
-    cadence: every(1)
-    emit: Protect
+    at: junkie(50)
+    select: 0..1 from alive where !self
+    cadence: on_drugs
+    emit: WolfDrugKill
   }
 }
 
 role Hexe {
   icon: "🧪"
   color: "#a855f7"
-  traits: [Faction.Village, Aura.Good]
+  traits: [Faction.Village, Aura.Witch]
 
   prompt witch_heal {
-    label: "Hexe: Heiltrank einsetzen?"
+    label: "Hexe: Heiltrank auf Wolfsopfer-Haus?"
     scope: self
     at: night(60)
     select: 0..1 from alive where pending(WolfAttack)
@@ -119,6 +165,24 @@ role Hexe {
     select: 0..1 from alive where !self
     cadence: once
     emit: WitchPoison
+  }
+
+  prompt witch_drug_heal {
+    label: "Hexe (auf Drogen): kostenloser Heiltrank"
+    scope: self
+    at: junkie(60)
+    select: 0..1 from alive
+    cadence: on_drugs
+    emit: WitchDrugHeal
+  }
+
+  prompt witch_drug_poison {
+    label: "Hexe (auf Drogen): kostenloser Gifttrank"
+    scope: self
+    at: junkie(61)
+    select: 0..1 from alive where !self
+    cadence: on_drugs
+    emit: WitchDrugPoison
   }
 }
 
@@ -136,6 +200,16 @@ role Seher {
     emit: SeerLens
     hint: aura_inspect(SeerLens)
   }
+
+  prompt seer_drug_check {
+    label: "Seherin (auf Drogen): zusätzlicher Scan"
+    scope: self
+    at: junkie(70)
+    select: 0..1 from alive where !self
+    cadence: on_drugs
+    emit: SeerLens
+    hint: aura_inspect(SeerLens)
+  }
 }
 
 role Amor {
@@ -149,6 +223,15 @@ role Amor {
     at: night(10)
     select: 2..2 from alive
     cadence: once
+    emit: AmorLink
+  }
+
+  prompt amor_drug_link {
+    label: "Amor (auf Drogen): zusätzliches Paar / Trio"
+    scope: self
+    at: junkie(10)
+    select: 0..2 from alive
+    cadence: on_drugs
     emit: AmorLink
   }
 

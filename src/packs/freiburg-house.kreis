@@ -1,30 +1,75 @@
 pack freiburg_house layer pack
 
 // Zusätzliche Typen dieses Regel-Packs
-struct WhiteWolfAttack(actor, target) <: Lethal
-struct VampireBite(actor, target)     <: Lethal
-struct SwapHouses(actor, targets)     <: Route
-struct InquisitorLens(actor, target)  <: Info
-struct AuraVampire()                  <: AuraTag
+struct WhiteWolfAttack(actor, target) <: WolfLethal
+struct VampireBite(actor, target)     <: NightAttack
+struct VampireDrugBite(actor, target) <: NightAttack
 
 // Holy-Trait-Bindings
 bind TargetMode(WhiteWolfAttack) = ByHouse
 bind TargetMode(VampireBite)     = ByHouse
-bind TargetMode(SwapHouses)      = ByPlayer
-bind TargetMode(InquisitorLens)  = ByPlayer
+bind TargetMode(VampireDrugBite) = ByHouse
 
-// Multiple-Dispatch-Erweiterungen
-rule reroute(Effect, SwapHouses)    => Redirected("Zuhälter tauscht die Häuser")
-rule reroute(Visit, SwapHouses)     => Bypassed("Besuch folgt direkt dem Sitzplatz")
-rule reroute(WitchHeal, SwapHouses) => Bypassed("Heiltrank wirkt direkt am gewählten Opfer")
+// Multiple-Dispatch: 2D Inquisitor vs. Hexe/Vampir
+rule inspect(InquisitorLens, AuraWitch)   => AuraSignal(evil, "Böse (Hexe)", "Inquisitor erkennt die Hexe als böse")
+rule inspect(InquisitorLens, AuraVampire) => AuraSignal(vampire, "Böse (Vampir)", "Inquisitor erkennt den Vampir als böse")
 
-rule inspect(SeerLens, AuraVampire)       => AuraSignal(neutral, "Unauffällig (Seher)", "Seherin unterscheidet Vampir nicht vom Dorf")
-rule inspect(InquisitorLens, AuraGood)    => AuraSignal(good, "Kein Vampir", "Inquisitor erkennt keinen Vampir")
-rule inspect(InquisitorLens, AuraEvil)    => AuraSignal(good, "Kein Vampir", "Inquisitor sucht nur Vampire")
-rule inspect(InquisitorLens, AuraNeutral) => AuraSignal(good, "Kein Vampir", "Inquisitor erkennt keinen Vampir")
-rule inspect(InquisitorLens, AuraVampire) => AuraSignal(vampire, "Vampir enttarnt!", "Inquisitor entlarvt den Vampir eindeutig")
+// Multiple-Dispatch: on_drugs Bindings direkt an den Rollen
+rule on_drugs(WeisserWolf, StandardDrug)  => GrantPrompt(wolf_drug_kill, "Weißer Wolf auf Drogen: zusätzlicher Solo-Angriff")
+rule on_drugs(Vampir, StandardDrug)       => GrantPrompt(vampire_drug_bite, "Vampir auf Drogen: zusätzlicher Solo-Biss")
+rule on_drugs(Gerber, StandardDrug)       => GrantBuff(GerberDrugWin, "Gerber auf Drogen: darf morgen erneut solo per Lynch gewinnen")
+rule on_drugs(Dorfmatratze, StandardDrug) => GrantPrompt(houseparty_pull, "Dorfmatratze auf Drogen: Hausparty am Ende der Nacht")
+rule on_drugs(Inquisitor, StandardDrug)   => GrantPhaseMod(VoteQuota, 2, "Inquisitor auf Drogen: morgen müssen 2 Personen gehängt werden")
+rule on_drugs(Zuhaelter, StandardDrug)    => GrantPrompt(pimp_drug_pull, "Zuhälter auf Drogen: zieht Häuser zur Designierten")
+rule on_drugs(Guard, StandardDrug)        => GrantBuff(GuardExtraLife, "Guard auf Drogen: überlebt nächsten Angriff in seiner Guardian-Rolle")
 
-// Rollen aus den Freiburger Runden
+// Vampir-Rudel-Bundle
+bundle VampirePack {
+  traits: [Faction.Vampire, Aura.Vampire, Group.Vampires]
+
+  prompt vampire_pack_bite {
+    label: "Vampire wählen gemeinsam ein Beiß-Haus"
+    scope: group(Group.Vampires)
+    at: night(40)
+    select: 1..1 from alive where !has(Faction.Vampire)
+    cadence: every(1)
+    emit: VampireBite
+  }
+}
+
+role Drogendealer {
+  icon: "💊"
+  color: "#10b981"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt give_drugs {
+    label: "Drogendealer verteilt Drogen (erwacht zuerst)"
+    scope: self
+    at: night(5)
+    select: 0..1 from alive where !self
+    cadence: every(1)
+    emit: GiveDrugs
+  }
+}
+
+role Vampir with VampirePack {
+  icon: "🧛"
+  color: "#dc2626"
+  intrinsic_defense: VampireImmunity
+
+  prompt vampire_drug_bite {
+    label: "Vampir (auf Drogen): zusätzlicher Solo-Biss"
+    scope: self
+    at: junkie(40)
+    select: 0..1 from alive where !self
+    cadence: on_drugs
+    emit: VampireDrugBite
+  }
+
+  on VampireBite     => defer when PhaseReached(PostVote) && alive(target) emit Kill(VampireBite)
+  on VampireDrugBite => defer when PhaseReached(PostVote) && alive(target) emit Kill(VampireDrugBite)
+}
+
 role WeisserWolf with WolfPack {
   icon: "🐺‍❄️"
   color: "#e2e8f0"
@@ -38,6 +83,22 @@ role WeisserWolf with WolfPack {
     cadence: every(2, from: 2)
     emit: WhiteWolfAttack
   }
+
+  prompt wolf_drug_kill {
+    label: "Weißer Wolf (auf Drogen): zusätzlicher Solo-Angriff"
+    scope: self
+    at: junkie(55)
+    select: 0..1 from alive where !self
+    cadence: on_drugs
+    emit: WolfDrugKill
+  }
+}
+
+role Gerber {
+  icon: "🪓"
+  color: "#b45309"
+  traits: [Faction.Solo, Aura.Good]
+  win_on: Lynch(day: 1, buff: GerberDrugWin)
 }
 
 role Dorfmatratze {
@@ -46,12 +107,23 @@ role Dorfmatratze {
   traits: [Faction.Village, Aura.Good]
 
   prompt visit_house {
-    label: "Dorfmatratze übernachtet bei jemandem"
+    label: "Dorfmatratze wählt ein Haus zum Übernachten"
     scope: self
     at: night(20)
-    select: 1..1 from alive where !self && !last_target
+    spatial: move_self
+    select: 0..1 from alive where !self
     cadence: every(1)
     emit: Visit
+  }
+
+  prompt houseparty_pull {
+    label: "Dorfmatratze (auf Drogen): Hausparty (zieht 0..2 Häuser zu sich)"
+    scope: self
+    at: junkie(20)
+    spatial: pull_to_self
+    select: 0..2 from alive where !self
+    cadence: on_drugs
+    emit: PullHouse
   }
 }
 
@@ -60,31 +132,52 @@ role Zuhaelter {
   color: "#fb923c"
   traits: [Faction.Village, Aura.Good]
 
-  prompt swap_houses {
-    label: "Zuhälter tauscht zwei Häuser"
+  prompt pimp_designate {
+    label: "Zuhälter designiert seine Zwangsprostituierte"
+    scope: self
+    at: night(15)
+    guard: no_living_designated
+    select: 1..1 from alive where !self
+    cadence: every(1)
+    emit: DesignateWorker
+  }
+
+  prompt pimp_move {
+    label: "Zuhälter schickt die Designierte in ein Haus"
     scope: self
     at: night(30)
-    select: 2..2 from alive
+    guard: has_living_designated
+    spatial: move_designated
+    select: 1..1 from alive where !designated_worker
     cadence: every(1)
-    emit: SwapHouses
+    emit: ForcedVisit
+  }
+
+  prompt pimp_drug_pull {
+    label: "Zuhälter (auf Drogen): zieht Häuser zur Designierten"
+    scope: self
+    at: junkie(30)
+    guard: has_living_designated
+    spatial: pull_to_designated
+    select: 0..2 from alive where !designated_worker
+    cadence: on_drugs
+    emit: PullToDesignated
   }
 }
 
-role Vampir {
-  icon: "🧛"
-  color: "#dc2626"
-  traits: [Faction.Solo, Aura.Vampire]
+role Guard {
+  icon: "🛡️"
+  color: "#38bdf8"
+  traits: [Faction.Village, Aura.Good]
 
-  prompt vampire_bite {
-    label: "Vampir beißt ein Haus (stirbt nach Abstimmung)"
+  prompt guard_protect {
+    label: "Guard schützt das Haus einer Person (ByLocation)"
     scope: self
-    at: night(40)
-    select: 1..1 from alive where !self
+    at: night(25)
+    select: 1..1 from alive where !last_target
     cadence: every(1)
-    emit: VampireBite
+    emit: GuardHouse
   }
-
-  on VampireBite => defer when PhaseReached(PostVote) && alive(target) emit Kill(VampireBite)
 }
 
 role Inquisitor {
@@ -92,20 +185,13 @@ role Inquisitor {
   color: "#fbbf24"
   traits: [Faction.Village, Aura.Good]
 
-  prompt inquisitor_check {
-    label: "Inquisitor prüft auf Vampir"
+  prompt inquisitor_burn {
+    label: "Inquisitor springt auf: 'Brenn!'"
     scope: self
-    at: night(75)
-    select: 1..1 from alive where !self
-    cadence: every(1)
-    emit: InquisitorLens
+    at: day(20)
+    select: 0..1 from alive where !self
+    cadence: once
+    emit: InquisitorBurn
     hint: aura_inspect(InquisitorLens)
   }
-}
-
-role Gerber {
-  icon: "🪓"
-  color: "#a16207"
-  traits: [Faction.Solo, Aura.Neutral]
-  win_on: Lynch
 }

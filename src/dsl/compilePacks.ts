@@ -46,6 +46,20 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
     rules.push(...parsed.pack.rules);
   }
 
+  // Register every role automatically as `struct <RoleName> <: Role` for first-class `on_drugs` dispatch
+  if (types['Role']) {
+    for (const role of rawRoles) {
+      if (!types[role.id]) {
+        types[role.id] = {
+          name: role.id,
+          kind: 'struct',
+          parent: 'Role',
+          fields: [],
+        };
+      }
+    }
+  }
+
   errors.push(...validateTypeHierarchy(types));
 
   const roles: Record<string, RoleDef> = {};
@@ -83,6 +97,16 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
     const promptById = new Map<string, PromptDef>();
     for (const p of prompts) {
       promptById.set(p.id, p);
+    }
+
+    if (role.intrinsicDefense && !types[role.intrinsicDefense]) {
+      errors.push({
+        severity: 'error',
+        message: `Rolle "${role.id}" referenziert unbekannte intrinsic_defense "${role.intrinsicDefense}".`,
+        file: `${role.packId}.kreis`,
+        line: 1,
+        col: 1,
+      });
     }
 
     roles[role.id] = {

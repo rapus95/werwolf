@@ -6,6 +6,7 @@ export type CircleCallbacks = {
   readonly onInspectPlayer: (playerId: string) => void;
   readonly onSwapSeats: (playerA: string, playerB: string) => void;
   readonly onDropRoleOnPlayer: (playerId: string, roleId: string) => void;
+  readonly onSpatialDrop: (targetId: string, commitImmediately: boolean) => void;
 };
 
 type Point = { readonly x: number; readonly y: number };
@@ -17,10 +18,12 @@ const EDGE_COLOR: Readonly<Record<NightEdge['category'], string>> = {
   defense: '#22c55e',
   inspect: '#818cf8',
   relation: '#ec4899',
+  drug: '#10b981',
 };
 
 const STAGE_LABEL: Readonly<Record<string, string>> = {
   Night: 'Nacht',
+  Junkie: 'Junkie-Phase',
   Dawn: 'Morgengrauen',
   Day: 'Tag',
   Vote: 'Abstimmung',
@@ -55,9 +58,8 @@ function curvedEdgePath(from: Point, to: Point, curveOffset: number): string {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const len = Math.hypot(dx, dy) || 1;
-  // Shorten endpoints so arrowheads land cleanly on node outer ring
-  const padStart = 40;
-  const padEnd = 44;
+  const padStart = 44;
+  const padEnd = 46;
   const sx = from.x + (dx / len) * padStart;
   const sy = from.y + (dy / len) * padStart;
   const ex = to.x - (dx / len) * padEnd;
@@ -78,7 +80,7 @@ export function renderCircleSvg(
   activePrompt: ScheduledPrompt | null,
   cb: CircleCallbacks,
 ): void {
-  const { players, currentPhase, edges, activeSwaps } = state.evaluation;
+  const { players, currentPhase, edges } = state.evaluation;
   const isSetup = currentPhase.day === 0;
   const posBySeat = computeSeatPositions(players.length);
   const posById = new Map<string, Point>();
@@ -88,6 +90,13 @@ export function renderCircleSvg(
 
   const allowedSet = new Set(activePrompt?.allowedTargetIds ?? []);
   const selectedSet = new Set(state.selectedTargetIds);
+  const activeActorSet = new Set(activePrompt?.actorIds ?? []);
+  const delegatedSubjectId =
+    activePrompt?.subjectPlayerId && !activeActorSet.has(activePrompt.subjectPlayerId)
+      ? activePrompt.subjectPlayerId
+      : undefined;
+  const anchorHouseId = activePrompt?.anchorHouseId;
+  const spatialMode = activePrompt?.prompt.spatial ?? 'none';
 
   const centerTitle = isSetup
     ? 'Setup-Modus'
@@ -95,7 +104,7 @@ export function renderCircleSvg(
   const aliveCount = players.filter((p) => p.alive).length;
   const centerSub =
     players.length === 0
-      ? 'Spieler hinzufügen oder Beispielrunde laden'
+      ? 'Deck wählen & Spieler anlegen'
       : isSetup
         ? `${players.length} Plätze · Ziehen zum Tauschen`
         : `${aliveCount} / ${players.length} lebend`;
@@ -124,22 +133,17 @@ export function renderCircleSvg(
     })
     .join('');
 
-  const swapLinesMarkup = activeSwaps
-    .map((sw) => {
-      const aPt = posById.get(sw.a);
-      const bPt = posById.get(sw.b);
-      if (!aPt || !bPt) return '';
-      return `<line x1="${aPt.x}" y1="${aPt.y}" x2="${bPt.x}" y2="${bPt.y}" stroke="#fb923c" stroke-width="2" stroke-dasharray="5 5" opacity="0.55" />`;
-    })
-    .join('');
-
   const nodesMarkup = players
     .map((p: PlayerRuntimeState, idx: number) => {
       const pt = posById.get(p.playerId)!;
       const isSetupSelected = isSetup && state.selectedSetupPlayerId === p.playerId;
       const isTargetSelected = selectedSet.has(p.playerId);
       const isTargetAllowed = activePrompt ? allowedSet.has(p.playerId) : true;
-      const isDimmed = activePrompt && !isTargetAllowed && !isTargetSelected;
+      const isActiveActor = activeActorSet.has(p.playerId);
+      const isDelegated = delegatedSubjectId === p.playerId;
+      const isAnchor = anchorHouseId === p.playerId;
+      const isDimmed =
+        activePrompt && !isTargetAllowed && !isTargetSelected && !isActiveActor && !isDelegated && !isAnchor;
       const isHouseEmpty = !isSetup && p.alive && p.inHouseId !== p.playerId;
 
       const primaryRole = p.roles[0] ? state.ir.roles[p.roles[0]] : undefined;
@@ -152,24 +156,42 @@ export function renderCircleSvg(
 
       const statusBadges: string[] = [];
       if (!p.alive) statusBadges.push('💀');
+      if (p.druggedDay === currentPhase.day) statusBadges.push('💊');
+      if (p.buffs.includes('GuardExtraLife')) statusBadges.push('✨');
+      if (p.pimpId) statusBadges.push('⛓️');
       if (p.bittenPending) statusBadges.push('🩸');
       if (p.protectedBy) statusBadges.push('🛡️');
       if (p.loversWith.length > 0) statusBadges.push('💘');
 
       const ringStroke = isTargetSelected
         ? '#f59e0b'
-        : isSetupSelected
-          ? '#38bdf8'
-          : isTargetAllowed && activePrompt
-            ? '#22c55e'
-            : accent;
-      const ringWidth = isTargetSelected || isSetupSelected ? 3.5 : 2.2;
+        : isDelegated
+          ? '#e879f9'
+          : isAnchor
+            ? '#22d3ee'
+            : isActiveActor
+              ? '#fbbf24'
+              : isSetupSelected
+                ? '#38bdf8'
+                : isTargetAllowed && activePrompt
+                  ? '#22c55e'
+                  : accent;
+      const ringWidth =
+        isTargetSelected || isSetupSelected || isActiveActor || isDelegated || isAnchor ? 3.8 : 2.2;
       const houseDash = isHouseEmpty ? 'stroke-dasharray="5 4"' : '';
+
+      const glowHalo = isActiveActor
+        ? `<circle r="50" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-opacity="0.7" class="glow-pulse" />`
+        : isDelegated
+          ? `<circle r="50" fill="none" stroke="#e879f9" stroke-width="2.8" stroke-dasharray="5 3" class="glow-pulse" />`
+          : isAnchor
+            ? `<circle r="50" fill="none" stroke="#22d3ee" stroke-width="2.5" stroke-dasharray="4 4" class="glow-pulse" />`
+            : '';
 
       const guestChips = p.guestsInOwnHouse
         .map((guestId, gIdx) => {
           const gx = -38 + gIdx * 76;
-          const gy = 48;
+          const gy = 52;
           return `
             <g transform="translate(${gx}, ${gy})">
               <rect x="-34" y="-10" width="68" height="20" rx="10" fill="#3b0764" stroke="#f472b6" stroke-width="1.2"/>
@@ -180,7 +202,7 @@ export function renderCircleSvg(
         .join('');
 
       const emptyTag = isHouseEmpty
-        ? `<g transform="translate(0, 48)"><rect x="-26" y="-9" width="52" height="18" rx="9" fill="#1e293b" stroke="#64748b" stroke-width="1"/><text x="0" y="3" text-anchor="middle" fill="#94a3b8" font-size="9.5">leer</text></g>`
+        ? `<g transform="translate(0, 52)"><rect x="-26" y="-9" width="52" height="18" rx="9" fill="#1e293b" stroke="#64748b" stroke-width="1"/><text x="0" y="3" text-anchor="middle" fill="#94a3b8" font-size="9.5">leer</text></g>`
         : '';
 
       return `
@@ -188,6 +210,7 @@ export function renderCircleSvg(
            data-player-id="${escapeXml(p.playerId)}"
            transform="translate(${pt.x}, ${pt.y})"
            style="cursor: pointer;">
+          ${glowHalo}
           <circle r="42" fill="#0f172a" fill-opacity="0.94" stroke="${ringStroke}" stroke-width="${ringWidth}" ${houseDash} />
           <circle r="36" fill="${p.alive ? '#1e293b' : '#18181b'}" opacity="${p.alive ? '0.92' : '0.65'}" />
           <text x="0" y="-15" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="600">#${idx + 1} ${escapeXml(roleIcons || '')}</text>
@@ -195,10 +218,10 @@ export function renderCircleSvg(
           <text x="0" y="18" text-anchor="middle" fill="${accent}" font-size="8.8" font-weight="500">${escapeXml(roleText.slice(0, 15))}</text>
           ${
             statusBadges.length > 0
-              ? `<text x="27" y="-24" text-anchor="middle" font-size="13">${statusBadges.join('')}</text>`
+              ? `<text x="29" y="-26" text-anchor="middle" font-size="12.5">${statusBadges.join('')}</text>`
               : ''
           }
-          <g class="seat-inspect-btn" data-inspect-id="${escapeXml(p.playerId)}" transform="translate(-28, -28)" style="cursor: zoom-in;">
+          <g class="seat-inspect-btn" data-inspect-id="${escapeXml(p.playerId)}" transform="translate(-30, -30)" style="cursor: zoom-in;">
             <circle r="11" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
             <text x="0" y="3.5" text-anchor="middle" fill="#cbd5e1" font-size="10">🔍</text>
           </g>
@@ -225,26 +248,30 @@ export function renderCircleSvg(
         </defs>
         <ellipse cx="380" cy="320" rx="258" ry="224" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 6" />
         <g class="circle-center">
-          <circle cx="380" cy="320" r="88" fill="#0f172a" fill-opacity="0.88" stroke="#334155" stroke-width="1.5" />
-          <text x="380" y="308" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="700">${escapeXml(centerTitle)}</text>
+          <circle cx="380" cy="320" r="90" fill="#0f172a" fill-opacity="0.88" stroke="#334155" stroke-width="1.5" />
+          <text x="380" y="308" text-anchor="middle" fill="#f8fafc" font-size="15.5" font-weight="700">${escapeXml(centerTitle)}</text>
           <text x="380" y="330" text-anchor="middle" fill="#94a3b8" font-size="11.5">${escapeXml(centerSub)}</text>
           ${
-            activeSwaps.length > 0
-              ? `<text x="380" y="352" text-anchor="middle" fill="#fb923c" font-size="11">🎩 Tausch: ${activeSwaps.map((s) => `${escapeXml(s.a)}⇄${escapeXml(s.b)}`).join(', ')}</text>`
+            spatialMode !== 'none'
+              ? `<text x="380" y="352" text-anchor="middle" fill="#22d3ee" font-size="10.5">${
+                  spatialMode === 'move_self' || spatialMode === 'move_designated'
+                    ? '✋ Leuchtende Person aufs Zielhaus ziehen'
+                    : '✋ Haus zur leuchtenden Party ziehen'
+                }</text>`
               : ''
           }
         </g>
-        ${swapLinesMarkup}
         ${edgesMarkup}
         ${nodesMarkup}
       </svg>
       <div class="circle-legend">
-        <span><i class="dot" style="background:#f472b6"></i>Besuch</span>
-        <span><i class="dot" style="background:#fb923c"></i>Haustausch</span>
+        <span><i class="dot" style="background:#10b981"></i>Drogen</span>
+        <span><i class="dot" style="background:#f472b6"></i>Besuch/Pull</span>
         <span><i class="dot" style="background:#ef4444"></i>Angriff</span>
         <span><i class="dot" style="background:#22c55e"></i>Schutz/Heilung</span>
         <span><i class="dot" style="background:#818cf8"></i>Prüfung</span>
-        <span><i class="dot" style="background:#ec4899"></i>Verliebt</span>
+        <span><i class="dot" style="background:#fbbf24"></i>Aktiv</span>
+        <span><i class="dot" style="background:#e879f9"></i>Designiert</span>
       </div>
     </div>
   `;
@@ -252,7 +279,6 @@ export function renderCircleSvg(
   const svg = container.querySelector('svg');
   if (!svg) return;
 
-  // Wire inspect buttons first (stop propagation so tap doesn't trigger target selection)
   svg.querySelectorAll<SVGGElement>('[data-inspect-id]').forEach((btn) => {
     btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     btn.addEventListener('click', (ev) => {
@@ -262,7 +288,6 @@ export function renderCircleSvg(
     });
   });
 
-  // Wire Drag & Drop Role Drop onto seat nodes + Pointer Drag-to-Swap seats
   let draggingId: string | null = null;
   let dragStart: Point | null = null;
   let movedEnough = false;
@@ -297,7 +322,7 @@ export function renderCircleSvg(
 
   const handlePointerMove = (ev: PointerEvent): void => {
     if (!draggingId || !dragStart) return;
-    if (Math.hypot(ev.clientX - dragStart.x, ev.clientY - dragStart.y) > 10) {
+    if (Math.hypot(ev.clientX - dragStart.x, ev.clientY - dragStart.y) > 12) {
       movedEnough = true;
     }
   };
@@ -315,7 +340,23 @@ export function renderCircleSvg(
     const targetId = targetNode?.dataset.playerId ?? null;
 
     if (wasDrag && targetId && targetId !== sourceId) {
-      cb.onSwapSeats(sourceId, targetId);
+      if (isSetup) {
+        cb.onSwapSeats(sourceId, targetId);
+        return;
+      }
+      if (spatialMode === 'move_self' || spatialMode === 'move_designated') {
+        const expectedSubject = activePrompt?.subjectPlayerId;
+        if (sourceId === expectedSubject && allowedSet.has(targetId)) {
+          cb.onSpatialDrop(targetId, true);
+        }
+        return;
+      }
+      if (spatialMode === 'pull_to_self' || spatialMode === 'pull_to_designated') {
+        if (targetId === anchorHouseId && allowedSet.has(sourceId)) {
+          cb.onSpatialDrop(sourceId, false);
+        }
+        return;
+      }
     } else if (!wasDrag) {
       cb.onSelectPlayer(sourceId);
     }

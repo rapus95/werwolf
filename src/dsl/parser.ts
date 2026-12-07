@@ -5,17 +5,20 @@ import type {
   PackIR,
   PromptCadence,
   PromptDef,
+  PromptGuard,
   PromptHint,
   PromptScope,
   RoleDef,
   RuleDef,
   RuleLayer,
   RuleOutcomeSpec,
+  SpatialHint,
   Stage,
   TargetModeKind,
   TriggerRuleDef,
   TypeNode,
   WhereExpr,
+  WinConditionDef,
 } from './ir.ts';
 import { tokenizeKreis, type Token } from './lexer.ts';
 
@@ -170,9 +173,9 @@ function parseWherePrimary(c: ParserCursor): WhereExpr | undefined {
     expectSym(c, ')');
     return inner;
   }
-  if (isIdent(t, 'self') || isIdent(t, 'last_target')) {
+  if (isIdent(t, 'self') || isIdent(t, 'last_target') || isIdent(t, 'designated_worker')) {
     advance(c);
-    return { kind: 'atom', name: t.value as 'self' | 'last_target' };
+    return { kind: 'atom', name: t.value as 'self' | 'last_target' | 'designated_worker' };
   }
   if (isIdent(t, 'has') || isIdent(t, 'has_tag') || isIdent(t, 'pending')) {
     advance(c);
@@ -194,10 +197,9 @@ function parsePromptBlock(c: ParserCursor): PromptDef | null {
 
   let label = idTok.value;
   let scope: PromptScope = { kind: 'self' };
-  let at: { readonly phase: 'night' | 'day'; readonly order: number } = {
-    phase: 'night',
-    order: 50,
-  };
+  let at: PromptDef['at'] = { phase: 'night', order: 50 };
+  let guard: PromptGuard = 'always';
+  let spatial: SpatialHint = 'none';
   let select: PromptDef['select'] = { min: 1, max: 1, pool: 'alive' };
   let cadence: PromptCadence = { kind: 'every', interval: 1, from: 1 };
   let emit = '';
@@ -237,14 +239,44 @@ function parsePromptBlock(c: ParserCursor): PromptDef | null {
         const ord = expectNumber(c);
         expectSym(c, ')');
         if (pTok && ord !== null) {
-          if (pTok.value === 'night' || pTok.value === 'day' || pTok.value === 'reactive') {
-            at = {
-              phase: pTok.value === 'day' ? 'day' : 'night',
-              order: pTok.value === 'reactive' ? -Math.abs(ord) : ord,
-            };
+          if (
+            pTok.value === 'night' ||
+            pTok.value === 'junkie' ||
+            pTok.value === 'day' ||
+            pTok.value === 'reactive'
+          ) {
+            at = { phase: pTok.value, order: ord };
           } else {
-            addError(c, pTok, `Unbekannte Phase "${pTok.value}" (night|day|reactive).`);
+            addError(c, pTok, `Unbekannte Phase "${pTok.value}" (night|junkie|day|reactive).`);
           }
+        }
+        break;
+      }
+      case 'guard': {
+        const gTok = expectIdent(c);
+        if (
+          gTok?.value === 'always' ||
+          gTok?.value === 'no_living_designated' ||
+          gTok?.value === 'has_living_designated'
+        ) {
+          guard = gTok.value;
+        } else if (gTok) {
+          addError(c, gTok, `Unbekannter guard "${gTok.value}".`);
+        }
+        break;
+      }
+      case 'spatial': {
+        const spTok = expectIdent(c);
+        if (
+          spTok?.value === 'none' ||
+          spTok?.value === 'move_self' ||
+          spTok?.value === 'move_designated' ||
+          spTok?.value === 'pull_to_self' ||
+          spTok?.value === 'pull_to_designated'
+        ) {
+          spatial = spTok.value;
+        } else if (spTok) {
+          addError(c, spTok, `Unbekannter spatial-Hint "${spTok.value}".`);
         }
         break;
       }
@@ -270,7 +302,9 @@ function parsePromptBlock(c: ParserCursor): PromptDef | null {
       }
       case 'cadence': {
         const kindTok = expectIdent(c);
-        if (kindTok?.value === 'once') {
+        if (kindTok?.value === 'on_drugs') {
+          cadence = { kind: 'on_drugs' };
+        } else if (kindTok?.value === 'once') {
           let from = 1;
           if (isSym(peek(c), '(')) {
             advance(c);
@@ -325,7 +359,7 @@ function parsePromptBlock(c: ParserCursor): PromptDef | null {
   }
 
   expectSym(c, '}');
-  return { id: idTok.value, label, scope, at, select, cadence, emit, hint };
+  return { id: idTok.value, label, scope, at, guard, spatial, select, cadence, emit, hint };
 }
 
 function parseTriggerRule(c: ParserCursor, ownerName: string, index: number): TriggerRuleDef | null {
@@ -421,6 +455,50 @@ function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
     return { kind: 'AuraSignal', signal, label, reason };
   }
 
+  if (kindTok.value === 'GrantPrompt') {
+    const promptId = expectIdent(c)?.value ?? '';
+    expectSym(c, ',');
+    const reason = expectString(c) ?? '';
+    expectSym(c, ')');
+    return { kind: 'GrantPrompt', promptId, reason };
+  }
+
+  if (kindTok.value === 'GrantPrompts') {
+    const p1 = expectIdent(c)?.value ?? '';
+    expectSym(c, ',');
+    const p2 = expectIdent(c)?.value ?? '';
+    expectSym(c, ',');
+    const reason = expectString(c) ?? '';
+    expectSym(c, ')');
+    return { kind: 'GrantPrompts', promptIds: [p1, p2], reason };
+  }
+
+  if (kindTok.value === 'GrantBuff') {
+    const buffKind = expectIdent(c)?.value ?? '';
+    expectSym(c, ',');
+    const reason = expectString(c) ?? '';
+    expectSym(c, ')');
+    return { kind: 'GrantBuff', buffKind, reason };
+  }
+
+  if (kindTok.value === 'GrantPhaseMod') {
+    const modKind = expectIdent(c)?.value ?? '';
+    expectSym(c, ',');
+    const value = expectNumber(c) ?? 1;
+    expectSym(c, ',');
+    const reason = expectString(c) ?? '';
+    expectSym(c, ')');
+    return { kind: 'GrantPhaseMod', modKind, value, reason };
+  }
+
+  if (kindTok.value === 'Announce') {
+    const text = expectString(c) ?? '';
+    expectSym(c, ',');
+    const reason = expectString(c) ?? '';
+    expectSym(c, ')');
+    return { kind: 'Announce', text, reason };
+  }
+
   const reason = expectString(c) ?? '';
   expectSym(c, ')');
 
@@ -429,6 +507,10 @@ function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
       return { kind: 'Blocked', reason };
     case 'Pierced':
       return { kind: 'Pierced', reason };
+    case 'SacrificeDefender':
+      return { kind: 'SacrificeDefender', reason };
+    case 'CollateralDefender':
+      return { kind: 'CollateralDefender', reason };
     case 'Redirected':
       return { kind: 'Redirected', reason };
     case 'Bypassed':
@@ -546,7 +628,8 @@ export function parseKreis(
         if (
           modeTok.value === 'ByHouse' ||
           modeTok.value === 'ByOwner' ||
-          modeTok.value === 'ByPlayer'
+          modeTok.value === 'ByPlayer' ||
+          modeTok.value === 'ByLocation'
         ) {
           targetModes.push({ effectType: effTok.value, mode: modeTok.value });
         } else {
@@ -570,7 +653,8 @@ export function parseKreis(
         if (
           fnTok.value === 'resolve' ||
           fnTok.value === 'reroute' ||
-          fnTok.value === 'inspect'
+          fnTok.value === 'inspect' ||
+          fnTok.value === 'on_drugs'
         ) {
           ruleCounter += 1;
           rules.push({
@@ -642,6 +726,8 @@ export function parseKreis(
       let icon = '🎭';
       let color = '#94a3b8';
       let traits: string[] = [];
+      let intrinsicDefense: string | undefined;
+      let winCondition: WinConditionDef | undefined;
       const replacements: { readonly from: string; readonly to: string }[] = [];
       const prompts: PromptDef[] = [];
       const triggers: TriggerRuleDef[] = [];
@@ -660,11 +746,38 @@ export function parseKreis(
           expectSym(c, ':');
           const s = expectString(c);
           if (s !== null) color = s;
+        } else if (isIdent(inner, 'intrinsic_defense')) {
+          advance(c);
+          expectSym(c, ':');
+          const defTok = expectIdent(c);
+          if (defTok) intrinsicDefense = defTok.value;
         } else if (isIdent(inner, 'win_on')) {
           advance(c);
           expectSym(c, ':');
           const w = expectIdent(c);
-          if (w) winOn = w.value;
+          if (w) {
+            winOn = w.value;
+            let day: number | undefined;
+            let buff: string | undefined;
+            if (isSym(peek(c), '(')) {
+              advance(c);
+              while (peek(c).kind !== 'eof' && !isSym(peek(c), ')')) {
+                const paramTok = expectIdent(c);
+                expectSym(c, ':');
+                if (paramTok?.value === 'day') {
+                  day = expectNumber(c) ?? undefined;
+                } else if (paramTok?.value === 'buff') {
+                  buff = expectIdent(c)?.value;
+                } else {
+                  advance(c);
+                }
+                if (isSym(peek(c), ',')) advance(c);
+                else break;
+              }
+              expectSym(c, ')');
+            }
+            winCondition = { triggerCause: w.value, day, buff };
+          }
         } else if (isIdent(inner, 'traits')) {
           advance(c);
           expectSym(c, ':');
@@ -698,6 +811,8 @@ export function parseKreis(
           color,
           uses,
           traits,
+          intrinsicDefense,
+          winCondition,
           replacements,
           prompts,
           triggers,

@@ -76,9 +76,15 @@ export type GroundFact =
 export type ProvenanceKind =
   | 'GroundFact'
   | 'InHouse'
+  | 'HousePull'
   | 'HouseSwap'
   | 'Rerouted'
   | 'EmptyHouseMiss'
+  | 'Drugged'
+  | 'DrugDispatch'
+  | 'BuffGranted'
+  | 'BuffConsumed'
+  | 'DesignatedWorker'
   | 'KillClaim'
   | 'SaveClaim'
   | 'Resolution'
@@ -89,11 +95,13 @@ export type ProvenanceKind =
   | 'Survived'
   | 'PendingPrompt'
   | 'TagDelta'
+  | 'Announcement'
   | 'WinAlert';
 
 export type ProvenanceNode = {
   readonly id: string;
   readonly kind: ProvenanceKind;
+  readonly stratum?: number;
   readonly at: PhaseTime;
   readonly playerId?: string;
   readonly houseId?: string;
@@ -118,6 +126,10 @@ export type PlayerRuntimeState = {
   readonly inHouseId: string;
   readonly guestsInOwnHouse: readonly string[];
   readonly loversWith: readonly string[];
+  readonly designatedWorkerId?: string;
+  readonly pimpId?: string;
+  readonly druggedDay?: number;
+  readonly buffs: readonly string[];
   readonly protectedBy?: string;
   readonly bittenPending?: boolean;
   readonly lastInspection?: {
@@ -135,6 +147,8 @@ export type ScheduledPrompt = {
   readonly prompt: PromptDef;
   readonly actorId: string;
   readonly actorIds: readonly string[];
+  readonly subjectPlayerId?: string;
+  readonly anchorHouseId?: string;
   readonly at: PhaseTime;
   readonly allowedTargetIds: readonly string[];
   readonly reactive: boolean;
@@ -152,7 +166,7 @@ export type NightEdge = {
   readonly toTargetIds: readonly string[];
   readonly effectType: string;
   readonly targetMode: TargetModeKind;
-  readonly category: 'visit' | 'route' | 'attack' | 'defense' | 'inspect' | 'relation';
+  readonly category: 'visit' | 'route' | 'attack' | 'defense' | 'inspect' | 'relation' | 'drug';
   readonly label: string;
 };
 
@@ -161,6 +175,7 @@ export type PhaseReport = {
   readonly deaths: readonly { readonly playerId: string; readonly cause: string; readonly nodeId: string }[];
   readonly saved: readonly { readonly playerId: string; readonly by: string; readonly nodeId: string }[];
   readonly emptyMisses: readonly { readonly houseId: string; readonly effectType: string; readonly nodeId: string }[];
+  readonly announcements: readonly { readonly text: string; readonly nodeId: string }[];
   readonly winAlerts: readonly { readonly playerId: string; readonly roleId: string; readonly message: string }[];
 };
 
@@ -169,6 +184,8 @@ export type EvaluationResult = {
   readonly players: readonly PlayerRuntimeState[];
   readonly houseOccupancy: Readonly<Record<string, readonly string[]>>;
   readonly activeSwaps: readonly { readonly a: string; readonly b: string; readonly byPlayerId: string }[];
+  readonly voteQuota: number;
+  readonly morningAnnouncements: readonly string[];
   readonly edges: readonly NightEdge[];
   readonly provenance: Readonly<Record<string, ProvenanceNode>>;
   readonly provenanceOrder: readonly string[];
@@ -180,18 +197,20 @@ export type EvaluationResult = {
   readonly cacheStats?: { readonly hits: number; readonly misses: number };
 };
 
-export type DispatchOutcome = {
-  readonly ok: true;
-  readonly fn: DispatchFnName;
-  readonly argTypes: readonly [string, string];
-  readonly winner: RuleDef;
-  readonly overridden: readonly RuleDef[];
-  readonly outcome: RuleOutcomeSpec;
-} | {
-  readonly ok: false;
-  readonly fn: DispatchFnName;
-  readonly argTypes: readonly [string, string];
-  readonly error: 'no_matching_rule' | 'ambiguous';
-  readonly message: string;
-  readonly ambiguity?: AmbiguityDiagnostic;
-};
+export type DispatchOutcome =
+  | {
+      readonly ok: true;
+      readonly fn: DispatchFnName;
+      readonly argTypes: readonly [string, string];
+      readonly winner: RuleDef;
+      readonly overridden: readonly RuleDef[];
+      readonly outcome: RuleOutcomeSpec;
+    }
+  | {
+      readonly ok: false;
+      readonly fn: DispatchFnName;
+      readonly argTypes: readonly [string, string];
+      readonly error: 'no_matching_rule' | 'ambiguous';
+      readonly message: string;
+      readonly ambiguity?: AmbiguityDiagnostic;
+    };

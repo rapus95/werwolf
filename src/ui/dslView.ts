@@ -14,7 +14,7 @@ function esc(str: string): string {
 
 const PRESET_VAMPIRE_PIRACY = `pack local_house layer houserule
 
-// Heiltrank schützt nicht gegen Vampirbiss (gezielte Type Piracy)
+// Beispiel Type Piracy: Heiltrank schützt nicht gegen Vampirbiss
 @layer(houserule)
 rule resolve(VampireBite, WitchHeal) => Pierced("Hausregel: Heiltrank wirkt nicht gegen Vampirbiss")
 `;
