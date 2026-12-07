@@ -1,4 +1,4 @@
-import { getAuraStructForPlayer } from '../engine/datalog.ts';
+import { formatEmitsSummary, getAuraStructForPlayer } from '../engine/datalog.ts';
 import { dispatchMethod } from '../engine/dispatch.ts';
 import type { ScheduledPrompt } from '../engine/types.ts';
 import type { SetupStep, StoreState } from '../store/gameStore.ts';
@@ -94,7 +94,7 @@ export function renderActionBar(
               <button type="button"
                       class="badge-btn ${diagCount === 0 ? 'badge-ok' : 'badge-err'}"
                       id="conflicts-pill-btn"
-                      title="Statische Prüfung der .kreis-DSL (Typ-Hierarchie &amp; Multiple-Dispatch-Ambiguitäten). Tippen zum Öffnen.">
+                      title="Statische Prüfung der .werwolf-DSL (Typ-Hierarchie &amp; Multiple-Dispatch-Ambiguitäten). Tippen zum Öffnen.">
                 ${diagCount === 0 ? '✓ 0 Konflikte' : `⚠ ${diagCount} Konflikte`}
               </button>
             </div>
@@ -282,7 +282,7 @@ export function renderActionBar(
       const roleId = card.dataset.catalogRole;
       if (!roleId) return;
       card.addEventListener('dragstart', (ev) => {
-        ev.dataTransfer?.setData('text/stuhlkreis-catalog-role', roleId);
+        ev.dataTransfer?.setData('text/werwolf-catalog-role', roleId);
       });
       card.addEventListener('click', () => {
         if (mergeTargetSlotId) {
@@ -347,7 +347,7 @@ export function renderActionBar(
       row.addEventListener('drop', (ev) => {
         ev.preventDefault();
         row.classList.remove('is-merge-hover');
-        const catalogRole = ev.dataTransfer?.getData('text/stuhlkreis-catalog-role');
+        const catalogRole = ev.dataTransfer?.getData('text/werwolf-catalog-role');
         if (catalogRole) {
           cb.onMergeRoleIntoSlot(catalogRole, slotId);
         }
@@ -463,7 +463,7 @@ export function renderActionBar(
       const slotId = chip.dataset.slotChip;
       if (!slotId) return;
       chip.addEventListener('dragstart', (ev) => {
-        ev.dataTransfer?.setData('text/stuhlkreis-slot', slotId);
+        ev.dataTransfer?.setData('text/werwolf-slot', slotId);
       });
       chip.addEventListener('click', () => {
         if (selectedPlayer) cb.onAssignSlotToPlayer(selectedPlayer.playerId, slotId);
@@ -544,7 +544,11 @@ export function renderActionBar(
         </section>
       `;
     } else {
-      const mode = state.ir.targetModes[activePrompt.prompt.emit] ?? 'ByHouse';
+      const firstEff = activePrompt.prompt.emits.find((e) => e.kind === 'effect');
+      const mode = firstEff
+        ? (state.ir.targetModes[firstEff.effectType] ?? 'ByHouse')
+        : 'ByPlayer';
+      const emitBadge = formatEmitsSummary(activePrompt.prompt.emits);
       const actorNames = activePrompt.actorIds.join(', ');
       const min = activePrompt.prompt.select.min;
       const max = activePrompt.prompt.select.max;
@@ -581,7 +585,7 @@ export function renderActionBar(
         <section class="card prompt-card ${activePrompt.reactive ? 'is-reactive' : ''}">
           <div class="card-head">
             <h3>${activePrompt.reactive ? '⚡ Reaktive Aktion' : currentPhase.stage === 'Junkie' ? '💊 Junkie-Aktion' : 'Aktiver Schritt'}</h3>
-            <span class="badge">${esc(activePrompt.prompt.emit)} · ${esc(mode)}</span>
+            <span class="badge">${esc(emitBadge)} · ${esc(mode)}</span>
           </div>
           <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
           <p class="muted">

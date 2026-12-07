@@ -7,7 +7,7 @@ export { compilePacks, type PackSourceInput };
 export function getBuiltinPackSources(): readonly PackSourceInput[] {
   const entries = Object.entries(builtinPackModules).sort(([a], [b]) => {
     const order = (p: string) =>
-      p.endsWith('core.kreis') ? 0 : p.endsWith('houserules.kreis') ? 2 : 1;
+      p.endsWith('core.werwolf') ? 0 : p.endsWith('hausregeln.werwolf') ? 2 : 1;
     return order(a) - order(b) || a.localeCompare(b);
   });
   return entries.map(([file, source]) => ({
@@ -20,7 +20,7 @@ export function loadBuiltinProgram(extraHouseRulesSource?: string): CompiledProg
   const sources = [...getBuiltinPackSources()];
   if (extraHouseRulesSource && extraHouseRulesSource.trim().length > 0) {
     sources.push({
-      file: 'local-houserules.kreis',
+      file: 'lokale-hausregeln.werwolf',
       source: extraHouseRulesSource,
     });
   }

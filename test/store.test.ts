@@ -56,16 +56,16 @@ describe('Setup DeckSlots, Merge, Unified WakeOrder & Ephemeral Settings', () =>
     expect(paulina.roles).toEqual(['Gerber', 'Amor']);
   });
 
-  it('inserts roles in .kreis wake_order (reveal_only at end) and unifies Deck + WakeOrder via reorderDeckSlot', () => {
+  it('inserts roles in .werwolf wake_order (reveal_only at end) and unifies Deck + WakeOrder via reorderDeckSlot', () => {
     let s = createInitialStore();
-    // Adding reveal_only role Inquisitor, then active role Drogendealer -> Drogendealer goes BEFORE Inquisitor!
     s = addRoleFromCatalog(s, 'Inquisitor');
     s = addRoleFromCatalog(s, 'Drogendealer');
     expect(s.setupDeck.map((slot) => slot.roles[0])).toEqual(['Drogendealer', 'Inquisitor']);
 
     s = loadFreiburgDeckPreset(s);
     expect(s.setupDeck.some((slot) => slot.roles.includes('Gerber') && slot.roles.includes('Amor'))).toBe(true);
-    // Inquisitor (reveal_only) lands at the very end of the deck
+    expect(s.setupDeck.some((slot) => slot.roles.includes('Zuhälter'))).toBe(true);
+    expect(s.setupDeck.some((slot) => slot.roles.includes('WeißerWolf'))).toBe(true);
     expect(s.setupDeck[s.setupDeck.length - 1]?.roles).toEqual(['Inquisitor']);
 
     // Reordering two DeckSlots directly updates unified wakeOrder!

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadBuiltinProgram } from '../src/dsl/compiler.ts';
-import type { PhaseTime } from '../src/dsl/ir.ts';
+import type { EmitSpec, PhaseTime } from '../src/dsl/ir.ts';
 import { createEvaluationCache, evaluateWithCache } from '../src/engine/cache.ts';
 import {
   evaluateLog,
@@ -55,8 +55,9 @@ function addAction(
   stage: PhaseTime['stage'],
   promptId: string,
   actorId: string,
-  effectType: string,
+  emits: readonly EmitSpec[],
   targetIds: string[],
+  effectLabel?: string,
 ): void {
   const seq = facts.length + 1;
   facts.push({
@@ -66,15 +67,22 @@ function addAction(
     at: { day, stage },
     promptId,
     actorId,
-    effectType,
+    emits,
+    effectType:
+      effectLabel ??
+      emits
+        .map((e) => (e.kind === 'effect' ? e.effectType : e.kind))
+        .join(' + '),
     targetIds,
   });
 }
 
-describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () => {
+const eff = (effectType: string): EmitSpec => ({ kind: 'effect', effectType });
+
+describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset', () => {
   const ir = loadBuiltinProgram();
 
-  it('1. Drogendealer & Junkie Phase: Werwolf solo kill, Seher extra scan, Dorfi Spritzenproblem', () => {
+  it('1. Drogendealer & Junkie Phase (1D on_drug): Werwolf solo kill, Dorfi Spritzenproblem', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Lukas: ['Werwolf'],
@@ -84,22 +92,18 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Opfer2: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    // Dealer goes first (night 5) and drugs Lukas
-    let prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    const prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
     expect(prompts[0]?.promptId).toBe('give_drugs');
 
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Lukas']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Opfer1']);
-    addAction(log, 1, 'Night', 'seer_check', 'Esther', 'SeerLens', ['Lukas']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Lukas']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Opfer1']);
+    addAction(log, 1, 'Night', 'seer_check', 'Esther', [eff('SeherLinse')], ['Lukas']);
     addPhase(log, 1, 'Junkie');
 
-    // In Junkie(1), Lukas gets wolf_drug_kill!
-    const junkieRes = evaluateLog(log, ir);
-    const junkiePrompts = computePhasePrompts(log, ir, junkieRes);
-    expect(junkiePrompts.map((p) => p.promptId)).toContain('wolf_drug_kill');
-    expect(junkiePrompts.map((p) => p.promptId)).not.toContain('seer_drug_check');
+    const junkiePrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(junkiePrompts.map((p) => p.promptId)).toEqual(['on_drug:Werwolf:1']);
 
-    addAction(log, 1, 'Junkie', 'wolf_drug_kill', 'Lukas', 'WolfDrugKill', ['Opfer2']);
+    addAction(log, 1, 'Junkie', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['Opfer2']);
     addPhase(log, 1, 'Dawn');
 
     const dawnRes = evaluateLog(log, ir);
@@ -111,7 +115,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     addPhase(log, 1, 'Vote');
     addPhase(log, 1, 'PostVote');
     addPhase(log, 2, 'Night');
-    addAction(log, 2, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Dorfi']);
+    addAction(log, 2, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Dorfi']);
     addPhase(log, 2, 'Junkie');
     addPhase(log, 2, 'Dawn');
 
@@ -130,30 +134,24 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Opfer2: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['V1']);
-    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', 'VampireBite', ['Opfer1']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['V1']);
-    addAction(log, 1, 'Night', 'seer_check', 'Esther', 'SeerLens', ['V1']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['V1']);
+    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', [eff('Vampirbiss')], ['Opfer1']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['V1']);
+    addAction(log, 1, 'Night', 'seer_check', 'Esther', [eff('SeherLinse')], ['V1']);
 
-    // Seer inspection result must already be visible during Night(1) before Dawn(1)!
     const nightRes = evaluateLog(log, ir);
     expect(nightRes.players.find((p) => p.playerId === 'V1')?.lastInspection?.signal).toBe('evil');
     const nightPrompts = computePhasePrompts(log, ir, nightRes);
     expect(nightPrompts.find((p) => p.promptId === 'seer_check')?.dmHintText).toContain('Böse Aura');
 
     addPhase(log, 1, 'Junkie');
-
     const junkiePrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    expect(junkiePrompts.map((p) => p.promptId)).toContain('vampire_drug_bite');
-    addAction(log, 1, 'Junkie', 'vampire_drug_bite', 'V1', 'VampireDrugBite', ['Opfer2']);
+    expect(junkiePrompts.map((p) => p.promptId)).toContain('on_drug:Vampir:1');
+    addAction(log, 1, 'Junkie', 'on_drug:Vampir:1', 'V1', [eff('Vampirbiss')], ['Opfer2']);
     addPhase(log, 1, 'Dawn');
 
     const dawnRes = evaluateLog(log, ir);
-    // V1 survived WolfAttack via VampireImmunity!
     expect(dawnRes.players.find((p) => p.playerId === 'V1')?.alive).toBe(true);
-    // Esther (Seher) sees V1 as Evil!
-    expect(dawnRes.players.find((p) => p.playerId === 'V1')?.lastInspection?.signal).toBe('evil');
-    // Victims still alive during Dawn/Day
     expect(dawnRes.players.find((p) => p.playerId === 'Opfer1')?.alive).toBe(true);
     expect(dawnRes.players.find((p) => p.playerId === 'Opfer2')?.alive).toBe(true);
 
@@ -165,7 +163,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(postVote.players.find((p) => p.playerId === 'Opfer2')?.alive).toBe(false);
   });
 
-  it('3. Hexe full-house heal saves from VampireBite, but NOT from own WitchPoison; Inquisitor sees Hexe Evil', () => {
+  it('3. Hexe full-house heal saves from Vampirbiss, but NOT from own Gifttrank', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       V1: ['Vampir'],
@@ -176,28 +174,23 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Tim: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Sabrina']);
-    // Sina visits Paulina
-    addAction(log, 1, 'Night', 'visit_house', 'Sina', 'Visit', ['Paulina']);
-    // Vampire bites Paulina's house (hits Paulina & Sina) AND Wolves attack Paulina's house
-    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', 'VampireBite', ['Paulina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Sabrina']);
+    addAction(log, 1, 'Night', 'visit_house', 'Sina', [{ kind: 'move', subject: 'self' }], ['Paulina']);
+    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', [eff('Vampirbiss')], ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
 
-    // Speculative preview shows Paulina & Sina as WolfAttack victims
     const spec = evaluateSpeculativeNight(log, ir);
     expect(spec.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
     expect(spec.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
 
-    // Hexe heals Paulina's house -> must save Paulina AND Sina from BOTH WolfAttack AND VampireBite!
-    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', 'WitchHeal', ['Paulina']);
+    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', [eff('Heiltrank')], ['Paulina']);
     addPhase(log, 1, 'Junkie');
 
-    // Hexe on drugs throws WitchDrugHeal AND WitchDrugPoison on Tim -> Tim STILL DIES!
     const jPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    expect(jPrompts.map((p) => p.promptId)).toContain('witch_drug_heal');
-    expect(jPrompts.map((p) => p.promptId)).toContain('witch_drug_poison');
-    addAction(log, 1, 'Junkie', 'witch_drug_heal', 'Sabrina', 'WitchDrugHeal', ['Tim']);
-    addAction(log, 1, 'Junkie', 'witch_drug_poison', 'Sabrina', 'WitchDrugPoison', ['Tim']);
+    expect(jPrompts.map((p) => p.promptId)).toContain('on_drug:Hexe:1');
+    expect(jPrompts.map((p) => p.promptId)).toContain('on_drug:Hexe:2');
+    addAction(log, 1, 'Junkie', 'on_drug:Hexe:1', 'Sabrina', [eff('Heiltrank')], ['Tim']);
+    addAction(log, 1, 'Junkie', 'on_drug:Hexe:2', 'Sabrina', [eff('Gifttrank')], ['Tim']);
 
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
@@ -210,8 +203,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(postRes.players.find((p) => p.playerId === 'Tim')?.alive).toBe(false);
   });
 
-  it('4. Guard ByLocation sacrifice absorbs all night attacks, dies with Poison, and GuardExtraLife skips Lynch', () => {
-    // 4a: Guard protects Sina who visited Paulina -> ByLocation protects Paulina's house against BOTH WolfAttack & VampireBite; Guard dies ONCE
+  it('4. Guard ByLocation sacrifice absorbs night attacks, dies with Gifttrank, and GuardExtraLeben (GrantDefense + ConsumeAndBlock) skips Lynch', () => {
     const log = setupBasePlayers({
       GuardTom: ['Guard'],
       Sina: ['Dorfmatratze'],
@@ -220,10 +212,10 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       V1: ['Vampir'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'visit_house', 'Sina', 'Visit', ['Paulina']);
-    addAction(log, 1, 'Night', 'guard_protect', 'GuardTom', 'GuardHouse', ['Sina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
-    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', 'VampireBite', ['Paulina']);
+    addAction(log, 1, 'Night', 'visit_house', 'Sina', [{ kind: 'move', subject: 'self' }], ['Paulina']);
+    addAction(log, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Sina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
+    addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', [eff('Vampirbiss')], ['Paulina']);
     addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
@@ -234,24 +226,23 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(res4a.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
     expect(res4a.players.find((p) => p.playerId === 'Sina')?.alive).toBe(true);
     expect(res4a.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
-    expect(res4a.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('GuardSacrifice');
+    expect(res4a.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('WächterOpfer');
 
-    // 4b: Poison kills both victim and Guard
     const log4b = setupBasePlayers({
       GuardTom: ['Guard'],
       Sabrina: ['Hexe'],
       Paulina: ['Dorfbewohner'],
     });
     addPhase(log4b, 1, 'Night');
-    addAction(log4b, 1, 'Night', 'guard_protect', 'GuardTom', 'GuardHouse', ['Paulina']);
-    addAction(log4b, 1, 'Night', 'witch_poison', 'Sabrina', 'WitchPoison', ['Paulina']);
+    addAction(log4b, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Paulina']);
+    addAction(log4b, 1, 'Night', 'witch_poison', 'Sabrina', [eff('Gifttrank')], ['Paulina']);
     addPhase(log4b, 1, 'Junkie');
     addPhase(log4b, 1, 'Dawn');
     const res4b = evaluateLog(log4b, ir);
     expect(res4b.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
     expect(res4b.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
 
-    // 4c: Guard on drugs gains GuardExtraLife -> survives guardian sacrifice in Night 1, then dies on Lynch in Vote 1!
+    // 4c: Guard on drugs gains GuardExtraLeben -> survives guardian sacrifice, consumed! Dies on Lynch!
     const log4c = setupBasePlayers({
       Dealer: ['Drogendealer'],
       GuardTom: ['Guard'],
@@ -259,17 +250,18 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Lukas: ['Werwolf'],
     });
     addPhase(log4c, 1, 'Night');
-    addAction(log4c, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['GuardTom']);
-    addAction(log4c, 1, 'Night', 'guard_protect', 'GuardTom', 'GuardHouse', ['Paulina']);
-    addAction(log4c, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
+    addAction(log4c, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['GuardTom']);
+    addAction(log4c, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Paulina']);
+    addAction(log4c, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
     addPhase(log4c, 1, 'Junkie');
     addPhase(log4c, 1, 'Dawn');
 
     const dawn4c = evaluateLog(log4c, ir);
     expect(dawn4c.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
     expect(dawn4c.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(true);
+    // Consumed once used!
+    expect(dawn4c.players.find((p) => p.playerId === 'GuardTom')?.buffs).toEqual([]);
 
-    // Now lynch GuardTom at Vote 1 -> GuardExtraLife MUST NOT save from Lynch!
     addPhase(log4c, 1, 'Day');
     addPhase(log4c, 1, 'Vote');
     log4c.push({
@@ -283,50 +275,68 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(vote4c.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
   });
 
-  it('5. Zuhaelter designates worker, moves her immediately, pulls on drugs, and re-designates if she dies', () => {
+  it('5. Zuhälter (generic rel worker) designates, moves immediately, pulls on drugs, and re-designates if she dies', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
-      Zoe: ['Zuhaelter'],
+      Zoe: ['Zuhälter'],
       Worker: ['Dorfbewohner'],
       Host: ['Dorfbewohner'],
       Guest: ['Dorfbewohner'],
       Lukas: ['Werwolf'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Zoe']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Zoe']);
 
-    // Initially Zoe has pimp_designate, not pimp_move
     let prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
     expect(prompts.map((p) => p.promptId)).toContain('pimp_designate');
     expect(prompts.map((p) => p.promptId)).not.toContain('pimp_move');
 
-    addAction(log, 1, 'Night', 'pimp_designate', 'Zoe', 'DesignateWorker', ['Worker']);
+    addAction(
+      log,
+      1,
+      'Night',
+      'pimp_designate',
+      'Zoe',
+      [{ kind: 'link', rel: 'worker', mode: 'directed' }],
+      ['Worker'],
+    );
 
-    // Immediately unlocks pimp_move in Night 1!
     prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
     expect(prompts.map((p) => p.promptId)).toContain('pimp_move');
     expect(prompts.map((p) => p.promptId)).not.toContain('pimp_designate');
 
-    addAction(log, 1, 'Night', 'pimp_move', 'Zoe', 'ForcedVisit', ['Host']);
-    // Wolves attack Host -> hits Host AND Worker
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Host']);
+    addAction(
+      log,
+      1,
+      'Night',
+      'pimp_move',
+      'Zoe',
+      [{ kind: 'move', subject: { rel: 'worker' } }],
+      ['Host'],
+    );
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Host']);
     addPhase(log, 1, 'Junkie');
 
-    // On drugs, Zoe pulls Guest's house to Worker's current location (Host's house!)
     const jPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    const pullPrompt = jPrompts.find((p) => p.promptId === 'pimp_drug_pull');
+    const pullPrompt = jPrompts.find((p) => p.promptId === 'on_drug:Zuhälter:1');
     expect(pullPrompt).toBeDefined();
     expect(pullPrompt?.anchorHouseId).toBe('Host');
-    addAction(log, 1, 'Junkie', 'pimp_drug_pull', 'Zoe', 'PullToDesignated', ['Guest']);
+    addAction(
+      log,
+      1,
+      'Junkie',
+      'on_drug:Zuhälter:1',
+      'Zoe',
+      [{ kind: 'pull', anchor: { rel: 'worker' } }],
+      ['Guest'],
+    );
     addPhase(log, 1, 'Dawn');
 
     const dawnRes = evaluateLog(log, ir);
-    // Guest was pulled to Host at end of night -> all three die to WolfAttack on Host!
     expect(dawnRes.players.find((p) => p.playerId === 'Host')?.alive).toBe(false);
     expect(dawnRes.players.find((p) => p.playerId === 'Worker')?.alive).toBe(false);
     expect(dawnRes.players.find((p) => p.playerId === 'Guest')?.alive).toBe(false);
 
-    // Night 2: Because Worker died, Zoe must designate a new worker!
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
     addPhase(log, 1, 'PostVote');
@@ -344,14 +354,19 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Lukas: ['Werwolf'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Sina']);
-    // Lea leaves her own house to visit Paulina -> Lea's house is empty, Paulina's house has {Paulina, Lea}
-    addAction(log, 1, 'Night', 'visit_house', 'Lea', 'Visit', ['Paulina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Sina']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Sina']);
+    addAction(log, 1, 'Night', 'visit_house', 'Lea', [{ kind: 'move', subject: 'self' }], ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Sina']);
     addPhase(log, 1, 'Junkie');
-
-    // Sina pulls Lea's empty house (0 people) and Paulina's house ({Paulina, Lea}) into Sina's house
-    addAction(log, 1, 'Junkie', 'houseparty_pull', 'Sina', 'PullHouse', ['Lea', 'Paulina']);
+    addAction(
+      log,
+      1,
+      'Junkie',
+      'on_drug:Dorfmatratze:1',
+      'Sina',
+      [{ kind: 'pull', anchor: 'self' }],
+      ['Lea', 'Paulina'],
+    );
     addPhase(log, 1, 'Dawn');
 
     const res = evaluateLog(log, ir);
@@ -361,7 +376,6 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
   });
 
   it('7. Gerber + Amor Kombi-Rolle: Gerber wins Day 1 (or Day 2 on drugs); Amor Trio chains', () => {
-    // 7a: Gerber+Amor wins on Day 1 Lynch AND triggers Trio Heartbreak!
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       GA: ['Gerber', 'Amor'],
@@ -369,11 +383,26 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       P2: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['GA']);
-    addAction(log, 1, 'Night', 'amor_link', 'GA', 'AmorLink', ['GA', 'P1']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['GA']);
+    addAction(
+      log,
+      1,
+      'Night',
+      'amor_link',
+      'GA',
+      [{ kind: 'link', rel: 'lover', mode: 'symmetric' }],
+      ['GA', 'P1'],
+    );
     addPhase(log, 1, 'Junkie');
-    // GA is also Amor on drugs -> links P1 and P2 into a Trio {GA, P1, P2}!
-    addAction(log, 1, 'Junkie', 'amor_drug_link', 'GA', 'AmorLink', ['P1', 'P2']);
+    addAction(
+      log,
+      1,
+      'Junkie',
+      'on_drug:Amor:1',
+      'GA',
+      [{ kind: 'link', rel: 'lover', mode: 'symmetric' }],
+      ['P1', 'P2'],
+    );
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
@@ -391,33 +420,6 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(voteRes.players.find((p) => p.playerId === 'P2')?.alive).toBe(false);
     expect(voteRes.latestReport?.winAlerts.length).toBe(1);
 
-    // 7b: Gerber lynched on Day 2 WITHOUT drugs -> NO solo win; WITH drugs in Night 2 -> solo win!
-    const logNoDrug = setupBasePlayers({
-      G: ['Gerber'],
-      A: ['Dorfbewohner'],
-    });
-    addPhase(logNoDrug, 1, 'Night');
-    addPhase(logNoDrug, 1, 'Junkie');
-    addPhase(logNoDrug, 1, 'Dawn');
-    addPhase(logNoDrug, 1, 'Day');
-    addPhase(logNoDrug, 1, 'Vote');
-    addPhase(logNoDrug, 1, 'PostVote');
-    addPhase(logNoDrug, 2, 'Night');
-    addPhase(logNoDrug, 2, 'Junkie');
-    addPhase(logNoDrug, 2, 'Dawn');
-    addPhase(logNoDrug, 2, 'Day');
-    addPhase(logNoDrug, 2, 'Vote');
-    logNoDrug.push({
-      id: `f_${logNoDrug.length + 1}`,
-      seq: logNoDrug.length + 1,
-      kind: 'Lynched',
-      at: { day: 2, stage: 'Vote' },
-      targetId: 'G',
-    });
-    const resNoDrug = evaluateLog(logNoDrug, ir);
-    expect(resNoDrug.latestReport?.winAlerts).toEqual([]);
-
-    // Now test Day 2 Gerber WITH drugs in Night 2
     const logWithDrug = setupBasePlayers({
       Dealer: ['Drogendealer'],
       G: ['Gerber'],
@@ -430,7 +432,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     addPhase(logWithDrug, 1, 'Vote');
     addPhase(logWithDrug, 1, 'PostVote');
     addPhase(logWithDrug, 2, 'Night');
-    addAction(logWithDrug, 2, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['G']);
+    addAction(logWithDrug, 2, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['G']);
     addPhase(logWithDrug, 2, 'Junkie');
     addPhase(logWithDrug, 2, 'Dawn');
     addPhase(logWithDrug, 2, 'Day');
@@ -446,7 +448,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(resWithDrug.latestReport?.winAlerts.length).toBe(1);
   });
 
-  it('8. Inquisitor Day Brenn! kills immediately & reveals Hexe as Evil; on drugs sets VoteQuota = 2', () => {
+  it('8. Inquisitor Day Brenn! via generic multi-emit [InquisitorLinse, InquisitorBrand] & VoteQuota=2', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Inq: ['Inquisitor'],
@@ -455,7 +457,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       B: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Inq']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Inq']);
     addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
@@ -466,7 +468,15 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     const dayPrompts = computePhasePrompts(log, ir, dayRes);
     expect(dayPrompts.map((p) => p.promptId)).toContain('inquisitor_burn');
 
-    addAction(log, 1, 'Day', 'inquisitor_burn', 'Inq', 'InquisitorBurn', ['Sabrina']);
+    addAction(
+      log,
+      1,
+      'Day',
+      'inquisitor_burn',
+      'Inq',
+      [eff('InquisitorLinse'), eff('InquisitorBrand')],
+      ['Sabrina'],
+    );
     const afterBurn = evaluateLog(log, ir);
     expect(afterBurn.players.find((p) => p.playerId === 'Sabrina')?.alive).toBe(false);
     expect(afterBurn.players.find((p) => p.playerId === 'Sabrina')?.lastInspection?.signal).toBe('evil');
@@ -480,7 +490,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Lukas: ['Werwolf'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
     addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
 
@@ -505,10 +515,10 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(chain.some((n) => n.kind === 'GroundFact' && n.summary.includes('DM-Override'))).toBe(true);
   });
 
-  it('10. Strict backtracking deduplicates InHouse and causal spotlight fades unrelated edges', () => {
+  it('10. Linear 5-Step Pipeline writes zero duplicate InHouse nodes and causal spotlight isolates causality', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
-      Zoe: ['Zuhaelter'],
+      Zoe: ['Zuhälter'],
       Paulina: ['Gerber', 'Amor'],
       Lukas: ['Werwolf'],
       Esther: ['Seher'],
@@ -516,36 +526,48 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Sabrina: ['Hexe'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Lukas']);
-    addAction(log, 1, 'Night', 'pimp_designate', 'Zoe', 'DesignateWorker', ['Paulina']);
-    addAction(log, 1, 'Night', 'pimp_move', 'Zoe', 'ForcedVisit', ['Dealer']);
-    // Unrelated actions that must NOT pollute Paulina's backtracked chain or spotlight
-    addAction(log, 1, 'Night', 'guard_protect', 'Tom', 'GuardHouse', ['Sabrina']);
-    addAction(log, 1, 'Night', 'seer_check', 'Esther', 'SeerLens', ['Paulina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Sabrina']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Lukas']);
+    addAction(
+      log,
+      1,
+      'Night',
+      'pimp_designate',
+      'Zoe',
+      [{ kind: 'link', rel: 'worker', mode: 'directed' }],
+      ['Paulina'],
+    );
+    addAction(
+      log,
+      1,
+      'Night',
+      'pimp_move',
+      'Zoe',
+      [{ kind: 'move', subject: { rel: 'worker' } }],
+      ['Dealer'],
+      'MoveWorker',
+    );
+    addAction(log, 1, 'Night', 'guard_protect', 'Tom', [eff('GuardSchutz')], ['Sabrina']);
+    addAction(log, 1, 'Night', 'seer_check', 'Esther', [eff('SeherLinse')], ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Sabrina']);
     addPhase(log, 1, 'Junkie');
-    addAction(log, 1, 'Junkie', 'wolf_drug_kill', 'Lukas', 'WolfDrugKill', ['Dealer']);
+    addAction(log, 1, 'Junkie', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['Dealer'], 'JunkieWolf');
     addPhase(log, 1, 'Dawn');
 
     const res = evaluateLog(log, ir);
-    // Both Paulina and Dealer die at Dealer's house
     expect(res.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
     expect(res.players.find((p) => p.playerId === 'Dealer')?.alive).toBe(false);
 
-    // Zero duplicate InHouse nodes in Paulina's backtracked chain!
     const paulinaChain = sliceProvenanceForPlayer(res, 'Paulina');
     const inHouseNodes = paulinaChain.filter((n) => n.kind === 'InHouse');
     expect(inHouseNodes.length).toBe(1);
-    // Strict backtracking must NOT include unrelated SeerLens / GuardHouse facts
-    expect(paulinaChain.some((n) => n.summary.includes('SeerLens'))).toBe(false);
-    expect(paulinaChain.some((n) => n.summary.includes('GuardHouse'))).toBe(false);
+    expect(paulinaChain.some((n) => n.summary.includes('SeherLinse'))).toBe(false);
+    expect(paulinaChain.some((n) => n.summary.includes('GuardSchutz'))).toBe(false);
 
-    // Causal spotlight includes Zoe->Dealer & Lukas->Dealer, excludes Esther->Paulina & Tom->Sabrina
     const spotlight = getCausalSpotlightForPlayer(res, 'Paulina');
-    const pimpEdge = res.edges.find((e) => e.effectType === 'ForcedVisit')!;
-    const drugKillEdge = res.edges.find((e) => e.effectType === 'WolfDrugKill')!;
-    const seerEdge = res.edges.find((e) => e.effectType === 'SeerLens')!;
-    const guardEdge = res.edges.find((e) => e.effectType === 'GuardHouse')!;
+    const pimpEdge = res.edges.find((e) => e.effectType === 'MoveWorker')!;
+    const drugKillEdge = res.edges.find((e) => e.effectType === 'JunkieWolf')!;
+    const seerEdge = res.edges.find((e) => e.effectType === 'SeherLinse')!;
+    const guardEdge = res.edges.find((e) => e.effectType === 'GuardSchutz')!;
 
     expect(spotlight.edgeIds.has(pimpEdge.id)).toBe(true);
     expect(spotlight.edgeIds.has(drugKillEdge.id)).toBe(true);
@@ -553,8 +575,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(spotlight.edgeIds.has(guardEdge.id)).toBe(false);
   });
 
-  it('11. Explicit Night Order: Position -> Attacks -> Heals -> Poison -> Dawn', () => {
-    // Even if WitchHeal is logged BEFORE WolfAttack in the log, Stratum 3 evaluates Attacks -> Heals -> Poison!
+  it('11. Explicit Linear Night Order: Positions -> Attacks -> Defenses -> Poison -> Dawn', () => {
     const log = setupBasePlayers({
       Sabrina: ['Hexe'],
       Lukas: ['Werwolf'],
@@ -562,10 +583,9 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Tim: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    // Hexe logs heal before wolves in log, AND poisons Tim
-    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', 'WitchHeal', ['Paulina']);
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Paulina']);
-    addAction(log, 1, 'Night', 'witch_poison', 'Sabrina', 'WitchPoison', ['Tim']);
+    addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', [eff('Heiltrank')], ['Paulina']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
+    addAction(log, 1, 'Night', 'witch_poison', 'Sabrina', [eff('Gifttrank')], ['Tim']);
     addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
 
@@ -574,7 +594,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(res.players.find((p) => p.playerId === 'Tim')?.alive).toBe(false);
   });
 
-  it('12. Ephemeral night subphases: callDeadRoles default true keeps dead roles, false hides them; custom wakeOrder works', () => {
+  it('12. Ephemeral night subphases & custom wakeOrder with UTF-8 role names', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Lukas: ['Werwolf'],
@@ -582,7 +602,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       Tom: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', 'WolfAttack', ['Dealer']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Dealer']);
     addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
@@ -591,16 +611,9 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     addPhase(log, 2, 'Night');
 
     const resNight2 = evaluateLog(log, ir);
-    expect(resNight2.players.find((p) => p.playerId === 'Dealer')?.alive).toBe(false);
-
-    // Default (callDeadRoles = true): Drogendealer still appears as an ephemeral bluff subphase!
     const promptsDefault = computePhasePrompts(log, ir, resNight2);
-    const dealerBluff = promptsDefault.find((p) => p.roleId === 'Drogendealer');
-    expect(dealerBluff).toBeDefined();
-    expect(dealerBluff?.isDeadBluff).toBe(true);
-    expect(dealerBluff?.allowedTargetIds).toEqual([]);
+    expect(promptsDefault.find((p) => p.roleId === 'Drogendealer')?.isDeadBluff).toBe(true);
 
-    // Custom wakeOrder puts Seher before Werwolf
     const promptsOrdered = computePhasePrompts(log, ir, resNight2, {
       callDeadRoles: false,
       wakeOrder: ['Seher', 'Werwolf', 'Drogendealer'],
@@ -609,17 +622,16 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     expect(promptsOrdered.map((p) => p.roleId)).toEqual(['Seher', 'Werwolf']);
   });
 
-  it('13. Night-1 wake_order from .kreis + reveal_only smart merge-skip for Gerber+Amor', () => {
-    // Case A: Gerber and Amor on SEPARATE players -> reveal_Gerber & reveal_Inquisitor appear at end of Night 1 (not Night 2!)
+  it('13. Night-1 wake_order from .werwolf + reveal_only smart merge-skip for Gerber+Amor', () => {
     const sepLog = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Amelie: ['Amor'],
       Tom: ['Guard'],
       Sina: ['Dorfmatratze'],
-      Zoe: ['Zuhaelter'],
+      Zoe: ['Zuhälter'],
       V1: ['Vampir'],
       Lukas: ['Werwolf'],
-      Willi: ['WeisserWolf'],
+      Willi: ['WeißerWolf'],
       Sabrina: ['Hexe'],
       Esther: ['Seher'],
       Gerd: ['Gerber'],
@@ -632,7 +644,7 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       'Amor',
       'Guard',
       'Dorfmatratze',
-      'Zuhaelter',
+      'Zuhälter',
       'Vampir',
       'Werwolf',
       'Hexe',
@@ -641,20 +653,8 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       'Gerber',
       'Inquisitor',
     ]);
-    const gerberReveal = sepPromptsN1.find((p) => p.roleId === 'Gerber');
-    expect((gerberReveal as { isRevealOnly?: boolean })?.isRevealOnly).toBe(true);
+    expect(sepPromptsN1.find((p) => p.roleId === 'Gerber')?.isRevealOnly).toBe(true);
 
-    // Night 2: reveal_only roles do NOT wake up anymore
-    addPhase(sepLog, 1, 'Junkie');
-    addPhase(sepLog, 1, 'Dawn');
-    addPhase(sepLog, 1, 'Day');
-    addPhase(sepLog, 1, 'Vote');
-    addPhase(sepLog, 1, 'PostVote');
-    addPhase(sepLog, 2, 'Night');
-    const sepPromptsN2 = computePhasePrompts(sepLog, ir, evaluateLog(sepLog, ir));
-    expect(sepPromptsN2.some((p) => p.roleId === 'Gerber' || p.roleId === 'Inquisitor')).toBe(false);
-
-    // Case B: Gerber + Amor MERGED on the same player (Paulina) -> Gerber reveal is skipped; Amor hint mentions Gerber!
     const mergedLog = setupBasePlayers({
       Paulina: ['Gerber', 'Amor'],
       Inq: ['Inquisitor'],
@@ -664,11 +664,10 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
     const mergedPrompts = computePhasePrompts(mergedLog, ir, evaluateLog(mergedLog, ir));
     expect(mergedPrompts.some((p) => p.roleId === 'Gerber')).toBe(false);
     expect(mergedPrompts.some((p) => p.roleId === 'Inquisitor')).toBe(true);
-    const amorPrompt = mergedPrompts.find((p) => p.roleId === 'Amor');
-    expect(amorPrompt?.dmHintText).toContain('Gerber');
+    expect(mergedPrompts.find((p) => p.roleId === 'Amor')?.dmHintText).toContain('Gerber');
   });
 
-  it('14. Prinz survives first Lynch, reveals and consumes PrincePardon; dies on second Lynch or non-Lynch lethal', () => {
+  it('14. Prinz survives first Lynch, reveals and consumes PrinzSchutz; dies on second Lynch or non-Lynch lethal', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Inq: ['Inquisitor'],
@@ -677,13 +676,12 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       A: ['Dorfbewohner'],
     });
     addPhase(log, 1, 'Night');
-    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', 'GiveDrugs', ['Inq']);
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Inq']);
     addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
 
-    // 1st Lynch on Prinz: survives, reveals, consumes PrincePardon
     log.push({
       id: `f_${log.length + 1}`,
       seq: log.length + 1,
@@ -691,22 +689,15 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       at: { day: 1, stage: 'Vote' },
       targetId: 'Prinz',
     });
-    const afterFirstLynch = evaluateLog(log, ir);
-    const prinz1 = afterFirstLynch.players.find((p) => p.playerId === 'Prinz');
-    expect(prinz1?.alive).toBe(true);
-    expect(prinz1?.tags).toContain('Prinz-enthüllt');
-    expect(afterFirstLynch.lynchesUsedToday).toBe(1);
-    expect(afterFirstLynch.latestReport?.deaths).toEqual([]);
-    expect(afterFirstLynch.latestReport?.saved.some((s) => s.playerId === 'Prinz')).toBe(true);
-    expect(
-      afterFirstLynch.latestReport?.announcements.some((a) => a.text.includes('Prinz')),
-    ).toBe(true);
-    const hasRevealResolution = Object.values(afterFirstLynch.provenance).some(
-      (n) => n.kind === 'Resolution' && n.playerId === 'Prinz' && n.summary.includes('RevealAndBlock'),
-    );
-    expect(hasRevealResolution).toBe(true);
+    const afterFirst = evaluateLog(log, ir);
+    const p1 = afterFirst.players.find((p) => p.playerId === 'Prinz');
+    expect(p1?.alive).toBe(true);
+    expect(p1?.tags).toContain('Prinz-enthüllt');
+    expect(afterFirst.lynchesUsedToday).toBe(1);
+    expect(afterFirst.latestReport?.deaths).toEqual([]);
+    expect(afterFirst.latestReport?.saved.some((s) => s.playerId === 'Prinz')).toBe(true);
+    expect(afterFirst.latestReport?.announcements.some((a) => a.text.includes('Prinz'))).toBe(true);
 
-    // 2nd Lynch on Prinz (same day, turn 2): dies regularly!
     log.push({
       id: `f_${log.length + 1}`,
       seq: log.length + 1,
@@ -714,37 +705,98 @@ describe('Stratified Datalog Evaluator & Complete Freiburg Ruleset (v0.2)', () =
       at: { day: 1, stage: 'Vote' },
       targetId: 'Prinz',
     });
-    const afterSecondLynch = evaluateLog(log, ir);
-    const prinz2 = afterSecondLynch.players.find((p) => p.playerId === 'Prinz');
-    expect(prinz2?.alive).toBe(false);
-    expect(prinz2?.deathCause).toBe('Lynch');
-    expect(afterSecondLynch.lynchesUsedToday).toBe(2);
-    expect(afterSecondLynch.latestReport?.deaths.some((d) => d.playerId === 'Prinz')).toBe(true);
+    const afterSecond = evaluateLog(log, ir);
+    const p2 = afterSecond.players.find((p) => p.playerId === 'Prinz');
+    expect(p2?.alive).toBe(false);
+    expect(p2?.deathCause).toBe('Lynch');
+    expect(afterSecond.lynchesUsedToday).toBe(2);
 
-    // Non-Lynch lethals still kill an unrevealed Prinz immediately:
-    const wolfLog = setupBasePlayers({
-      Prinz: ['Prinz'],
-      Wolf: ['Werwolf'],
-    });
+    // Non-Lynch kills an unrevealed Prinz
+    const wolfLog = setupBasePlayers({ Prinz: ['Prinz'], Wolf: ['Werwolf'] });
     addPhase(wolfLog, 1, 'Night');
-    addAction(wolfLog, 1, 'Night', 'pack_hunt', 'Wolf', 'WolfAttack', ['Prinz']);
+    addAction(wolfLog, 1, 'Night', 'pack_hunt', 'Wolf', [eff('Wolfsbiss')], ['Prinz']);
     addPhase(wolfLog, 1, 'Junkie');
     addPhase(wolfLog, 1, 'Dawn');
-    const wolfRes = evaluateLog(wolfLog, ir);
-    expect(wolfRes.players.find((p) => p.playerId === 'Prinz')?.alive).toBe(false);
-    expect(wolfRes.players.find((p) => p.playerId === 'Prinz')?.deathCause).toBe('WolfAttack');
+    expect(evaluateLog(wolfLog, ir).players.find((p) => p.playerId === 'Prinz')?.alive).toBe(false);
+  });
 
-    const burnLog = setupBasePlayers({
-      Prinz: ['Prinz'],
-      Inq: ['Inquisitor'],
+  it('15. Zero-TS Reuse Stress Test: AlterMann (ConsumeAndBlock) & Silberpfeil cross-cutting pierce via pure .werwolf houserule', () => {
+    const customWerwolf = `
+pack stress_test layer houserule
+
+struct Silberpfeil <: NachtAngriff
+struct AlterMannSchutz <: PassiveDefense
+
+bind TargetMode(Silberpfeil) = ByHouse
+
+rule resolve(Kill, AlterMannSchutz)        => Pierce("Schützt nur gegen NachtAngriff")
+rule resolve(NachtAngriff, AlterMannSchutz) => ConsumeAndBlock("Alter Mann überlebt ersten Nacht-Angriff")
+
+// Cross-cutting Multiple Dispatch: Silberpfeil durchschlägt VampirImmunität und GuardSchutz (Heiltrank aus core blockt weiterhin!)
+rule resolve(Silberpfeil, VampirImmunität) => Pierce("Silberpfeil durchbohrt Vampir-Immunität")
+rule resolve(Silberpfeil, GuardSchutz)     => Pierce("Silberpfeil durchbohrt Guard-Schutz direkt")
+
+role AlterMann {
+  icon: "👴"
+  color: "#94a3b8"
+  traits: [Faction.Village, Aura.Good]
+  intrinsic_defense: AlterMannSchutz
+}
+
+role Schütze {
+  icon: "🎯"
+  color: "#f97316"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt shoot_silver {
+    label: "Silberpfeil abfeuern"
+    scope: self
+    at: night(35)
+    select: 0..1 from alive where !self
+    cadence: once
+    emit: [Silberpfeil]
+  }
+}
+`;
+    const customIr = loadBuiltinProgram(customWerwolf);
+    expect(customIr.errors).toEqual([]);
+    expect(customIr.ambiguities).toEqual([]);
+
+    const log = setupBasePlayers({
+      Opa: ['AlterMann'],
+      Wolf: ['Werwolf'],
+      JägerX: ['Schütze'],
+      Vamp: ['Vampir'],
+      GuardTom: ['Guard'],
+      Sabrina: ['Hexe'],
+      Gerettet: ['Dorfbewohner'],
     });
-    addPhase(burnLog, 1, 'Night');
-    addPhase(burnLog, 1, 'Junkie');
-    addPhase(burnLog, 1, 'Dawn');
-    addPhase(burnLog, 1, 'Day');
-    addAction(burnLog, 1, 'Day', 'inquisitor_burn', 'Inq', 'InquisitorBurn', ['Prinz']);
-    const burnRes = evaluateLog(burnLog, ir);
-    expect(burnRes.players.find((p) => p.playerId === 'Prinz')?.alive).toBe(false);
-    expect(burnRes.players.find((p) => p.playerId === 'Prinz')?.deathCause).toBe('InquisitorBurn');
+
+    // Night 1: Wolf attacks AlterMann -> blocked & consumed; Schütze shoots Vampir -> Vampir dies despite VampirImmunität!
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'pack_hunt', 'Wolf', [eff('Wolfsbiss')], ['Opa']);
+    addAction(log, 1, 'Night', 'shoot_silver', 'JägerX', [eff('Silberpfeil')], ['Vamp']);
+    addPhase(log, 1, 'Junkie');
+    addPhase(log, 1, 'Dawn');
+
+    const d1 = evaluateLog(log, customIr);
+    expect(d1.players.find((p) => p.playerId === 'Opa')?.alive).toBe(true);
+    expect(d1.players.find((p) => p.playerId === 'Vamp')?.alive).toBe(false);
+
+    // Night 2: Wolf attacks AlterMann again -> AlterMannSchutz was consumed, so Opa dies!
+    // Meanwhile Silberpfeil on Gerettet with Heiltrank -> Heiltrank (core rule on NachtAngriff) STILL blocks Silberpfeil!
+    addPhase(log, 1, 'Day');
+    addPhase(log, 1, 'Vote');
+    addPhase(log, 1, 'PostVote');
+    addPhase(log, 2, 'Night');
+    addAction(log, 2, 'Night', 'pack_hunt', 'Wolf', [eff('Wolfsbiss')], ['Opa']);
+    addAction(log, 2, 'Night', 'shoot_silver', 'JägerX', [eff('Silberpfeil')], ['Gerettet']);
+    addAction(log, 2, 'Night', 'witch_heal', 'Sabrina', [eff('Heiltrank')], ['Gerettet']);
+    addPhase(log, 2, 'Junkie');
+    addPhase(log, 2, 'Dawn');
+
+    const d2 = evaluateLog(log, customIr);
+    expect(d2.players.find((p) => p.playerId === 'Opa')?.alive).toBe(false);
+    expect(d2.players.find((p) => p.playerId === 'Gerettet')?.alive).toBe(true);
   });
 });

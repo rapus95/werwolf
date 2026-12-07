@@ -1,7 +1,7 @@
 {
-  "name": "Stuhlkreis — Social-Deduction DM-Assistent",
-  "short_name": "Stuhlkreis",
-  "description": "Lokale, offline-fähige Spielleiter-App für Werwolf und Social-Deduction-Runden mit Sitzkreis-UI, .kreis-DSL und Provenance-DAG.",
+  "name": "Werwolf DM — Spielleiter-Assistent",
+  "short_name": "Werwolf DM",
+  "description": "Lokale, offline-fähige Spielleiter-App für Werwolf und Social-Deduction-Runden mit Sitzkreis-UI, .werwolf-DSL und Provenance-DAG.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

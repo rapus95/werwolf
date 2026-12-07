@@ -1,0 +1,197 @@
+pack core layer core
+
+// 1. Schlanke Typ-Hierarchie für Rollen & Effekte (keine Drug-Kopie-Typen)
+abstract Role
+abstract Effect
+
+abstract Kill         <: Effect
+abstract NachtAngriff <: Kill
+abstract WolfAngriff  <: NachtAngriff
+abstract GiftAngriff  <: NachtAngriff
+abstract Unblockbar   <: Kill
+
+struct Wolfsbiss    <: WolfAngriff
+struct Gifttrank    <: GiftAngriff
+struct Jägerschuss  <: NachtAngriff
+struct Lynch        <: Unblockbar
+struct Liebeskummer <: Unblockbar
+struct WächterOpfer <: Unblockbar
+
+abstract DefenseOrNone  <: Effect
+struct KeinSchutz       <: DefenseOrNone
+abstract Defense        <: DefenseOrNone
+abstract PassiveDefense <: Defense
+abstract ActiveDefense  <: Defense
+struct Heiltrank        <: ActiveDefense
+
+abstract Info <: Effect
+struct SeherLinse <: Info
+
+// Aura-Tags für 2D Multiple Dispatch auf inspect(Info, AuraTag)
+abstract AuraTag
+struct AuraGut     <: AuraTag
+struct AuraHexe    <: AuraGut
+struct AuraBöse    <: AuraTag
+struct AuraVampir  <: AuraBöse
+struct AuraNeutral <: AuraTag
+
+// 2. Ziel-Expansion für Effekte
+bind TargetMode(Wolfsbiss)    = ByHouse
+bind TargetMode(Gifttrank)    = ByHouse
+bind TargetMode(Heiltrank)    = ByHouse
+bind TargetMode(SeherLinse)   = ByPlayer
+bind TargetMode(Lynch)        = ByPlayer
+bind TargetMode(Liebeskummer) = ByPlayer
+bind TargetMode(Jägerschuss)  = ByPlayer
+bind TargetMode(WächterOpfer) = ByPlayer
+
+// 3. Multiple-Dispatch-Regeln: 2D resolve / inspect & 1D on_drug
+rule resolve(Kill, KeinSchutz)        => Pierce("Kein aktiver Schutz vorhanden")
+rule resolve(Unblockbar, Defense)     => Pierce("Unaufhaltsamer Tod")
+rule resolve(NachtAngriff, Heiltrank) => Block("Heiltrank rettet das gesamte Haus")
+rule resolve(GiftAngriff, Heiltrank)  => Pierce("Heiltrank schützt nicht vor Gifttrank")
+
+rule inspect(Info, AuraGut)     => AuraSignal(good, "Gut (Dorf-Aura)", "Keine böse Aura")
+rule inspect(Info, AuraBöse)    => AuraSignal(evil, "Böse Aura", "Dunkle Aura erkannt")
+rule inspect(Info, AuraNeutral) => AuraSignal(neutral, "Neutrale Aura", "Weder Dorf noch Böse")
+
+// 1D Multiple Dispatch für Drogen (direkt an den Rollen, ohne StandardDrug-Boilerplate)
+rule on_drug(Role) => Announce("Es gibt ein Spritzenproblem im Dorf!", "Standard-Drogeneffekt")
+
+rule on_drug(Werwolf) => Action {
+  label: "Werwolf (auf Drogen): zusätzlicher Solo-Angriff"
+  select: 0..1 from alive where !self
+  emit: [Wolfsbiss]
+}
+
+rule on_drug(Seher) => Action {
+  label: "Seherin (auf Drogen): zusätzlicher Scan"
+  select: 0..1 from alive where !self
+  emit: [SeherLinse]
+  hint: aura_inspect(SeherLinse)
+}
+
+rule on_drug(Hexe) => Actions [
+  Action {
+    label: "Hexe (auf Drogen): kostenloser Heiltrank"
+    select: 0..1 from alive
+    emit: [Heiltrank]
+  },
+  Action {
+    label: "Hexe (auf Drogen): kostenloser Gifttrank"
+    select: 0..1 from alive where !self
+    emit: [Gifttrank]
+  }
+]
+
+rule on_drug(Amor) => Action {
+  label: "Amor (auf Drogen): zusätzliches Paar / Trio"
+  select: 0..2 from alive
+  emit: [Link(lover, symmetric)]
+}
+
+// 4. Wiederverwendbare Bundles
+bundle WolfPack {
+  traits: [Faction.Wolf, Aura.Evil, Group.Pack]
+
+  prompt pack_hunt {
+    label: "Werwölfe wählen ein Opfer"
+    scope: group(Group.Pack)
+    at: night(50)
+    select: 1..1 from alive where !has(Faction.Wolf)
+    cadence: every(1)
+    emit: [Wolfsbiss]
+  }
+}
+
+// 5. Kern-Rollen (strikt UTF-8)
+role Dorfbewohner {
+  icon: "🌾"
+  color: "#60a5fa"
+  traits: [Faction.Village, Aura.Good]
+}
+
+role Werwolf with WolfPack {
+  icon: "🐺"
+  color: "#ef4444"
+}
+
+role Hexe {
+  icon: "🧪"
+  color: "#a855f7"
+  traits: [Faction.Village, Aura.Witch]
+
+  prompt witch_heal {
+    label: "Hexe: Heiltrank auf Wolfsopfer-Haus?"
+    scope: self
+    at: night(60)
+    select: 0..1 from alive where pending(WolfAngriff)
+    cadence: once
+    emit: [Heiltrank]
+    hint: speculative_wolf_victims
+  }
+
+  prompt witch_poison {
+    label: "Hexe: Gifttrank einsetzen?"
+    scope: self
+    at: night(61)
+    select: 0..1 from alive where !self
+    cadence: once
+    emit: [Gifttrank]
+  }
+}
+
+role Seher {
+  icon: "🔮"
+  color: "#818cf8"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt seer_check {
+    label: "Seherin prüft eine Person"
+    scope: self
+    at: night(70)
+    select: 1..1 from alive where !self
+    cadence: every(1)
+    emit: [SeherLinse]
+    hint: aura_inspect(SeherLinse)
+  }
+}
+
+role Amor {
+  icon: "💘"
+  color: "#ec4899"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt amor_link {
+    label: "Amor verkuppelt zwei Personen"
+    scope: self
+    at: night(10)
+    select: 2..2 from alive
+    cadence: once
+    emit: [Link(lover, symmetric)]
+  }
+
+  on rel(lover) died => kill(Liebeskummer)
+}
+
+role Jäger {
+  icon: "🏹"
+  color: "#f59e0b"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt jäger_schuss {
+    label: "Jäger gibt letzten Schuss ab"
+    scope: self
+    at: reactive(10)
+    select: 0..1 from alive where !self
+    cadence: once
+    emit: [Jägerschuss]
+  }
+
+  on self died => prompt(jäger_schuss)
+}
+
+wake_order {
+  active: [Amor, Werwolf, Hexe, Seher]
+  reveal_only: [Jäger]
+}

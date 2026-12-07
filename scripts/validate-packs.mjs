@@ -6,14 +6,14 @@ import { compilePacks } from '../src/dsl/compilePacks.ts';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packsDir = path.resolve(__dirname, '..', 'src', 'packs');
 
-function collectKreisFiles(dir, base = dir) {
+function collectWerwolfFiles(dir, base = dir) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   const results = [];
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      results.push(...collectKreisFiles(full, base));
-    } else if (entry.isFile() && entry.name.endsWith('.kreis')) {
+      results.push(...collectWerwolfFiles(full, base));
+    } else if (entry.isFile() && entry.name.endsWith('.werwolf')) {
       results.push({
         file: path.relative(base, full).replace(/\\/g, '/'),
         source: fs.readFileSync(full, 'utf8'),
@@ -21,12 +21,12 @@ function collectKreisFiles(dir, base = dir) {
     }
   }
   return results.sort((a, b) => {
-    const rank = (f) => (f === 'core.kreis' ? 0 : f === 'houserules.kreis' ? 2 : 1);
+    const rank = (f) => (f === 'core.werwolf' ? 0 : f === 'hausregeln.werwolf' ? 2 : 1);
     return rank(a.file) - rank(b.file) || a.file.localeCompare(b.file);
   });
 }
 
-const sources = collectKreisFiles(packsDir);
+const sources = collectWerwolfFiles(packsDir);
 const program = compilePacks(sources);
 
 console.log(

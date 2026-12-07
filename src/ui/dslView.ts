@@ -12,17 +12,17 @@ function esc(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-const PRESET_VAMPIRE_PIRACY = `pack local_house layer houserule
+const PRESET_VAMPIRE_PIRACY = `pack lokale_hausregeln layer houserule
 
 // Beispiel Type Piracy: Heiltrank schützt nicht gegen Vampirbiss
 @layer(houserule)
-rule resolve(VampireBite, WitchHeal) => Pierced("Hausregel: Heiltrank wirkt nicht gegen Vampirbiss")
+rule resolve(Vampirbiss, Heiltrank) => Pierce("Hausregel: Heiltrank wirkt nicht gegen Vampirbiss")
 `;
 
-const PRESET_SEER_BYHOUSE = `pack local_house layer houserule
+const PRESET_SEER_BYHOUSE = `pack lokale_hausregeln layer houserule
 
 // Seherin prüft das Haus statt direkt die Person
-bind TargetMode(SeerLens) = ByHouse
+bind TargetMode(SeherLinse) = ByHouse
 `;
 
 export function renderDslView(
@@ -39,7 +39,7 @@ export function renderDslView(
     <div class="subview-wrap dsl-grid">
       <section class="card">
         <div class="card-head">
-          <h2>Lokale Hausregeln (.kreis DSL)</h2>
+          <h2>Lokale Hausregeln (.werwolf DSL)</h2>
           <span class="badge ${errorCount + ambCount === 0 ? 'badge-ok' : 'badge-err'}">
             ${errorCount === 0 && ambCount === 0 ? '0 Fehler · 0 Konflikte' : `${errorCount} Fehler · ${ambCount} Konflikte`}
           </span>
@@ -50,9 +50,9 @@ export function renderDslView(
         <div class="btn-row">
           <button type="button" class="btn btn-secondary btn-sm" id="preset-vamp-btn">+ Beispiel: Vampir vs. Heiltrank</button>
           <button type="button" class="btn btn-secondary btn-sm" id="preset-seer-btn">+ Beispiel: Seher ByHouse</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="export-kreis-btn">⬇ .kreis Export</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="export-kreis-btn">⬇ .werwolf Export</button>
         </div>
-        <textarea id="houserules-editor" class="code-editor" spellcheck="false" placeholder="// Eigene .kreis-Regeln, Rollen oder TargetMode-Bindings hier einfügen...">${esc(state.customHouseRules)}</textarea>
+        <textarea id="houserules-editor" class="code-editor" spellcheck="false" placeholder="// Eigene .werwolf-Regeln, Rollen oder TargetMode-Bindings hier einfügen...">${esc(state.customHouseRules)}</textarea>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="compile-houserules-btn">✓ Kompilieren &amp; Aktivieren</button>
         </div>
@@ -83,7 +83,27 @@ export function renderDslView(
               <div class="muted small">Traits: ${esc(r.traits.join(', ') || '–')}</div>
               ${
                 r.prompts.length > 0
-                  ? `<div class="muted small">Prompts: ${esc(r.prompts.map((p) => `${p.id} (${p.emit} · ${ir.targetModes[p.emit] ?? 'ByHouse'})`).join(', '))}</div>`
+                  ? `<div class="muted small">Prompts: ${esc(
+                      r.prompts
+                        .map((p) => {
+                          const eff = p.emits.find((e) => e.kind === 'effect')?.effectType;
+                          const label = p.emits
+                            .map((e) =>
+                              e.kind === 'effect'
+                                ? e.effectType
+                                : e.kind === 'move'
+                                  ? 'Move'
+                                  : e.kind === 'pull'
+                                    ? 'Pull'
+                                    : e.kind === 'link'
+                                      ? `Link(${e.rel})`
+                                      : 'Drug',
+                            )
+                            .join(' + ');
+                          return `${p.id} (${label}${eff ? ` · ${ir.targetModes[eff] ?? 'ByHouse'}` : ''})`;
+                        })
+                        .join(', '),
+                    )}</div>`
                   : ''
               }
             </div>`,
@@ -120,7 +140,7 @@ export function renderDslView(
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'houserules.kreis';
+    a.download = 'hausregeln.werwolf';
     a.click();
     URL.revokeObjectURL(url);
   });

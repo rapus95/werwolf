@@ -1,6 +1,6 @@
 import type { GroundFact } from '../engine/types.ts';
 
-const DB_NAME = 'stuhlkreis-db';
+const DB_NAME = 'werwolf-dm-db';
 const DB_VERSION = 1;
 const STORE_NAME = 'kv';
 const KEY_LOG = 'current-log';
@@ -36,7 +36,7 @@ async function idbGet<T>(key: string): Promise<T | null> {
     });
   } catch {
     try {
-      const raw = localStorage.getItem(`stuhlkreis:${key}`);
+      const raw = localStorage.getItem(`werwolf-dm:${key}`);
       return raw ? (JSON.parse(raw) as T) : null;
     } catch {
       return null;
@@ -56,7 +56,7 @@ async function idbSet<T>(key: string, value: T): Promise<void> {
     });
   } catch {
     try {
-      localStorage.setItem(`stuhlkreis:${key}`, JSON.stringify(value));
+      localStorage.setItem(`werwolf-dm:${key}`, JSON.stringify(value));
     } catch {
       // Ignore storage quota errors
     }

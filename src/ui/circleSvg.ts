@@ -19,7 +19,6 @@ const EDGE_COLOR: Readonly<Record<NightEdge['category'], string>> = {
   attack: '#ef4444',   // Rot: Angriff
   inspect: '#38bdf8',  // Cyan: Prüfung
   relation: '#a855f7', // Violett: Verliebt / Designiert
-  route: '#fb923c',
 };
 
 const STAGE_LABEL: Readonly<Record<string, string>> = {
@@ -103,7 +102,8 @@ export function renderCircleSvg(
       ? activePrompt.subjectPlayerId
       : undefined;
   const anchorHouseId = activePrompt?.anchorHouseId;
-  const spatialMode = activePrompt?.prompt.spatial ?? 'none';
+  const hasMoveEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'move') ?? false;
+  const hasPullEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'pull') ?? false;
 
   const centerTitle = isSetup
     ? 'Setup'
@@ -273,7 +273,7 @@ export function renderCircleSvg(
 
   container.innerHTML = `
     <div class="circle-wrap">
-      <svg class="circle-svg" viewBox="0 0 540 540" role="img" aria-label="Stuhlkreis Sitzordnung">
+      <svg class="circle-svg" viewBox="0 0 540 540" role="img" aria-label="Werwolf DM Sitzordnung">
         <defs>
           ${markerDefs}
         </defs>
@@ -283,11 +283,9 @@ export function renderCircleSvg(
           <text x="270" y="262" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="700">${escapeXml(centerTitle)}</text>
           <text x="270" y="281" text-anchor="middle" fill="#94a3b8" font-size="10.5">${escapeXml(centerSub)}</text>
           ${
-            spatialMode !== 'none' && !spotlight
+            (hasMoveEmit || hasPullEmit) && !spotlight
               ? `<text x="270" y="299" text-anchor="middle" fill="#facc15" font-size="9">${
-                  spatialMode === 'move_self' || spatialMode === 'move_designated'
-                    ? '✋ Auf Ziel ziehen'
-                    : '✋ Zur Party ziehen'
+                  hasMoveEmit ? '✋ Auf Ziel ziehen' : '✋ Zur Party ziehen'
                 }</text>`
               : ''
           }
@@ -336,7 +334,7 @@ export function renderCircleSvg(
     node.addEventListener('drop', (ev) => {
       ev.preventDefault();
       node.classList.remove('is-drop-hover');
-      const slotId = ev.dataTransfer?.getData('text/stuhlkreis-slot');
+      const slotId = ev.dataTransfer?.getData('text/werwolf-slot');
       if (slotId) {
         cb.onDropSlotOnPlayer(playerId, slotId);
       }
@@ -374,14 +372,14 @@ export function renderCircleSvg(
         cb.onSwapSeats(sourceId, targetId);
         return;
       }
-      if (spatialMode === 'move_self' || spatialMode === 'move_designated') {
+      if (hasMoveEmit) {
         const expectedSubject = activePrompt?.subjectPlayerId;
         if (sourceId === expectedSubject && allowedSet.has(targetId)) {
           cb.onSpatialDrop(targetId, true);
         }
         return;
       }
-      if (spatialMode === 'pull_to_self' || spatialMode === 'pull_to_designated') {
+      if (hasPullEmit) {
         if (targetId === anchorHouseId && allowedSet.has(sourceId)) {
           cb.onSpatialDrop(sourceId, false);
         }

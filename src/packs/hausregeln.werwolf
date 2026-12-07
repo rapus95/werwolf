@@ -1,0 +1,15 @@
+pack hausregeln layer houserule
+
+// Lokaler Hausregel-Layer (Type Piracy, TargetMode & on_drug-Überschreibungen)
+// Beispiele (einkommentieren zum Aktivieren):
+//
+// // Seherin prüft das Haus statt direkt die Person:
+// bind TargetMode(SeherLinse) = ByHouse
+//
+// // Heiltrank wirkt nicht gegen Vampirbisse:
+// @layer(houserule)
+// rule resolve(Vampirbiss, Heiltrank) => Pierce("Hausregel: Heiltrank heilt keinen Vampirbiss")
+//
+// // Eigener Drogen-Effekt für den Prinzen:
+// @layer(houserule)
+// rule on_drug(Prinz) => GrantDefense(PrinzSchutz, "Prinz auf Drogen erhält Extraschutz")

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stuhlkreis-v1';
+const CACHE_NAME = 'werwolf-dm-v1';
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

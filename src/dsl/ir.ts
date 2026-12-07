@@ -28,7 +28,7 @@ export type AmbiguityDiagnostic = {
   readonly layer: RuleLayer;
   readonly ruleA: RuleDef;
   readonly ruleB: RuleDef;
-  readonly witnessTuple: readonly [string, string];
+  readonly witnessTuple: readonly string[];
   readonly message: string;
 };
 
@@ -41,8 +41,12 @@ export type TypeNode = {
 };
 
 export type WhereExpr =
-  | { readonly kind: 'atom'; readonly name: 'self' | 'last_target' | 'designated_worker' }
-  | { readonly kind: 'call'; readonly fn: 'has' | 'has_tag' | 'pending'; readonly arg: string }
+  | { readonly kind: 'atom'; readonly name: 'self' | 'last_target' }
+  | {
+      readonly kind: 'call';
+      readonly fn: 'has' | 'has_tag' | 'pending' | 'rel';
+      readonly arg: string;
+    }
   | { readonly kind: 'not'; readonly inner: WhereExpr }
   | { readonly kind: 'and' | 'or'; readonly left: WhereExpr; readonly right: WhereExpr };
 
@@ -52,22 +56,31 @@ export type PromptScope =
 
 export type PromptCadence =
   | { readonly kind: 'every'; readonly interval: number; readonly from: number }
-  | { readonly kind: 'once'; readonly from: number }
-  | { readonly kind: 'on_drugs' };
+  | { readonly kind: 'once'; readonly from: number };
 
 export type PromptHint =
   | { readonly kind: 'none' }
   | { readonly kind: 'speculative_wolf_victims' }
   | { readonly kind: 'aura_inspect'; readonly lens: string };
 
-export type PromptGuard = 'always' | 'no_living_designated' | 'has_living_designated';
+export type PromptGuard =
+  | { readonly kind: 'always' }
+  | { readonly kind: 'no_living_rel'; readonly rel: string }
+  | { readonly kind: 'has_living_rel'; readonly rel: string };
 
-export type SpatialHint =
-  | 'none'
-  | 'move_self'
-  | 'move_designated'
-  | 'pull_to_self'
-  | 'pull_to_designated';
+export type EmitSpec =
+  | { readonly kind: 'effect'; readonly effectType: string }
+  | { readonly kind: 'move'; readonly subject: 'self' | { readonly rel: string } }
+  | { readonly kind: 'pull'; readonly anchor: 'self' | { readonly rel: string } }
+  | { readonly kind: 'link'; readonly rel: string; readonly mode: 'symmetric' | 'directed' }
+  | { readonly kind: 'drug' };
+
+export type PromptSelect = {
+  readonly min: number;
+  readonly max: number;
+  readonly pool: 'alive' | 'dead' | 'any';
+  readonly where?: WhereExpr;
+};
 
 export type PromptDef = {
   readonly id: string;
@@ -75,87 +88,74 @@ export type PromptDef = {
   readonly scope: PromptScope;
   readonly at: { readonly phase: 'night' | 'junkie' | 'day' | 'reactive'; readonly order: number };
   readonly guard: PromptGuard;
-  readonly spatial: SpatialHint;
-  readonly select: {
-    readonly min: number;
-    readonly max: number;
-    readonly pool: 'alive' | 'dead' | 'any';
-    readonly where?: WhereExpr;
-  };
+  readonly select: PromptSelect;
   readonly cadence: PromptCadence;
-  readonly emit: string;
+  readonly emits: readonly EmitSpec[];
   readonly hint: PromptHint;
 };
 
-export type TriggerRuleDef = {
-  readonly id: string;
-  readonly on:
-    | { readonly kind: 'effect'; readonly effectType: string }
-    | { readonly kind: 'self' };
-  readonly when:
-    | {
-        readonly kind: 'phase_reached';
-        readonly stage: Stage;
-        readonly guard: 'alive_target' | 'alive_actor' | 'always';
-      }
-    | {
-        readonly kind: 'died';
-        readonly who: 'partner' | 'self';
-        readonly guard: 'alive_self' | 'always';
-      };
-  readonly emit:
-    | { readonly kind: 'kill'; readonly killKind: string }
-    | { readonly kind: 'prompt'; readonly promptId: string };
+export type TriggerRuleDef =
+  | {
+      readonly id: string;
+      readonly kind: 'defer_effect';
+      readonly effectType: string;
+      readonly stage: Stage;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'on_rel_died';
+      readonly rel: string;
+      readonly killKind: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'on_self_died';
+      readonly promptId: string;
+    };
+
+export type DispatchFnName = 'resolve' | 'inspect' | 'on_drug';
+
+export type InlineDrugActionDef = {
+  readonly label: string;
+  readonly guard: PromptGuard;
+  readonly select: PromptSelect;
+  readonly emits: readonly EmitSpec[];
+  readonly hint: PromptHint;
 };
 
-export type DispatchFnName = 'resolve' | 'reroute' | 'inspect' | 'on_drugs';
-
 export type RuleOutcomeSpec =
-  | { readonly kind: 'Blocked'; readonly reason: string }
+  | { readonly kind: 'Block'; readonly reason: string }
+  | { readonly kind: 'ConsumeAndBlock'; readonly reason: string }
   | { readonly kind: 'RevealAndBlock'; readonly reason: string }
-  | { readonly kind: 'Pierced'; readonly reason: string }
-  | { readonly kind: 'SacrificeDefender'; readonly reason: string }
-  | { readonly kind: 'CollateralDefender'; readonly reason: string }
-  | { readonly kind: 'Redirected'; readonly reason: string }
-  | { readonly kind: 'Bypassed'; readonly reason: string }
-  | { readonly kind: 'BlockedRoute'; readonly reason: string }
+  | { readonly kind: 'Pierce'; readonly reason: string }
+  | { readonly kind: 'SacrificeDefender'; readonly selfKillType: string; readonly reason: string }
+  | { readonly kind: 'CollateralDefender'; readonly selfKillType: string; readonly reason: string }
   | {
       readonly kind: 'AuraSignal';
       readonly signal: 'evil' | 'good' | 'neutral' | 'vampire' | 'unknown';
       readonly label: string;
       readonly reason: string;
     }
+  | { readonly kind: 'Action'; readonly action: InlineDrugActionDef; readonly reason: string }
   | {
-      readonly kind: 'GrantPrompt';
-      readonly promptId: string;
+      readonly kind: 'Actions';
+      readonly actions: readonly InlineDrugActionDef[];
       readonly reason: string;
     }
-  | {
-      readonly kind: 'GrantPrompts';
-      readonly promptIds: readonly string[];
-      readonly reason: string;
-    }
-  | {
-      readonly kind: 'GrantBuff';
-      readonly buffKind: string;
-      readonly reason: string;
-    }
+  | { readonly kind: 'GrantDefense'; readonly defenseType: string; readonly reason: string }
+  | { readonly kind: 'GrantBuff'; readonly buffKind: string; readonly reason: string }
   | {
       readonly kind: 'GrantPhaseMod';
       readonly modKind: string;
       readonly value: number;
       readonly reason: string;
     }
-  | {
-      readonly kind: 'Announce';
-      readonly text: string;
-      readonly reason: string;
-    };
+  | { readonly kind: 'Announce'; readonly text: string; readonly reason: string };
 
 export type RuleDef = {
   readonly id: string;
   readonly fn: DispatchFnName;
-  readonly argTypes: readonly [string, string];
+  readonly argTypes: readonly string[];
   readonly layer: RuleLayer;
   readonly outcome: RuleOutcomeSpec;
   readonly span?: SourceSpan;

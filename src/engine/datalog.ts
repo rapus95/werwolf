@@ -1,4 +1,4 @@
-import type { CompiledProgram, PhaseTime, RoleDef } from '../dsl/ir.ts';
+import type { CompiledProgram, EmitSpec, PhaseTime, RoleDef } from '../dsl/ir.ts';
 import { dispatchMethod, isSubtype } from './dispatch.ts';
 import type {
   GroundFact,
@@ -23,6 +23,22 @@ export type WorkingPlayer = {
   lastInspection?: PlayerRuntimeState['lastInspection'];
 };
 
+export type RelationEdge = {
+  readonly rel: string;
+  readonly from: string;
+  readonly to: string;
+  readonly symmetric: boolean;
+  readonly nodeId: string;
+};
+
+export type GrantedDefenseFact = {
+  readonly id: string;
+  readonly playerId: string;
+  readonly defenseType: string;
+  readonly grantedDay: number;
+  readonly nodeId: string;
+};
+
 export type ClaimFact = {
   id: string;
   originDay: number;
@@ -42,7 +58,8 @@ export type DefenseFact = {
   targetPlayerId: string;
   nodeId: string;
   passive: boolean;
-  sacrificing: boolean;
+  roleId?: string;
+  fromGrantedId?: string;
 };
 
 export type BuffFact = {
@@ -60,19 +77,21 @@ export type DatalogState = {
   readonly provenance: Record<string, ProvenanceNode>;
   readonly provenanceOrder: string[];
   readonly playerOutcomeNodes: Record<string, string[]>;
-  readonly designatedByPimp: Map<string, { workerId: string; nodeId: string }>;
-  readonly loverEdges: { a: string; b: string; nodeId: string }[];
+  relations: RelationEdge[];
+  grantedDefenses: GrantedDefenseFact[];
   readonly druggedByDay: Map<number, { playerId: string; nodeId: string }[]>;
-  readonly unlockedDrugPrompts: Map<string, Set<string>>; // key: `${day}:${playerId}`
   readonly buffs: BuffFact[];
   readonly voteQuotaByDay: Map<number, number>;
   readonly announcementsByDay: Map<number, { text: string; nodeId: string }[]>;
   readonly claims: ClaimFact[];
   readonly defenses: DefenseFact[];
   readonly consumedIntrinsicDefenses: Set<string>;
-  readonly nightOccupancyByDay: Map<number, Record<string, string[]>>;
-  readonly junkiePullsAppliedDays: Set<number>;
   nodeSeq: number;
+};
+
+export type LoggedActionEntry = {
+  readonly fact: GroundFact & { readonly kind: 'ActionLogged' };
+  readonly nodeId: string;
 };
 
 export function createDatalogState(): DatalogState {
@@ -81,18 +100,15 @@ export function createDatalogState(): DatalogState {
     provenance: {},
     provenanceOrder: [],
     playerOutcomeNodes: {},
-    designatedByPimp: new Map(),
-    loverEdges: [],
+    relations: [],
+    grantedDefenses: [],
     druggedByDay: new Map(),
-    unlockedDrugPrompts: new Map(),
     buffs: [],
     voteQuotaByDay: new Map(),
     announcementsByDay: new Map(),
     claims: [],
     defenses: [],
     consumedIntrinsicDefenses: new Set<string>(),
-    nightOccupancyByDay: new Map(),
-    junkiePullsAppliedDays: new Set<number>(),
     nodeSeq: 0,
   };
 }
@@ -130,27 +146,57 @@ export function getPlayerTraits(p: WorkingPlayer, ir: CompiledProgram): string[]
 
 export function getAuraStructForPlayer(p: WorkingPlayer, ir: CompiledProgram): string {
   const traits = getPlayerTraits(p, ir);
-  if (traits.includes('Aura.Vampire')) return 'AuraVampire';
-  if (traits.includes('Aura.Witch')) return 'AuraWitch';
-  if (traits.includes('Aura.Evil')) return 'AuraEvil';
+  if (traits.includes('Aura.Vampire')) return 'AuraVampir';
+  if (traits.includes('Aura.Witch')) return 'AuraHexe';
+  if (traits.includes('Aura.Evil')) return 'AuraBöse';
   if (traits.includes('Aura.Neutral')) return 'AuraNeutral';
-  return 'AuraGood';
+  return 'AuraGut';
 }
 
-export function getLivingDesignatedWorker(db: DatalogState, pimpId: string): string | undefined {
-  const entry = db.designatedByPimp.get(pimpId);
-  if (!entry) return undefined;
-  const worker = db.playersMap.get(entry.workerId);
-  return worker && worker.alive ? entry.workerId : undefined;
-}
-
-export function getLoverPartners(db: DatalogState, playerId: string): string[] {
-  const partners = new Set<string>();
-  for (const e of db.loverEdges) {
-    if (e.a === playerId) partners.add(e.b);
-    else if (e.b === playerId) partners.add(e.a);
+export function addRelationEdge(
+  db: DatalogState,
+  rel: string,
+  from: string,
+  to: string,
+  symmetric: boolean,
+  nodeId: string,
+): void {
+  if (!symmetric) {
+    db.relations = db.relations.filter((e) => !(e.rel === rel && !e.symmetric && e.from === from));
   }
-  return Array.from(partners);
+  db.relations.push({ rel, from, to, symmetric, nodeId });
+}
+
+export function getRelationTargets(db: DatalogState, rel: string, playerId: string): string[] {
+  const result = new Set<string>();
+  for (const e of db.relations) {
+    if (e.rel !== rel) continue;
+    if (e.from === playerId) result.add(e.to);
+    else if (e.symmetric && e.to === playerId) result.add(e.from);
+  }
+  return Array.from(result);
+}
+
+export function getLivingRelationTargets(
+  db: DatalogState,
+  rel: string,
+  playerId: string,
+): string[] {
+  return getRelationTargets(db, rel, playerId).filter((id) => db.playersMap.get(id)?.alive);
+}
+
+export function getDirectedRelationSource(
+  db: DatalogState,
+  rel: string,
+  targetId: string,
+): string | undefined {
+  for (const e of db.relations) {
+    if (e.rel === rel && !e.symmetric && e.to === targetId) {
+      const fromPlayer = db.playersMap.get(e.from);
+      if (fromPlayer?.alive) return e.from;
+    }
+  }
+  return undefined;
 }
 
 export function hasActiveBuff(
@@ -178,232 +224,230 @@ export function findHouseOfPlayer(
   return undefined;
 }
 
-export type LoggedActionEntry = {
-  readonly fact: GroundFact & { readonly kind: 'ActionLogged' };
-  readonly nodeId: string;
-};
-
-function getPromptDefForAction(
-  f: GroundFact & { readonly kind: 'ActionLogged' },
-  actor: WorkingPlayer | undefined,
+export function classifyEmitCategory(
+  emits: readonly EmitSpec[],
   ir: CompiledProgram,
-) {
-  if (!actor) return undefined;
-  for (const rId of actor.roles) {
-    const p = ir.roles[rId]?.prompts.find((pr) => pr.id === f.promptId);
-    if (p) return p;
-  }
-  return undefined;
+): NightEdge['category'] {
+  const first = emits[0];
+  if (!first) return 'relation';
+  if (first.kind === 'drug') return 'drug';
+  if (first.kind === 'move' || first.kind === 'pull') return 'visit';
+  if (first.kind === 'link') return 'relation';
+  if (isSubtype(ir.types, first.effectType, 'Kill')) return 'attack';
+  if (isSubtype(ir.types, first.effectType, 'Defense')) return 'defense';
+  if (isSubtype(ir.types, first.effectType, 'Info')) return 'inspect';
+  return 'relation';
 }
 
-export function computeStratum1NightOccupancy(
+export function formatEmitsSummary(emits: readonly EmitSpec[]): string {
+  return emits
+    .map((e) => {
+      if (e.kind === 'effect') return e.effectType;
+      if (e.kind === 'move') return `Move(${e.subject === 'self' ? 'self' : e.subject.rel})`;
+      if (e.kind === 'pull') return `Pull(${e.anchor === 'self' ? 'self' : e.anchor.rel})`;
+      if (e.kind === 'link') return `Link(${e.rel})`;
+      return 'Drug';
+    })
+    .join(' + ');
+}
+
+export function dispatchJunkieEffects(
   db: DatalogState,
   ir: CompiledProgram,
-  at: PhaseTime,
-  nightActions: readonly LoggedActionEntry[],
-  options?: { readonly memoize?: boolean },
-): Record<string, string[]> {
-  if (options?.memoize !== false) {
-    const cached = db.nightOccupancyByDay.get(at.day);
-    if (cached) return cached;
-  }
+  day: number,
+  drugsAlreadyDispatched: Set<number>,
+): void {
+  if (drugsAlreadyDispatched.has(day)) return;
+  drugsAlreadyDispatched.add(day);
 
+  const druggedList = db.druggedByDay.get(day) ?? [];
+  for (const dEntry of druggedList) {
+    const player = db.playersMap.get(dEntry.playerId);
+    if (!player || !player.alive) continue;
+
+    for (const roleId of player.roles) {
+      const disp = dispatchMethod('on_drug', [roleId], ir.rules, ir.types);
+      if (!disp.ok) continue;
+
+      const out = disp.outcome;
+      const reason = 'reason' in out ? out.reason : roleId;
+      const dispatchNodeId = assertFact(db, {
+        kind: 'DrugDispatch',
+        stratum: 2,
+        at: { day, stage: 'Junkie' },
+        playerId: player.playerId,
+        summary: `on_drug(${roleId}): ${reason}`,
+        ruleId: disp.winner.id,
+        ruleLayer: disp.winner.layer,
+        overriddenRuleIds: disp.overridden.map((r) => r.id),
+        parents: [dEntry.nodeId],
+      });
+
+      if (out.kind === 'GrantDefense') {
+        const defNodeId = assertFact(db, {
+          kind: 'DefenseGranted',
+          stratum: 2,
+          at: { day, stage: 'Junkie' },
+          playerId: player.playerId,
+          summary: `Schutz aktiviert: ${out.defenseType} (${out.reason})`,
+          parents: [dispatchNodeId],
+        });
+        db.grantedDefenses.push({
+          id: `gd_${day}_${player.playerId}_${out.defenseType}_${db.grantedDefenses.length + 1}`,
+          playerId: player.playerId,
+          defenseType: out.defenseType,
+          grantedDay: day,
+          nodeId: defNodeId,
+        });
+      } else if (out.kind === 'GrantBuff') {
+        const buffNodeId = assertFact(db, {
+          kind: 'BuffGranted',
+          stratum: 2,
+          at: { day, stage: 'Junkie' },
+          playerId: player.playerId,
+          summary: `Buff aktiviert: ${out.buffKind} (${out.reason})`,
+          parents: [dispatchNodeId],
+        });
+        db.buffs.push({
+          id: `buff_${day}_${player.playerId}_${out.buffKind}_${db.buffs.length + 1}`,
+          playerId: player.playerId,
+          kind: out.buffKind,
+          grantedDay: day,
+          persistent: false,
+          consumed: false,
+          nodeId: buffNodeId,
+        });
+      } else if (out.kind === 'GrantPhaseMod' && out.modKind === 'VoteQuota') {
+        const prev = db.voteQuotaByDay.get(day) ?? 1;
+        db.voteQuotaByDay.set(day, Math.max(prev, out.value));
+      } else if (out.kind === 'Announce') {
+        const list = db.announcementsByDay.get(day) ?? [];
+        const annNodeId = assertFact(db, {
+          kind: 'Announcement',
+          stratum: 2,
+          at: { day, stage: 'Dawn' },
+          playerId: player.playerId,
+          summary: `Morgen-Durchsage: ${out.text}`,
+          parents: [dispatchNodeId],
+        });
+        list.push({ text: out.text, nodeId: annNodeId });
+        db.announcementsByDay.set(day, list);
+      }
+    }
+  }
+}
+
+function createHomeOccupancy(db: DatalogState): Record<string, string[]> {
   const occ: Record<string, string[]> = {};
   for (const p of Array.from(db.playersMap.values()).sort((a, b) => a.seatIndex - b.seatIndex)) {
     occ[p.playerId] = p.alive ? [p.playerId] : [];
   }
-
-  for (const entry of nightActions) {
-    const f = entry.fact;
-    if (f.skipped || f.targetIds.length === 0) continue;
-    const actor = db.playersMap.get(f.actorId);
-    const promptDef = getPromptDefForAction(f, actor, ir);
-    const spatial = promptDef?.spatial ?? (f.effectType === 'Visit' ? 'move_self' : f.effectType === 'ForcedVisit' ? 'move_designated' : 'none');
-
-    if (spatial !== 'move_self' && spatial !== 'move_designated') continue;
-
-    const subjectId =
-      spatial === 'move_self' ? f.actorId : getLivingDesignatedWorker(db, f.actorId);
-    if (!subjectId) continue;
-
-    const subject = db.playersMap.get(subjectId);
-    const targetHouseId = f.targetIds[0]!;
-    if (!subject || !subject.alive) continue;
-
-    // Remove subject from current house and move to targetHouseId
-    const oldHouse = findHouseOfPlayer(occ, subjectId);
-    if (oldHouse) {
-      occ[oldHouse] = (occ[oldHouse] ?? []).filter((id) => id !== subjectId);
-    }
-    if (!occ[targetHouseId]) occ[targetHouseId] = [];
-    occ[targetHouseId]!.push(subjectId);
-
-    if (options?.memoize !== false) {
-      assertFact(db, {
-        kind: 'InHouse',
-        stratum: 1,
-        at,
-        playerId: subjectId,
-        houseId: targetHouseId,
-        summary:
-          spatial === 'move_designated'
-            ? `${subjectId} (von ${f.actorId} geschickt) übernachtet im Haus von ${targetHouseId}`
-            : `${subjectId} übernachtet im Haus von ${targetHouseId}`,
-        parents: [entry.nodeId],
-      });
-    }
-  }
-
-  if (options?.memoize !== false) {
-    db.nightOccupancyByDay.set(at.day, occ);
-  }
   return occ;
 }
 
-export function evaluateStratum2DrugsAndPulls(
+/**
+ * Linear Step 1 (Positions):
+ * 1a. All `Move` actions (self or relation target)
+ * 1b. All `Pull` actions (self or relation anchor)
+ * Pure when `emitProvenance === false` (used for Night/Junkie live UI preview without duplicate DAG writes).
+ */
+export function computeNightPositions(
   db: DatalogState,
-  ir: CompiledProgram,
   day: number,
-  nightOcc: Record<string, string[]>,
-  junkieActions: readonly LoggedActionEntry[],
-  drugsAlreadyDispatched: Set<number>,
+  allNightAndJunkieActions: readonly LoggedActionEntry[],
+  emitProvenance: boolean,
 ): Record<string, string[]> {
-  if (!drugsAlreadyDispatched.has(day)) {
-    drugsAlreadyDispatched.add(day);
-    const druggedList = db.druggedByDay.get(day) ?? [];
-    for (const dEntry of druggedList) {
-      const player = db.playersMap.get(dEntry.playerId);
-      if (!player || !player.alive) continue;
+  const occ = createHomeOccupancy(db);
 
-      for (const roleId of player.roles) {
-        const disp = dispatchMethod('on_drugs', [roleId, 'StandardDrug'], ir.rules, ir.types);
-        if (!disp.ok) continue;
+  // 1a. Moves
+  for (const entry of allNightAndJunkieActions) {
+    const f = entry.fact;
+    if (f.skipped || f.targetIds.length === 0) continue;
+    for (const em of f.emits) {
+      if (em.kind !== 'move') continue;
+      const subjectId =
+        em.subject === 'self'
+          ? f.actorId
+          : getLivingRelationTargets(db, em.subject.rel, f.actorId)[0];
+      if (!subjectId) continue;
 
-        const out = disp.outcome;
-        const dispatchNodeId = assertFact(db, {
-          kind: 'DrugDispatch',
-          stratum: 2,
-          at: { day, stage: 'Junkie' },
-          playerId: player.playerId,
-          summary: `on_drugs(${roleId}): ${out.reason}`,
-          ruleId: disp.winner.id,
-          ruleLayer: disp.winner.layer,
-          overriddenRuleIds: disp.overridden.map((r) => r.id),
-          parents: [dEntry.nodeId],
+      const subject = db.playersMap.get(subjectId);
+      const targetHouseId = f.targetIds[0]!;
+      if (!subject || !subject.alive) continue;
+
+      const oldHouse = findHouseOfPlayer(occ, subjectId);
+      if (oldHouse) {
+        occ[oldHouse] = (occ[oldHouse] ?? []).filter((id) => id !== subjectId);
+      }
+      if (!occ[targetHouseId]) occ[targetHouseId] = [];
+      occ[targetHouseId]!.push(subjectId);
+
+      if (emitProvenance) {
+        assertFact(db, {
+          kind: 'InHouse',
+          stratum: 1,
+          at: f.at,
+          playerId: subjectId,
+          houseId: targetHouseId,
+          summary:
+            em.subject === 'self'
+              ? `${subjectId} übernachtet im Haus von ${targetHouseId}`
+              : `${subjectId} (von ${f.actorId} geschickt) übernachtet im Haus von ${targetHouseId}`,
+          parents: [entry.nodeId],
         });
-
-        const key = `${day}:${player.playerId}`;
-        if (!db.unlockedDrugPrompts.has(key)) db.unlockedDrugPrompts.set(key, new Set());
-        const promptSet = db.unlockedDrugPrompts.get(key)!;
-
-        if (out.kind === 'GrantPrompt') {
-          promptSet.add(out.promptId);
-        } else if (out.kind === 'GrantPrompts') {
-          out.promptIds.forEach((pid) => promptSet.add(pid));
-        } else if (out.kind === 'GrantBuff') {
-          const buffNodeId = assertFact(db, {
-            kind: 'BuffGranted',
-            stratum: 2,
-            at: { day, stage: 'Junkie' },
-            playerId: player.playerId,
-            summary: `Buff aktiviert: ${out.buffKind} (${out.reason})`,
-            parents: [dispatchNodeId],
-          });
-          db.buffs.push({
-            id: `buff_${day}_${player.playerId}_${out.buffKind}_${db.buffs.length + 1}`,
-            playerId: player.playerId,
-            kind: out.buffKind,
-            grantedDay: day,
-            persistent: out.buffKind === 'GuardExtraLife',
-            consumed: false,
-            nodeId: buffNodeId,
-          });
-        } else if (out.kind === 'GrantPhaseMod' && out.modKind === 'VoteQuota') {
-          const prev = db.voteQuotaByDay.get(day) ?? 1;
-          db.voteQuotaByDay.set(day, Math.max(prev, out.value));
-        } else if (out.kind === 'Announce') {
-          const list = db.announcementsByDay.get(day) ?? [];
-          const annNodeId = assertFact(db, {
-            kind: 'Announcement',
-            stratum: 2,
-            at: { day, stage: 'Dawn' },
-            playerId: player.playerId,
-            summary: `Morgen-Durchsage: ${out.text}`,
-            parents: [dispatchNodeId],
-          });
-          list.push({ text: out.text, nodeId: annNodeId });
-          db.announcementsByDay.set(day, list);
-        }
       }
     }
   }
 
-  // Clone occupancy and apply end-of-night Junkie house pulls
-  const occ: Record<string, string[]> = {};
-  for (const [k, v] of Object.entries(nightOcc)) {
-    occ[k] = [...v];
-  }
-
-  const emitPullNodes = !db.junkiePullsAppliedDays.has(day);
-  if (junkieActions.length > 0) {
-    db.junkiePullsAppliedDays.add(day);
-  }
-
-  for (const entry of junkieActions) {
+  // 1b. Pulls (applied after all Moves)
+  for (const entry of allNightAndJunkieActions) {
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
-    const actor = db.playersMap.get(f.actorId);
-    const promptDef = getPromptDefForAction(f, actor, ir);
-    const spatial =
-      promptDef?.spatial ??
-      (f.effectType === 'PullHouse'
-        ? 'pull_to_self'
-        : f.effectType === 'PullToDesignated'
-          ? 'pull_to_designated'
-          : 'none');
+    for (const em of f.emits) {
+      if (em.kind !== 'pull') continue;
+      const anchorId =
+        em.anchor === 'self'
+          ? f.actorId
+          : getLivingRelationTargets(db, em.anchor.rel, f.actorId)[0];
+      if (!anchorId) continue;
 
-    if (spatial !== 'pull_to_self' && spatial !== 'pull_to_designated') continue;
+      const anchorHouseId = findHouseOfPlayer(occ, anchorId) ?? anchorId;
+      if (!occ[anchorHouseId]) occ[anchorHouseId] = [];
 
-    const anchorPlayerId =
-      spatial === 'pull_to_self' ? f.actorId : getLivingDesignatedWorker(db, f.actorId);
-    if (!anchorPlayerId) continue;
-
-    const anchorHouseId = findHouseOfPlayer(occ, anchorPlayerId) ?? anchorPlayerId;
-    if (!occ[anchorHouseId]) occ[anchorHouseId] = [];
-
-    for (const pulledHouseId of f.targetIds) {
-      if (pulledHouseId === anchorHouseId) continue;
-      const occupants = [...(occ[pulledHouseId] ?? [])];
-      if (occupants.length === 0) {
-        if (emitPullNodes) {
-          assertFact(db, {
-            kind: 'EmptyHouseMiss',
-            stratum: 2,
-            at: { day, stage: 'Junkie' },
-            houseId: pulledHouseId,
-            playerId: f.actorId,
-            summary: `Pull auf leeres Haus ${pulledHouseId} zieht 0 Personen`,
-            parents: [entry.nodeId],
-          });
+      for (const pulledHouseId of f.targetIds) {
+        if (pulledHouseId === anchorHouseId) continue;
+        const occupants = [...(occ[pulledHouseId] ?? [])];
+        if (occupants.length === 0) {
+          if (emitProvenance) {
+            assertFact(db, {
+              kind: 'EmptyHouseMiss',
+              stratum: 2,
+              at: { day, stage: f.at.stage },
+              houseId: pulledHouseId,
+              playerId: f.actorId,
+              summary: `Pull auf leeres Haus ${pulledHouseId} zieht 0 Personen`,
+              parents: [entry.nodeId],
+            });
+          }
+          continue;
         }
-        continue;
-      }
 
-      occ[pulledHouseId] = [];
-      for (const guestId of occupants) {
-        if (!occ[anchorHouseId]!.includes(guestId)) {
-          occ[anchorHouseId]!.push(guestId);
-        }
-        if (emitPullNodes) {
-          assertFact(db, {
-            kind: 'HousePull',
-            stratum: 2,
-            at: { day, stage: 'Junkie' },
-            playerId: guestId,
-            houseId: anchorHouseId,
-            summary: `${guestId} wird aus Haus ${pulledHouseId} in Haus ${anchorHouseId} gezogen`,
-            parents: [entry.nodeId],
-          });
+        occ[pulledHouseId] = [];
+        for (const guestId of occupants) {
+          if (!occ[anchorHouseId]!.includes(guestId)) {
+            occ[anchorHouseId]!.push(guestId);
+          }
+          if (emitProvenance) {
+            assertFact(db, {
+              kind: 'HousePull',
+              stratum: 2,
+              at: { day, stage: f.at.stage },
+              playerId: guestId,
+              houseId: anchorHouseId,
+              summary: `${guestId} wird aus Haus ${pulledHouseId} in Haus ${anchorHouseId} gezogen`,
+              parents: [entry.nodeId],
+            });
+          }
         }
       }
     }
@@ -430,6 +474,23 @@ export function findLastLocationNode(
   return null;
 }
 
+function consumeDefenseRecord(
+  db: DatalogState,
+  playerId: string,
+  defKind: string,
+  fromGrantedId?: string,
+): void {
+  if (fromGrantedId) {
+    db.grantedDefenses = db.grantedDefenses.filter((gd) => gd.id !== fromGrantedId);
+  } else {
+    db.consumedIntrinsicDefenses.add(`${playerId}:${defKind}`);
+  }
+}
+
+/**
+ * Linear Step 2: Expand all `Kill`, `Defense`, and `Info` effects on the single final house occupancy,
+ * plus materialize passive (`intrinsic_defense`) and granted (`GrantDefense`) defenses.
+ */
 export function expandCycleClaimsAndDefenses(
   db: DatalogState,
   ir: CompiledProgram,
@@ -439,12 +500,11 @@ export function expandCycleClaimsAndDefenses(
   emptyMissesOut: { houseId: string; effectType: string; nodeId: string }[],
   edgesOut: NightEdge[],
 ): void {
-  // Clear transient markers for current cycle
   for (const p of db.playersMap.values()) {
     p.protectedBy = undefined;
   }
 
-  // Materialize passive intrinsic_defense (e.g. VampireImmunity) for alive players
+  // Materialize passive intrinsic defenses & granted defenses for alive players
   for (const p of db.playersMap.values()) {
     if (!p.alive) continue;
     for (const rId of p.roles) {
@@ -461,7 +521,22 @@ export function expandCycleClaimsAndDefenses(
           targetPlayerId: p.playerId,
           nodeId: `intrinsic_${p.playerId}`,
           passive: true,
-          sacrificing: false,
+          roleId: rId,
+        });
+      }
+    }
+    for (const gd of db.grantedDefenses) {
+      if (gd.playerId === p.playerId) {
+        db.defenses.push({
+          id: `granted_${day}_${gd.id}`,
+          originDay: day,
+          kind: gd.defenseType,
+          sourcePlayerId: p.playerId,
+          targetPlayerId: p.playerId,
+          nodeId: gd.nodeId,
+          passive: true,
+          roleId: p.roles[0],
+          fromGrantedId: gd.id,
         });
       }
     }
@@ -471,209 +546,183 @@ export function expandCycleClaimsAndDefenses(
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
 
-    const mode = ir.targetModes[f.effectType] ?? 'ByHouse';
-    const cat: NightEdge['category'] =
-      f.effectType === 'GiveDrugs'
-        ? 'drug'
-        : f.effectType === 'Visit' ||
-            f.effectType === 'ForcedVisit' ||
-            f.effectType === 'PullHouse' ||
-            f.effectType === 'PullToDesignated'
-          ? 'visit'
-          : isSubtype(ir.types, f.effectType, 'Lethal')
-            ? 'attack'
-            : isSubtype(ir.types, f.effectType, 'Defense')
-              ? 'defense'
-              : isSubtype(ir.types, f.effectType, 'Info')
-                ? 'inspect'
-                : 'relation';
-
+    const firstEffect = f.emits.find((e) => e.kind === 'effect');
     edgesOut.push({
       id: `edge_${f.id}`,
       at: f.at,
       fromPlayerId: f.actorId,
       toTargetIds: f.targetIds,
       effectType: f.effectType,
-      targetMode: mode,
-      category: cat,
+      targetMode: firstEffect ? (ir.targetModes[firstEffect.effectType] ?? 'ByHouse') : 'ByPlayer',
+      category: classifyEmitCategory(f.emits, ir),
       label: f.effectType,
     });
 
-    // Already handled in Strata 0–2
-    if (
-      f.effectType === 'Visit' ||
-      f.effectType === 'ForcedVisit' ||
-      f.effectType === 'PullHouse' ||
-      f.effectType === 'PullToDesignated' ||
-      f.effectType === 'DesignateWorker' ||
-      f.effectType === 'GiveDrugs' ||
-      f.effectType === 'AmorLink'
-    ) {
-      continue;
-    }
+    for (const em of f.emits) {
+      if (em.kind !== 'effect') continue;
+      const effectType = em.effectType;
+      const mode = ir.targetModes[effectType] ?? 'ByHouse';
+      const rawTargetId = f.targetIds[0]!;
+      let targetPlayerIds: string[] = [];
+      let resolvedHouseId: string | undefined;
 
-    const rawTargetId = f.targetIds[0]!;
-    let targetPlayerIds: string[] = [];
-    let resolvedHouseId: string | undefined;
+      if (mode === 'ByHouse') {
+        resolvedHouseId = rawTargetId;
+        const occ = finalOcc[resolvedHouseId] ?? [];
+        if (occ.length === 0) {
+          const missParents = [entry.nodeId];
+          const ownerLoc = findLastLocationNode(db, resolvedHouseId, day);
+          if (ownerLoc) missParents.push(ownerLoc);
+          const missId = assertFact(db, {
+            kind: 'EmptyHouseMiss',
+            stratum: 3,
+            at: f.at,
+            houseId: resolvedHouseId,
+            playerId: resolvedHouseId,
+            summary: `${effectType} trifft leeres Haus von ${resolvedHouseId} (niemand anwesend)`,
+            parents: missParents,
+          });
+          emptyMissesOut.push({ houseId: resolvedHouseId, effectType, nodeId: missId });
+          continue;
+        }
+        targetPlayerIds = [...occ];
+      } else if (mode === 'ByLocation') {
+        resolvedHouseId = findHouseOfPlayer(finalOcc, rawTargetId) ?? rawTargetId;
+        const occ = finalOcc[resolvedHouseId] ?? [];
+        if (occ.length === 0) {
+          const missId = assertFact(db, {
+            kind: 'EmptyHouseMiss',
+            stratum: 3,
+            at: f.at,
+            houseId: resolvedHouseId,
+            playerId: rawTargetId,
+            summary: `${effectType} (${rawTargetId}) findet keine Insassen in Haus ${resolvedHouseId}`,
+            parents: [entry.nodeId],
+          });
+          emptyMissesOut.push({ houseId: resolvedHouseId, effectType, nodeId: missId });
+          continue;
+        }
+        targetPlayerIds = [...occ];
+      } else {
+        const p = db.playersMap.get(rawTargetId);
+        if (p && p.alive) targetPlayerIds = [rawTargetId];
+      }
 
-    if (mode === 'ByHouse') {
-      resolvedHouseId = rawTargetId;
-      const occ = finalOcc[resolvedHouseId] ?? [];
-      if (occ.length === 0) {
-        const missParents = [entry.nodeId];
-        const ownerLoc = findLastLocationNode(db, resolvedHouseId, day);
-        if (ownerLoc) missParents.push(ownerLoc);
-        const missId = assertFact(db, {
-          kind: 'EmptyHouseMiss',
-          stratum: 3,
-          at: f.at,
-          houseId: resolvedHouseId,
-          playerId: resolvedHouseId,
-          summary: `${f.effectType} trifft leeres Haus von ${resolvedHouseId} (niemand anwesend)`,
-          parents: missParents,
-        });
-        emptyMissesOut.push({ houseId: resolvedHouseId, effectType: f.effectType, nodeId: missId });
+      if (isSubtype(ir.types, effectType, 'Info')) {
+        for (const tpId of targetPlayerIds) {
+          const tp = db.playersMap.get(tpId);
+          if (!tp) continue;
+          const auraStruct = getAuraStructForPlayer(tp, ir);
+          const insp = dispatchMethod('inspect', [effectType, auraStruct], ir.rules, ir.types);
+          const sig =
+            insp.ok && insp.outcome.kind === 'AuraSignal'
+              ? insp.outcome
+              : { signal: 'unknown', label: 'Unbekannt', reason: 'Keine Regel' };
+          tp.lastInspection = {
+            byPlayerId: f.actorId,
+            lens: effectType,
+            signal: sig.signal,
+            label: sig.label,
+            at: f.at,
+          };
+          const inspNodeId = assertFact(db, {
+            kind: 'InspectResult',
+            stratum: 3,
+            at: f.at,
+            playerId: tpId,
+            summary: `${effectType}(${tpId}) → ${sig.label} (${sig.reason})`,
+            ruleId: insp.ok ? insp.winner.id : undefined,
+            ruleLayer: insp.ok ? insp.winner.layer : undefined,
+            overriddenRuleIds: insp.ok ? insp.overridden.map((r) => r.id) : undefined,
+            parents: [entry.nodeId],
+          });
+          linkPlayerOutcome(db, f.actorId, inspNodeId);
+        }
         continue;
       }
-      targetPlayerIds = [...occ];
-    } else if (mode === 'ByLocation') {
-      resolvedHouseId = findHouseOfPlayer(finalOcc, rawTargetId) ?? rawTargetId;
-      const occ = finalOcc[resolvedHouseId] ?? [];
-      if (occ.length === 0) {
-        const missId = assertFact(db, {
-          kind: 'EmptyHouseMiss',
-          stratum: 3,
-          at: f.at,
-          houseId: resolvedHouseId,
-          playerId: rawTargetId,
-          summary: `${f.effectType} (${rawTargetId}) findet keine Insassen in Haus ${resolvedHouseId}`,
-          parents: [entry.nodeId],
-        });
-        emptyMissesOut.push({ houseId: resolvedHouseId, effectType: f.effectType, nodeId: missId });
-        continue;
-      }
-      targetPlayerIds = [...occ];
-    } else {
-      const p = db.playersMap.get(rawTargetId);
-      if (p && p.alive) targetPlayerIds = [rawTargetId];
-    }
 
-    // Info / Aura inspection
-    if (isSubtype(ir.types, f.effectType, 'Info')) {
-      for (const tpId of targetPlayerIds) {
-        const tp = db.playersMap.get(tpId);
-        if (!tp) continue;
-        const auraStruct = getAuraStructForPlayer(tp, ir);
-        const insp = dispatchMethod('inspect', [f.effectType, auraStruct], ir.rules, ir.types);
-        const sig =
-          insp.ok && insp.outcome.kind === 'AuraSignal'
-            ? insp.outcome
-            : { signal: 'unknown', label: 'Unbekannt', reason: 'Keine Regel' };
-        tp.lastInspection = {
-          byPlayerId: f.actorId,
-          lens: f.effectType,
-          signal: sig.signal,
-          label: sig.label,
-          at: f.at,
-        };
-        const inspNodeId = assertFact(db, {
-          kind: 'InspectResult',
-          stratum: 3,
-          at: f.at,
-          playerId: tpId,
-          summary: `${f.effectType}(${tpId}) → ${sig.label} (${sig.reason})`,
-          ruleId: insp.ok ? insp.winner.id : undefined,
-          ruleLayer: insp.ok ? insp.winner.layer : undefined,
-          overriddenRuleIds: insp.ok ? insp.overridden.map((r) => r.id) : undefined,
-          parents: [entry.nodeId],
-        });
-        linkPlayerOutcome(db, f.actorId, inspNodeId);
-      }
-      continue;
-    }
-
-    // Check if actor's role defers this Lethal effect to PostVote (Vampir)
-    let dueStage: 'Dawn' | 'PostVote' = 'Dawn';
-    const actorPlayer = db.playersMap.get(f.actorId);
-    if (actorPlayer) {
-      for (const rId of actorPlayer.roles) {
-        const rDef = ir.roles[rId];
-        if (!rDef) continue;
-        for (const tr of rDef.triggers) {
-          if (
-            tr.on.kind === 'effect' &&
-            tr.on.effectType === f.effectType &&
-            tr.when.kind === 'phase_reached' &&
-            tr.when.stage === 'PostVote'
-          ) {
-            dueStage = 'PostVote';
+      // Check role triggers for deferred stage (e.g. PostVote bite)
+      let dueStage: 'Dawn' | 'PostVote' = 'Dawn';
+      const actorPlayer = db.playersMap.get(f.actorId);
+      if (actorPlayer) {
+        for (const rId of actorPlayer.roles) {
+          const rDef = ir.roles[rId];
+          if (!rDef) continue;
+          for (const tr of rDef.triggers) {
+            if (tr.kind === 'defer_effect' && tr.effectType === effectType && tr.stage === 'PostVote') {
+              dueStage = 'PostVote';
+            }
           }
         }
       }
-    }
 
-    for (const tpId of targetPlayerIds) {
-      const parents = [entry.nodeId];
-      const locNode = findLastLocationNode(db, tpId, day);
-      if (locNode) parents.push(locNode);
+      for (const tpId of targetPlayerIds) {
+        const parents = [entry.nodeId];
+        const locNode = findLastLocationNode(db, tpId, day);
+        if (locNode) parents.push(locNode);
 
-      if (isSubtype(ir.types, f.effectType, 'Lethal')) {
-        if (dueStage === 'PostVote') {
+        if (isSubtype(ir.types, effectType, 'Kill')) {
+          if (dueStage === 'PostVote') {
+            const tp = db.playersMap.get(tpId);
+            if (tp) tp.bittenPending = true;
+          }
+          const kindTag: ProvenanceKind = dueStage === 'PostVote' ? 'DeferredTrigger' : 'KillClaim';
+          const cNodeId = assertFact(db, {
+            kind: kindTag,
+            stratum: 3,
+            at: f.at,
+            playerId: tpId,
+            houseId: resolvedHouseId,
+            summary:
+              dueStage === 'PostVote'
+                ? `${effectType} auf ${tpId} in Haus ${resolvedHouseId ?? tpId} (fällig PostVote ${day})`
+                : resolvedHouseId
+                  ? `KillClaim(${effectType}) von ${f.actorId} auf Haus ${resolvedHouseId} → trifft ${tpId}`
+                  : `KillClaim(${effectType}) von ${f.actorId} gegen ${tpId}`,
+            parents,
+          });
+          db.claims.push({
+            id: `claim_${f.id}_${effectType}_${tpId}`,
+            originDay: day,
+            dueStage,
+            kind: effectType,
+            sourcePlayerId: f.actorId,
+            targetPlayerId: tpId,
+            nodeId: cNodeId,
+            resolved: false,
+          });
+        } else if (isSubtype(ir.types, effectType, 'Defense')) {
           const tp = db.playersMap.get(tpId);
-          if (tp) tp.bittenPending = true;
+          if (tp) tp.protectedBy = effectType;
+          const sNodeId = assertFact(db, {
+            kind: 'SaveClaim',
+            stratum: 3,
+            at: f.at,
+            playerId: tpId,
+            houseId: resolvedHouseId,
+            summary: `SaveClaim(${effectType}) von ${f.actorId} für ${tpId}${resolvedHouseId ? ` (Haus ${resolvedHouseId})` : ''}`,
+            parents,
+          });
+          db.defenses.push({
+            id: `def_${f.id}_${effectType}_${tpId}`,
+            originDay: day,
+            kind: effectType,
+            sourcePlayerId: f.actorId,
+            targetPlayerId: tpId,
+            nodeId: sNodeId,
+            passive: false,
+          });
         }
-        const kindTag: ProvenanceKind = dueStage === 'PostVote' ? 'DeferredTrigger' : 'KillClaim';
-        const cNodeId = assertFact(db, {
-          kind: kindTag,
-          stratum: 3,
-          at: f.at,
-          playerId: tpId,
-          houseId: resolvedHouseId,
-          summary:
-            dueStage === 'PostVote'
-              ? `Vampirbiss (${f.effectType}) auf ${tpId} in Haus ${resolvedHouseId ?? tpId} (fällig PostVote ${day})`
-              : resolvedHouseId
-                ? `KillClaim(${f.effectType}) von ${f.actorId} auf Haus ${resolvedHouseId} → trifft ${tpId}`
-                : `KillClaim(${f.effectType}) von ${f.actorId} gegen ${tpId}`,
-          parents,
-        });
-        db.claims.push({
-          id: `claim_${f.id}_${tpId}`,
-          originDay: day,
-          dueStage,
-          kind: f.effectType,
-          sourcePlayerId: f.actorId,
-          targetPlayerId: tpId,
-          nodeId: cNodeId,
-          resolved: false,
-        });
-      } else if (isSubtype(ir.types, f.effectType, 'Defense')) {
-        const tp = db.playersMap.get(tpId);
-        if (tp) tp.protectedBy = f.effectType;
-        const sNodeId = assertFact(db, {
-          kind: 'SaveClaim',
-          stratum: 3,
-          at: f.at,
-          playerId: tpId,
-          houseId: resolvedHouseId,
-          summary: `SaveClaim(${f.effectType}) von ${f.actorId} für ${tpId}${resolvedHouseId ? ` (Haus ${resolvedHouseId})` : ''}`,
-          parents,
-        });
-        db.defenses.push({
-          id: `def_${f.id}_${tpId}`,
-          originDay: day,
-          kind: f.effectType,
-          sourcePlayerId: f.actorId,
-          targetPlayerId: tpId,
-          nodeId: sNodeId,
-          passive: false,
-          sacrificing: f.effectType === 'GuardHouse',
-        });
       }
     }
   }
 }
 
+/**
+ * Linear Steps 3 & 4:
+ * - Step 3: Resolve non-GiftAngriff Kills vs. Defenses
+ * - Step 4: Resolve GiftAngriff Kills last & consolidate sacrificing/collateral defender fates
+ */
 export function resolveCycleClaimsStratum3(
   db: DatalogState,
   ir: CompiledProgram,
@@ -681,36 +730,59 @@ export function resolveCycleClaimsStratum3(
   at: PhaseTime,
   savedOut: { playerId: string; by: string; nodeId: string }[],
 ): void {
-  // Explicit Stratum 3 evaluation order:
-  // 3a/3b: Non-poison Attacks vs Heals/Immunity -> 3c: Poison Attacks -> Guard consolidation
   const cycleClaims = db.claims
     .filter((c) => c.originDay === day && !c.resolved)
     .sort((a, b) => {
-      const pa = isSubtype(ir.types, a.kind, 'PoisonAttack') ? 1 : 0;
-      const pb = isSubtype(ir.types, b.kind, 'PoisonAttack') ? 1 : 0;
+      const pa = isSubtype(ir.types, a.kind, 'GiftAngriff') ? 1 : 0;
+      const pb = isSubtype(ir.types, b.kind, 'GiftAngriff') ? 1 : 0;
       return pa - pb;
     });
   const cycleDefenses = db.defenses.filter((d) => d.originDay === day);
 
-  const guardEvents = new Map<string, { intercepts: string[]; collaterals: string[] }>();
+  const defenderEvents = new Map<
+    string,
+    { sacrificeKills: { kind: string; nodeId: string }[]; collateralKills: { kind: string; nodeId: string }[] }
+  >();
 
   for (const claim of cycleClaims) {
     const targetDefs = cycleDefenses.filter((d) => d.targetPlayerId === claim.targetPlayerId);
-    const nonSacrificing = targetDefs.filter((d) => !d.sacrificing);
-    const sacrificing = targetDefs.filter((d) => d.sacrificing);
+
+    const evaluated = targetDefs
+      .filter((def) => {
+        if (def.fromGrantedId && !db.grantedDefenses.some((gd) => gd.id === def.fromGrantedId)) {
+          return false;
+        }
+        if (
+          def.passive &&
+          !def.fromGrantedId &&
+          db.consumedIntrinsicDefenses.has(`${claim.targetPlayerId}:${def.kind}`)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((def) => {
+        const disp = dispatchMethod('resolve', [claim.kind, def.kind], ir.rules, ir.types);
+        return { def, disp };
+      });
 
     let prevented = false;
 
-    // 1. Check non-sacrificing defenses (VampireImmunity, PrincePardon, WitchHeal, WitchDrugHeal) first
-    for (const def of nonSacrificing) {
-      const consumeKey = `${claim.targetPlayerId}:${def.kind}`;
-      if (def.passive && db.consumedIntrinsicDefenses.has(consumeKey)) {
+    // Pass A: Direct blocks (Block, ConsumeAndBlock, RevealAndBlock)
+    for (const { def, disp } of evaluated) {
+      if (!disp.ok) continue;
+      const outcomeKind = disp.outcome.kind;
+      if (
+        outcomeKind !== 'Block' &&
+        outcomeKind !== 'ConsumeAndBlock' &&
+        outcomeKind !== 'RevealAndBlock'
+      ) {
         continue;
       }
-      const disp = dispatchMethod('resolve', [claim.kind, def.kind], ir.rules, ir.types);
-      const outcomeKind = disp.ok ? disp.outcome.kind : 'Pierced';
-      const reason = disp.ok && 'reason' in disp.outcome ? disp.outcome.reason : 'Kein Schutz';
-      const parents = def.passive ? [claim.nodeId] : [claim.nodeId, def.nodeId];
+
+      const reason = 'reason' in disp.outcome ? disp.outcome.reason : 'Geschützt';
+      const parents =
+        def.passive && !def.fromGrantedId ? [claim.nodeId] : [claim.nodeId, def.nodeId];
 
       const resId = assertFact(db, {
         kind: 'Resolution',
@@ -724,39 +796,39 @@ export function resolveCycleClaimsStratum3(
         parents,
       });
 
-      if (outcomeKind === 'Blocked' || outcomeKind === 'RevealAndBlock') {
-        if (outcomeKind === 'RevealAndBlock') {
-          db.consumedIntrinsicDefenses.add(consumeKey);
-        }
-        claim.resolved = true;
-        prevented = true;
-        const tp = db.playersMap.get(claim.targetPlayerId);
-        if (tp && claim.dueStage === 'PostVote') tp.bittenPending = false;
-
-        const survId = assertFact(db, {
-          kind: 'Survived',
-          stratum: 3,
-          at,
-          playerId: claim.targetPlayerId,
-          summary: `${claim.targetPlayerId} gerettet vor ${claim.kind} durch ${def.kind}`,
-          parents: [resId],
-        });
-        savedOut.push({
-          playerId: claim.targetPlayerId,
-          by: `${def.kind} (${def.sourcePlayerId})`,
-          nodeId: survId,
-        });
-        break;
+      if (outcomeKind === 'ConsumeAndBlock' || outcomeKind === 'RevealAndBlock') {
+        consumeDefenseRecord(db, claim.targetPlayerId, def.kind, def.fromGrantedId);
       }
+
+      claim.resolved = true;
+      prevented = true;
+      const tp = db.playersMap.get(claim.targetPlayerId);
+      if (tp && claim.dueStage === 'PostVote') tp.bittenPending = false;
+
+      const survId = assertFact(db, {
+        kind: 'Survived',
+        stratum: 3,
+        at,
+        playerId: claim.targetPlayerId,
+        summary: `${claim.targetPlayerId} gerettet vor ${claim.kind} durch ${def.kind}`,
+        parents: [resId],
+      });
+      savedOut.push({
+        playerId: claim.targetPlayerId,
+        by: `${def.kind} (${def.sourcePlayerId})`,
+        nodeId: survId,
+      });
+      break;
     }
 
     if (prevented) continue;
 
-    // 2. Check sacrificing defenses (GuardHouse)
-    for (const def of sacrificing) {
-      const disp = dispatchMethod('resolve', [claim.kind, def.kind], ir.rules, ir.types);
-      const outcomeKind = disp.ok ? disp.outcome.kind : 'Pierced';
-      const reason = disp.ok && 'reason' in disp.outcome ? disp.outcome.reason : 'Guard';
+    // Pass B: Sacrifice / Collateral outcomes (e.g. ByLocation Guardian) & Pierced logs
+    for (const { def, disp } of evaluated) {
+      const outcomeKind = disp.ok ? disp.outcome.kind : 'Pierce';
+      const reason = disp.ok && 'reason' in disp.outcome ? disp.outcome.reason : 'Durchbrochen';
+      const parents =
+        def.passive && !def.fromGrantedId ? [claim.nodeId] : [claim.nodeId, def.nodeId];
 
       const resId = assertFact(db, {
         kind: 'Resolution',
@@ -767,91 +839,71 @@ export function resolveCycleClaimsStratum3(
         ruleId: disp.ok ? disp.winner.id : undefined,
         ruleLayer: disp.ok ? disp.winner.layer : undefined,
         overriddenRuleIds: disp.ok ? disp.overridden.map((r) => r.id) : undefined,
-        parents: [claim.nodeId, def.nodeId],
+        parents,
       });
-      linkPlayerOutcome(db, def.sourcePlayerId, resId);
 
-      if (!guardEvents.has(def.sourcePlayerId)) {
-        guardEvents.set(def.sourcePlayerId, { intercepts: [], collaterals: [] });
-      }
-      const ev = guardEvents.get(def.sourcePlayerId)!;
+      if (
+        disp.ok &&
+        (disp.outcome.kind === 'SacrificeDefender' || disp.outcome.kind === 'CollateralDefender')
+      ) {
+        linkPlayerOutcome(db, def.sourcePlayerId, resId);
+        if (!defenderEvents.has(def.sourcePlayerId)) {
+          defenderEvents.set(def.sourcePlayerId, { sacrificeKills: [], collateralKills: [] });
+        }
+        const ev = defenderEvents.get(def.sourcePlayerId)!;
 
-      if (outcomeKind === 'SacrificeDefender') {
-        claim.resolved = true;
-        prevented = true;
-        const tp = db.playersMap.get(claim.targetPlayerId);
-        if (tp && claim.dueStage === 'PostVote') tp.bittenPending = false;
-        ev.intercepts.push(resId);
+        if (disp.outcome.kind === 'SacrificeDefender') {
+          claim.resolved = true;
+          const tp = db.playersMap.get(claim.targetPlayerId);
+          if (tp && claim.dueStage === 'PostVote') tp.bittenPending = false;
+          ev.sacrificeKills.push({ kind: disp.outcome.selfKillType, nodeId: resId });
 
-        const survId = assertFact(db, {
-          kind: 'Survived',
-          stratum: 3,
-          at,
-          playerId: claim.targetPlayerId,
-          summary: `${claim.targetPlayerId} durch Guard ${def.sourcePlayerId} gerettet`,
-          parents: [resId],
-        });
-        savedOut.push({
-          playerId: claim.targetPlayerId,
-          by: `Guard (${def.sourcePlayerId})`,
-          nodeId: survId,
-        });
-        break;
-      } else if (outcomeKind === 'CollateralDefender') {
-        ev.collaterals.push(resId);
+          const survId = assertFact(db, {
+            kind: 'Survived',
+            stratum: 3,
+            at,
+            playerId: claim.targetPlayerId,
+            summary: `${claim.targetPlayerId} durch ${def.kind} (${def.sourcePlayerId}) gerettet`,
+            parents: [resId],
+          });
+          savedOut.push({
+            playerId: claim.targetPlayerId,
+            by: `${def.kind} (${def.sourcePlayerId})`,
+            nodeId: survId,
+          });
+          break;
+        } else {
+          ev.collateralKills.push({ kind: disp.outcome.selfKillType, nodeId: resId });
+        }
       }
     }
   }
 
-  // 3. Consolidate all Guard intercepts/collaterals of this night per Guard
-  for (const [guardId, ev] of guardEvents.entries()) {
-    const causeNodes = [...ev.intercepts, ...ev.collaterals];
-    if (causeNodes.length === 0) continue;
+  // Consolidate all sacrifice/collateral events per defender into ONE KillClaim resolved at Dawn
+  for (const [defenderId, ev] of defenderEvents.entries()) {
+    const allEvs = [...ev.collateralKills, ...ev.sacrificeKills];
+    if (allEvs.length === 0) continue;
 
-    const extraLife = hasActiveBuff(db, guardId, 'GuardExtraLife', day);
-    if (extraLife) {
-      extraLife.consumed = true;
-      const consId = assertFact(db, {
-        kind: 'BuffConsumed',
-        stratum: 3,
-        at,
-        playerId: guardId,
-        summary: `GuardExtraLife verbraucht: ${guardId} überlebt Guardian-Opfer dieser Nacht`,
-        parents: [...causeNodes, extraLife.nodeId],
-      });
-      const survId = assertFact(db, {
-        kind: 'Survived',
-        stratum: 3,
-        at,
-        playerId: guardId,
-        summary: `${guardId} überlebt durch GuardExtraLife`,
-        parents: [consId],
-      });
-      savedOut.push({ playerId: guardId, by: 'GuardExtraLife', nodeId: survId });
-    } else {
-      const killKind = ev.collaterals.length > 0 ? 'GuardCollateral' : 'GuardSacrifice';
-      const cId = assertFact(db, {
-        kind: 'KillClaim',
-        stratum: 3,
-        at,
-        playerId: guardId,
-        summary:
-          killKind === 'GuardCollateral'
-            ? `Guard ${guardId} stirbt mit durch Gifttrank`
-            : `Guard ${guardId} opfert sich für alle abgefangenen Angriffe der Nacht`,
-        parents: causeNodes,
-      });
-      db.claims.push({
-        id: `guard_fate_${day}_${guardId}`,
-        originDay: day,
-        dueStage: 'Dawn',
-        kind: killKind,
-        sourcePlayerId: guardId,
-        targetPlayerId: guardId,
-        nodeId: cId,
-        resolved: false,
-      });
-    }
+    const killKind = allEvs[0]!.kind;
+    const causeNodes = allEvs.map((x) => x.nodeId);
+    const cId = assertFact(db, {
+      kind: 'KillClaim',
+      stratum: 3,
+      at,
+      playerId: defenderId,
+      summary: `${defenderId} trägt Beschützer-Konsequenz (${killKind})`,
+      parents: causeNodes,
+    });
+    db.claims.push({
+      id: `defender_fate_${day}_${defenderId}`,
+      originDay: day,
+      dueStage: 'Dawn',
+      kind: killKind,
+      sourcePlayerId: defenderId,
+      targetPlayerId: defenderId,
+      nodeId: cId,
+      resolved: false,
+    });
   }
 }
 
@@ -883,35 +935,70 @@ export function executeStratum4DeathsAndCascades(
       const player = db.playersMap.get(claim.targetPlayerId);
       if (!player || !player.alive) continue;
 
-      let blocked = false;
+      // Collect all active passive / granted defenses of this player
+      const candidateDefs: {
+        kind: string;
+        roleId: string;
+        fromGrantedId?: string;
+        nodeId?: string;
+      }[] = [];
+
       for (const rId of player.roles) {
         const rDef = ir.roles[rId];
-        if (!rDef?.intrinsicDefense) continue;
-        const defKind = rDef.intrinsicDefense;
-        const consumeKey = `${player.playerId}:${defKind}`;
-        if (db.consumedIntrinsicDefenses.has(consumeKey)) continue;
+        if (
+          rDef?.intrinsicDefense &&
+          !db.consumedIntrinsicDefenses.has(`${player.playerId}:${rDef.intrinsicDefense}`)
+        ) {
+          candidateDefs.push({ kind: rDef.intrinsicDefense, roleId: rId });
+        }
+      }
+      for (const gd of db.grantedDefenses) {
+        if (gd.playerId === player.playerId) {
+          candidateDefs.push({
+            kind: gd.defenseType,
+            roleId: player.roles[0] ?? 'Defense',
+            fromGrantedId: gd.id,
+            nodeId: gd.nodeId,
+          });
+        }
+      }
 
-        const disp = dispatchMethod('resolve', [claim.kind, defKind], ir.rules, ir.types);
-        if (disp.ok && (disp.outcome.kind === 'Blocked' || disp.outcome.kind === 'RevealAndBlock')) {
+      let blocked = false;
+      for (const cDef of candidateDefs) {
+        const disp = dispatchMethod('resolve', [claim.kind, cDef.kind], ir.rules, ir.types);
+        if (
+          disp.ok &&
+          (disp.outcome.kind === 'Block' ||
+            disp.outcome.kind === 'ConsumeAndBlock' ||
+            disp.outcome.kind === 'RevealAndBlock')
+        ) {
+          const parents = cDef.nodeId ? [claim.nodeId, cDef.nodeId] : [claim.nodeId];
           const resId = assertFact(db, {
             kind: 'Resolution',
             stratum: 4,
             at,
             playerId: player.playerId,
-            summary: `${disp.outcome.kind}: ${claim.kind} vs. ${defKind} (${disp.outcome.reason})`,
+            summary: `${disp.outcome.kind}: ${claim.kind} vs. ${cDef.kind} (${disp.outcome.reason})`,
             ruleId: disp.winner.id,
             ruleLayer: disp.winner.layer,
             overriddenRuleIds: disp.overridden.map((r) => r.id),
-            parents: [claim.nodeId],
+            parents,
           });
 
+          if (
+            disp.outcome.kind === 'ConsumeAndBlock' ||
+            disp.outcome.kind === 'RevealAndBlock'
+          ) {
+            consumeDefenseRecord(db, player.playerId, cDef.kind, cDef.fromGrantedId);
+          }
+
           if (disp.outcome.kind === 'RevealAndBlock') {
-            db.consumedIntrinsicDefenses.add(consumeKey);
-            const tagName = `${rId}-enthüllt`;
+            const roleDef = ir.roles[cDef.roleId];
+            const tagName = `${cDef.roleId}-enthüllt`;
             if (!player.tags.includes(tagName)) {
               player.tags.push(tagName);
             }
-            const annText = `👑 ${player.name} outet sich als ${rDef.name} und überlebt diese Abstimmung!`;
+            const annText = `${roleDef?.icon ?? '👑'} ${player.name} outet sich als ${roleDef?.name ?? cDef.roleId} und überlebt diese Abstimmung!`;
             const annId = assertFact(db, {
               kind: 'Announcement',
               stratum: 4,
@@ -928,10 +1015,14 @@ export function executeStratum4DeathsAndCascades(
             stratum: 4,
             at,
             playerId: player.playerId,
-            summary: `${player.playerId} überlebt ${claim.kind} durch ${defKind}`,
+            summary: `${player.playerId} überlebt ${claim.kind} durch ${cDef.kind}`,
             parents: [resId],
           });
-          report.saved?.push({ playerId: player.playerId, by: `${defKind} (${rId})`, nodeId: survId });
+          report.saved?.push({
+            playerId: player.playerId,
+            by: `${cDef.kind} (${cDef.roleId})`,
+            nodeId: survId,
+          });
           blocked = true;
           break;
         }
@@ -939,14 +1030,14 @@ export function executeStratum4DeathsAndCascades(
 
       if (blocked) continue;
 
-      const d = dispatchMethod('resolve', [claim.kind, 'NoDefense'], ir.rules, ir.types);
+      const d = dispatchMethod('resolve', [claim.kind, 'KeinSchutz'], ir.rules, ir.types);
       const reason = d.ok && 'reason' in d.outcome ? d.outcome.reason : 'Unaufhaltsam';
       const resId = assertFact(db, {
         kind: 'Resolution',
         stratum: 4,
         at,
         playerId: player.playerId,
-        summary: `Pierced: ${claim.kind} → ${player.playerId} (${reason})`,
+        summary: `Pierce: ${claim.kind} → ${player.playerId} (${reason})`,
         ruleId: d.ok ? d.winner.id : undefined,
         ruleLayer: d.ok ? d.winner.layer : undefined,
         overriddenRuleIds: d.ok ? d.overridden.map((r) => r.id) : undefined,
@@ -975,14 +1066,16 @@ export function executeStratum4DeathsAndCascades(
     for (const dead of newlyDied) {
       const deadPlayer = db.playersMap.get(dead.playerId)!;
 
-      // 1. Role win condition check (e.g. Gerber on Lynch day 1 or GerberDrugWin buff)
+      // 1. Role win condition check (win_on trigger + optional day/buff)
       for (const rId of deadPlayer.roles) {
         const roleDef = ir.roles[rId];
         if (!roleDef) continue;
         const wc = roleDef.winCondition;
         if (wc && wc.triggerCause === dead.cause) {
           const dayMatches = wc.day === undefined || at.day === wc.day;
-          const buffMatches = wc.buff ? Boolean(hasActiveBuff(db, dead.playerId, wc.buff, at.day)) : false;
+          const buffMatches = wc.buff
+            ? Boolean(hasActiveBuff(db, dead.playerId, wc.buff, at.day))
+            : false;
           if (dayMatches || buffMatches) {
             const msg = `${dead.playerId} (${roleDef.name}) gewinnt solo durch ${dead.cause} an Tag ${at.day}!`;
             assertFact(db, {
@@ -1009,82 +1102,93 @@ export function executeStratum4DeathsAndCascades(
         }
       }
 
-      // 2. Lovers fixpoint cascade (supports pairs, trios, arbitrary chains!)
-      for (const partnerId of getLoverPartners(db, dead.playerId)) {
-        const partner = db.playersMap.get(partnerId);
-        if (partner && partner.alive) {
-          const edge = db.loverEdges.find(
-            (e) =>
-              (e.a === dead.playerId && e.b === partnerId) ||
-              (e.b === dead.playerId && e.a === partnerId),
-          );
-          const parents = edge ? [dead.diedNodeId, edge.nodeId] : [dead.diedNodeId];
+      // 2. Generic trigger evaluation (`on rel(...) died => kill(...)` and `on self died => prompt(...)`)
+      // 2a. Relation-death triggers:
+      // - symmetric relations trigger the rule defined in active packs for `edge.rel`
+      // - directed relations (`from -> to`) trigger if living `from` has a role with matching `on_rel_died`
+      for (const edge of db.relations) {
+        let affectedId: string | undefined;
+        if (edge.from === dead.playerId) {
+          if (edge.symmetric) affectedId = edge.to;
+        } else if (edge.to === dead.playerId) {
+          affectedId = edge.from;
+        }
+        if (!affectedId) continue;
+
+        const affected = db.playersMap.get(affectedId);
+        if (!affected || !affected.alive) continue;
+
+        const matchingTriggers = edge.symmetric
+          ? Object.values(ir.roles).flatMap((r) => r.triggers)
+          : affected.roles.flatMap((rId) => ir.roles[rId]?.triggers ?? []);
+
+        const seenKillKinds = new Set<string>();
+        for (const trig of matchingTriggers) {
+          if (trig.kind !== 'on_rel_died' || trig.rel !== edge.rel) continue;
+          if (seenKillKinds.has(trig.killKind)) continue;
+          seenKillKinds.add(trig.killKind);
+
           const kcId = assertFact(db, {
             kind: 'KillClaim',
             stratum: 4,
             at,
-            playerId: partnerId,
-            summary: `Liebeskummer-Kaskade: ${partnerId} verliert ${dead.playerId}`,
-            parents,
+            playerId: affected.playerId,
+            summary: `Relations-Kaskade (${trig.rel}): ${affected.playerId} verliert ${dead.playerId}`,
+            parents: [dead.diedNodeId, edge.nodeId],
           });
           nextWave.push({
-            id: `heartbreak_${dead.playerId}_${partnerId}_${at.day}_${at.stage}`,
+            id: `rel_kill_${trig.rel}_${dead.playerId}_${affected.playerId}_${trig.killKind}_${at.day}_${at.stage}`,
             originDay: at.day,
-            dueStage: (at.stage === 'Night' || at.stage === 'Junkie' ? 'Dawn' : at.stage) as ClaimFact['dueStage'],
-            kind: 'Heartbreak',
+            dueStage: (at.stage === 'Night' || at.stage === 'Junkie'
+              ? 'Dawn'
+              : at.stage) as ClaimFact['dueStage'],
+            kind: trig.killKind,
             sourcePlayerId: dead.playerId,
-            targetPlayerId: partnerId,
+            targetPlayerId: affected.playerId,
             nodeId: kcId,
             resolved: false,
           });
         }
       }
 
-      // 3. Reactive Prompts (e.g. Jaeger -> hunter_shot)
+      // 2b. Self-death reactive prompt triggers (e.g. Jäger)
       for (const rId of deadPlayer.roles) {
         const roleDef = ir.roles[rId];
         if (!roleDef) continue;
         for (const trig of roleDef.triggers) {
-          if (
-            trig.on.kind === 'self' &&
-            trig.when.kind === 'died' &&
-            trig.when.who === 'self' &&
-            trig.emit.kind === 'prompt'
-          ) {
-            const promptId = trig.emit.promptId;
-            const promptDef = roleDef.prompts.find((p) => p.id === promptId);
-            if (!promptDef) continue;
-            const answered = log.some(
-              (f) =>
-                f.kind === 'ActionLogged' &&
-                f.promptId === promptId &&
-                f.actorId === dead.playerId,
-            );
-            if (!answered) {
-              assertFact(db, {
-                kind: 'PendingPrompt',
-                stratum: 4,
-                at,
-                playerId: dead.playerId,
-                summary: `Reaktiver Prompt "${promptDef.label}" für ${dead.playerId}`,
-                parents: [dead.diedNodeId],
-              });
-              const allowedTargetIds = Array.from(db.playersMap.values())
-                .sort((a, b) => a.seatIndex - b.seatIndex)
-                .filter((cand) => cand.alive && cand.playerId !== dead.playerId)
-                .map((cand) => cand.playerId);
-              reactivePromptsOut.push({
-                promptId,
-                roleId: rId,
-                prompt: promptDef,
-                actorId: dead.playerId,
-                actorIds: [dead.playerId],
-                at,
-                allowedTargetIds,
-                reactive: true,
-                completed: false,
-              });
-            }
+          if (trig.kind !== 'on_self_died') continue;
+          const promptDef = roleDef.prompts.find((p) => p.id === trig.promptId);
+          if (!promptDef) continue;
+          const answered = log.some(
+            (f) =>
+              f.kind === 'ActionLogged' &&
+              f.promptId === trig.promptId &&
+              f.actorId === dead.playerId,
+          );
+          if (!answered) {
+            assertFact(db, {
+              kind: 'PendingPrompt',
+              stratum: 4,
+              at,
+              playerId: dead.playerId,
+              summary: `Reaktiver Prompt "${promptDef.label}" für ${dead.playerId}`,
+              parents: [dead.diedNodeId],
+            });
+            const allowedTargetIds = Array.from(db.playersMap.values())
+              .sort((a, b) => a.seatIndex - b.seatIndex)
+              .filter((cand) => cand.alive && cand.playerId !== dead.playerId)
+              .map((cand) => cand.playerId);
+            reactivePromptsOut.push({
+              promptId: trig.promptId,
+              roleId: rId,
+              prompt: promptDef,
+              actorId: dead.playerId,
+              actorIds: [dead.playerId],
+              at,
+              allowedTargetIds,
+              reactive: true,
+              completed: false,
+            });
           }
         }
       }

@@ -2,30 +2,43 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { compilePacks, loadBuiltinProgram } from '../src/dsl/compiler.ts';
-import { tokenizeKreis } from '../src/dsl/lexer.ts';
-import { parseKreis } from '../src/dsl/parser.ts';
+import { tokenizeWerwolf } from '../src/dsl/lexer.ts';
+import { parseWerwolf } from '../src/dsl/parser.ts';
 
-describe('.kreis DSL Lexer, Parser & Compiler', () => {
+describe('.werwolf DSL UTF-8 Lexer, Parser & Compiler', () => {
   it('reports exact line and column on syntax errors', () => {
     const badSource = `pack broken layer core\n\nrole Test {\n  traits: [Faction.Village\n}\n`;
-    const parsed = parseKreis(badSource, 'broken.kreis');
+    const parsed = parseWerwolf(badSource, 'broken.werwolf');
     expect(parsed.errors.length).toBeGreaterThan(0);
-    expect(parsed.errors[0]?.file).toBe('broken.kreis');
+    expect(parsed.errors[0]?.file).toBe('broken.werwolf');
     expect(parsed.errors[0]?.line).toBe(5);
     expect(parsed.errors[0]?.col).toBeGreaterThan(0);
   });
 
-  it('tokenizes identifiers, numbers, strings, and skips line comments', () => {
-    const lexed = tokenizeKreis('// comment\npack demo layer core\n', 'demo.kreis');
+  it('tokenizes strict UTF-8 identifiers (Zuhälter, WeißerWolf, Jäger, Böse) without transliteration', () => {
+    const lexed = tokenizeWerwolf('// kommentar\npack demo layer core role Zuhälter role WeißerWolf role Jäger struct AuraBöse\n', 'demo.werwolf');
     expect(lexed.errors).toEqual([]);
     const values = lexed.tokens.filter((t) => t.kind !== 'eof').map((t) => t.value);
-    expect(values).toEqual(['pack', 'demo', 'layer', 'core']);
+    expect(values).toEqual([
+      'pack',
+      'demo',
+      'layer',
+      'core',
+      'role',
+      'Zuhälter',
+      'role',
+      'WeißerWolf',
+      'role',
+      'Jäger',
+      'struct',
+      'AuraBöse',
+    ]);
   });
 
-  it('compiles all shipped v0.2 packs with zero errors and zero dispatch ambiguities', () => {
+  it('compiles all shipped .werwolf packs with zero errors and zero dispatch ambiguities', () => {
     const packsDir = path.resolve(__dirname, '..', 'src', 'packs');
-    const files = fs.readdirSync(packsDir).filter((f) => f.endsWith('.kreis')).sort();
-    expect(files).toEqual(['core.kreis', 'freiburg-house.kreis', 'houserules.kreis']);
+    const files = fs.readdirSync(packsDir).filter((f) => f.endsWith('.werwolf')).sort();
+    expect(files).toEqual(['core.werwolf', 'freiburg.werwolf', 'hausregeln.werwolf']);
 
     const sources = files.map((file) => ({
       file,
@@ -36,55 +49,60 @@ describe('.kreis DSL Lexer, Parser & Compiler', () => {
     expect(program.errors).toEqual([]);
     expect(program.ambiguities).toEqual([]);
 
-    // Roles registered into type hierarchy for on_drugs dispatch
+    // Roles registered into type hierarchy for 1D on_drug dispatch
     expect(program.types['Vampir']?.parent).toBe('Role');
-    expect(program.types['Gerber']?.parent).toBe('Role');
+    expect(program.types['Zuhälter']?.parent).toBe('Role');
+    expect(program.types['WeißerWolf']?.parent).toBe('Role');
+    expect(program.types['Jäger']?.parent).toBe('Role');
 
     // Role features
     expect(program.roles['Drogendealer']).toBeDefined();
     expect(program.roles['Guard']).toBeDefined();
-    expect(program.roles['Prinz']).toBeDefined();
-    expect(program.roles['Prinz']?.intrinsicDefense).toBe('PrincePardon');
-    expect(program.types['PrincePardon']?.parent).toBe('PassiveDefense');
-    expect(program.roles['Vampir']?.intrinsicDefense).toBe('VampireImmunity');
+    expect(program.roles['Prinz']?.intrinsicDefense).toBe('PrinzSchutz');
+    expect(program.types['PrinzSchutz']?.parent).toBe('PassiveDefense');
+    expect(program.roles['Vampir']?.intrinsicDefense).toBe('VampirImmunität');
     expect(program.roles['Gerber']?.winCondition?.day).toBe(1);
     expect(program.roles['Gerber']?.winCondition?.buff).toBe('GerberDrugWin');
-    expect(program.roles['WeisserWolf']?.traits).toContain('Faction.Solo');
-    expect(program.roles['WeisserWolf']?.traits).not.toContain('Faction.Wolf');
-    expect(program.targetModes['GuardHouse']).toBe('ByLocation');
-    expect(program.targetModes['SeerLens']).toBe('ByPlayer');
-    expect((program as { wakeOrder?: { active: readonly string[]; revealOnly: readonly string[] } }).wakeOrder).toEqual({
+    expect(program.roles['WeißerWolf']?.traits).toContain('Faction.Solo');
+    expect(program.roles['WeißerWolf']?.traits).not.toContain('Faction.Wolf');
+    expect(program.roles['Inquisitor']?.prompts[0]?.emits).toEqual([
+      { kind: 'effect', effectType: 'InquisitorLinse' },
+      { kind: 'effect', effectType: 'InquisitorBrand' },
+    ]);
+    expect(program.targetModes['GuardSchutz']).toBe('ByLocation');
+    expect(program.targetModes['SeherLinse']).toBe('ByPlayer');
+    expect(program.wakeOrder).toEqual({
       active: [
         'Drogendealer',
         'Amor',
         'Guard',
         'Dorfmatratze',
-        'Zuhaelter',
+        'Zuhälter',
         'Vampir',
         'Werwolf',
-        'WeisserWolf',
+        'WeißerWolf',
         'Hexe',
         'Seher',
       ],
-      revealOnly: ['Jaeger', 'Gerber', 'Inquisitor', 'Prinz'],
+      revealOnly: ['Jäger', 'Gerber', 'Inquisitor', 'Prinz'],
     });
   });
 
-  it('supports loadBuiltinProgram with custom houserule overrides including on_drugs', () => {
+  it('supports loadBuiltinProgram with custom houserule overrides including 1D on_drug', () => {
     const extraHouseRule = `
-pack custom_house layer houserule
+pack lokale_hausregeln layer houserule
 @layer(houserule)
-rule resolve(VampireBite, WitchHeal) => Pierced("Heiltrank wirkt nicht gegen Vampirbiss")
+rule resolve(Vampirbiss, Heiltrank) => Pierce("Heiltrank wirkt nicht gegen Vampirbiss")
 @layer(houserule)
-rule on_drugs(Gerber, StandardDrug) => Announce("Hausregel: Gerber feiert", "Override")
-bind TargetMode(SeerLens) = ByHouse
+rule on_drug(Gerber) => Announce("Hausregel: Gerber feiert", "Override")
+bind TargetMode(SeherLinse) = ByHouse
 `;
     const program = loadBuiltinProgram(extraHouseRule);
     expect(program.errors).toEqual([]);
     expect(program.ambiguities).toEqual([]);
-    expect(program.targetModes['SeerLens']).toBe('ByHouse');
+    expect(program.targetModes['SeherLinse']).toBe('ByHouse');
     const drugRule = program.rules.find(
-      (r) => r.fn === 'on_drugs' && r.layer === 'houserule' && r.argTypes[0] === 'Gerber',
+      (r) => r.fn === 'on_drug' && r.layer === 'houserule' && r.argTypes[0] === 'Gerber',
     );
     expect(drugRule?.outcome.kind).toBe('Announce');
   });

@@ -11,37 +11,36 @@ import {
 function makeHierarchy(): Record<string, TypeNode> {
   return {
     Effect: { name: 'Effect', kind: 'abstract', parent: null, fields: [] },
-    Lethal: { name: 'Lethal', kind: 'abstract', parent: 'Effect', fields: [] },
-    NightAttack: { name: 'NightAttack', kind: 'abstract', parent: 'Lethal', fields: [] },
-    WolfLethal: { name: 'WolfLethal', kind: 'abstract', parent: 'NightAttack', fields: [] },
-    PoisonAttack: { name: 'PoisonAttack', kind: 'abstract', parent: 'NightAttack', fields: [] },
-    UnblockableLethal: { name: 'UnblockableLethal', kind: 'abstract', parent: 'Lethal', fields: [] },
+    Kill: { name: 'Kill', kind: 'abstract', parent: 'Effect', fields: [] },
+    NachtAngriff: { name: 'NachtAngriff', kind: 'abstract', parent: 'Kill', fields: [] },
+    WolfAngriff: { name: 'WolfAngriff', kind: 'abstract', parent: 'NachtAngriff', fields: [] },
+    GiftAngriff: { name: 'GiftAngriff', kind: 'abstract', parent: 'NachtAngriff', fields: [] },
+    Unblockbar: { name: 'Unblockbar', kind: 'abstract', parent: 'Kill', fields: [] },
     DefenseOrNone: { name: 'DefenseOrNone', kind: 'abstract', parent: 'Effect', fields: [] },
-    NoDefense: { name: 'NoDefense', kind: 'struct', parent: 'DefenseOrNone', fields: [] },
+    KeinSchutz: { name: 'KeinSchutz', kind: 'struct', parent: 'DefenseOrNone', fields: [] },
     Defense: { name: 'Defense', kind: 'abstract', parent: 'DefenseOrNone', fields: [] },
-    WolfAttack: { name: 'WolfAttack', kind: 'struct', parent: 'WolfLethal', fields: ['actor', 'target'] },
-    WitchPoison: { name: 'WitchPoison', kind: 'struct', parent: 'PoisonAttack', fields: ['actor', 'target'] },
-    VampireBite: { name: 'VampireBite', kind: 'struct', parent: 'NightAttack', fields: ['actor', 'target'] },
-    Heartbreak: { name: 'Heartbreak', kind: 'struct', parent: 'UnblockableLethal', fields: ['actor', 'target'] },
-    GuardHouse: { name: 'GuardHouse', kind: 'struct', parent: 'Defense', fields: ['actor', 'target'] },
-    WitchHeal: { name: 'WitchHeal', kind: 'struct', parent: 'Defense', fields: ['actor', 'target'] },
-    VampireImmunity: { name: 'VampireImmunity', kind: 'struct', parent: 'Defense', fields: [] },
+    Wolfsbiss: { name: 'Wolfsbiss', kind: 'struct', parent: 'WolfAngriff', fields: [] },
+    Gifttrank: { name: 'Gifttrank', kind: 'struct', parent: 'GiftAngriff', fields: [] },
+    Vampirbiss: { name: 'Vampirbiss', kind: 'struct', parent: 'NachtAngriff', fields: [] },
+    Liebeskummer: { name: 'Liebeskummer', kind: 'struct', parent: 'Unblockbar', fields: [] },
+    WächterOpfer: { name: 'WächterOpfer', kind: 'struct', parent: 'Unblockbar', fields: [] },
+    GuardSchutz: { name: 'GuardSchutz', kind: 'struct', parent: 'Defense', fields: [] },
+    Heiltrank: { name: 'Heiltrank', kind: 'struct', parent: 'Defense', fields: [] },
+    VampirImmunität: { name: 'VampirImmunität', kind: 'struct', parent: 'Defense', fields: [] },
     Role: { name: 'Role', kind: 'abstract', parent: null, fields: [] },
     Vampir: { name: 'Vampir', kind: 'struct', parent: 'Role', fields: [] },
     Dorfbewohner: { name: 'Dorfbewohner', kind: 'struct', parent: 'Role', fields: [] },
-    DrugKind: { name: 'DrugKind', kind: 'abstract', parent: null, fields: [] },
-    StandardDrug: { name: 'StandardDrug', kind: 'struct', parent: 'DrugKind', fields: [] },
   };
 }
 
-describe('Type Hierarchy & Layered Multiple Dispatch', () => {
+describe('Type Hierarchy & 1D/2D Layered Multiple Dispatch', () => {
   it('computes subtype distances and detects cycles', () => {
     const types = makeHierarchy();
     expect(validateTypeHierarchy(types)).toEqual([]);
-    expect(subtypeDistance(types, 'WolfAttack', 'Effect')).toBe(4);
-    expect(subtypeDistance(types, 'WolfAttack', 'WolfAttack')).toBe(0);
-    expect(subtypeDistance(types, 'WolfAttack', 'Defense')).toBeNull();
-    expect(isSubtype(types, 'WitchPoison', 'NightAttack')).toBe(true);
+    expect(subtypeDistance(types, 'Wolfsbiss', 'Effect')).toBe(4);
+    expect(subtypeDistance(types, 'Wolfsbiss', 'Wolfsbiss')).toBe(0);
+    expect(subtypeDistance(types, 'Wolfsbiss', 'Defense')).toBeNull();
+    expect(isSubtype(types, 'Gifttrank', 'NachtAngriff')).toBe(true);
 
     const cyclic: Record<string, TypeNode> = {
       A: { name: 'A', kind: 'abstract', parent: 'B', fields: [] },
@@ -52,79 +51,89 @@ describe('Type Hierarchy & Layered Multiple Dispatch', () => {
     expect(errors[0]?.severity).toBe('error');
   });
 
-  it('picks the more specific tuple via Julia-style specificity and supports Guard/Vampire outcomes', () => {
+  it('picks the more specific tuple via Julia-style specificity and supports Guard outcomes', () => {
     const types = makeHierarchy();
     const rules: RuleDef[] = [
       {
         id: 'r_heal',
         fn: 'resolve',
-        argTypes: ['NightAttack', 'WitchHeal'],
+        argTypes: ['NachtAngriff', 'Heiltrank'],
         layer: 'core',
-        outcome: { kind: 'Blocked', reason: 'Heiltrank rettet' },
+        outcome: { kind: 'Block', reason: 'Heiltrank rettet' },
       },
       {
         id: 'r_poison_heal',
         fn: 'resolve',
-        argTypes: ['PoisonAttack', 'WitchHeal'],
+        argTypes: ['GiftAngriff', 'Heiltrank'],
         layer: 'core',
-        outcome: { kind: 'Pierced', reason: 'Gifttrank durchdringt Heiltrank' },
+        outcome: { kind: 'Pierce', reason: 'Gifttrank durchdringt Heiltrank' },
       },
       {
         id: 'r_guard',
         fn: 'resolve',
-        argTypes: ['NightAttack', 'GuardHouse'],
+        argTypes: ['NachtAngriff', 'GuardSchutz'],
         layer: 'core',
-        outcome: { kind: 'SacrificeDefender', reason: 'Guard opfert sich' },
+        outcome: { kind: 'SacrificeDefender', selfKillType: 'WächterOpfer', reason: 'Guard opfert sich' },
       },
       {
         id: 'r_guard_poison',
         fn: 'resolve',
-        argTypes: ['PoisonAttack', 'GuardHouse'],
+        argTypes: ['GiftAngriff', 'GuardSchutz'],
         layer: 'core',
-        outcome: { kind: 'CollateralDefender', reason: 'Gift tötet Guard mit' },
+        outcome: { kind: 'CollateralDefender', selfKillType: 'WächterOpfer', reason: 'Gift tötet Guard mit' },
       },
     ];
 
-    const wolfVsGuard = dispatchMethod('resolve', ['WolfAttack', 'GuardHouse'], rules, types);
+    const wolfVsGuard = dispatchMethod('resolve', ['Wolfsbiss', 'GuardSchutz'], rules, types);
     expect(wolfVsGuard.ok).toBe(true);
     if (wolfVsGuard.ok) expect(wolfVsGuard.outcome.kind).toBe('SacrificeDefender');
 
-    const poisonVsGuard = dispatchMethod('resolve', ['WitchPoison', 'GuardHouse'], rules, types);
+    const poisonVsGuard = dispatchMethod('resolve', ['Gifttrank', 'GuardSchutz'], rules, types);
     expect(poisonVsGuard.ok).toBe(true);
     if (poisonVsGuard.ok) expect(poisonVsGuard.outcome.kind).toBe('CollateralDefender');
 
-    const poisonVsHeal = dispatchMethod('resolve', ['WitchPoison', 'WitchHeal'], rules, types);
+    const poisonVsHeal = dispatchMethod('resolve', ['Gifttrank', 'Heiltrank'], rules, types);
     expect(poisonVsHeal.ok).toBe(true);
-    if (poisonVsHeal.ok) expect(poisonVsHeal.outcome.kind).toBe('Pierced');
+    if (poisonVsHeal.ok) expect(poisonVsHeal.outcome.kind).toBe('Pierce');
   });
 
-  it('dispatches on_drugs(Role, StandardDrug) with fallback and role specialization', () => {
+  it('dispatches 1D on_drug(Role) with fallback and role specialization', () => {
     const types = makeHierarchy();
     const rules: RuleDef[] = [
       {
         id: 'drug_fallback',
-        fn: 'on_drugs',
-        argTypes: ['Role', 'DrugKind'],
+        fn: 'on_drug',
+        argTypes: ['Role'],
         layer: 'core',
         outcome: { kind: 'Announce', text: 'Spritzenproblem', reason: 'Fallback' },
       },
       {
         id: 'drug_vamp',
-        fn: 'on_drugs',
-        argTypes: ['Vampir', 'StandardDrug'],
+        fn: 'on_drug',
+        argTypes: ['Vampir'],
         layer: 'pack',
-        outcome: { kind: 'GrantPrompt', promptId: 'vampire_drug_bite', reason: 'Extra Biss' },
+        outcome: {
+          kind: 'Action',
+          action: {
+            label: 'Extra Biss',
+            guard: { kind: 'always' },
+            select: { min: 0, max: 1, pool: 'alive' },
+            emits: [{ kind: 'effect', effectType: 'Vampirbiss' }],
+            hint: { kind: 'none' },
+          },
+          reason: 'Extra Biss',
+        },
       },
     ];
 
-    const dorfi = dispatchMethod('on_drugs', ['Dorfbewohner', 'StandardDrug'], rules, types);
+    const dorfi = dispatchMethod('on_drug', ['Dorfbewohner'], rules, types);
     expect(dorfi.ok).toBe(true);
     if (dorfi.ok) expect(dorfi.outcome.kind).toBe('Announce');
 
-    const vampir = dispatchMethod('on_drugs', ['Vampir', 'StandardDrug'], rules, types);
+    const vampir = dispatchMethod('on_drug', ['Vampir'], rules, types);
     expect(vampir.ok).toBe(true);
     if (vampir.ok) {
-      expect(vampir.outcome.kind).toBe('GrantPrompt');
+      expect(vampir.outcome.kind).toBe('Action');
       expect(vampir.overridden.map((r) => r.id)).toContain('drug_fallback');
     }
   });
@@ -135,20 +144,20 @@ describe('Type Hierarchy & Layered Multiple Dispatch', () => {
       {
         id: 'core_generic',
         fn: 'resolve',
-        argTypes: ['NightAttack', 'WitchHeal'],
+        argTypes: ['NachtAngriff', 'Heiltrank'],
         layer: 'core',
-        outcome: { kind: 'Blocked', reason: 'Core block' },
+        outcome: { kind: 'Block', reason: 'Core block' },
       },
       {
         id: 'house_piracy',
         fn: 'resolve',
-        argTypes: ['VampireBite', 'WitchHeal'],
+        argTypes: ['Vampirbiss', 'Heiltrank'],
         layer: 'houserule',
-        outcome: { kind: 'Pierced', reason: 'House rule: heal fails on bite' },
+        outcome: { kind: 'Pierce', reason: 'House rule: heal fails on bite' },
       },
     ];
 
-    const resExact = dispatchMethod('resolve', ['VampireBite', 'WitchHeal'], rules, types);
+    const resExact = dispatchMethod('resolve', ['Vampirbiss', 'Heiltrank'], rules, types);
     expect(resExact.ok).toBe(true);
     if (resExact.ok) {
       expect(resExact.winner.id).toBe('house_piracy');
@@ -162,21 +171,21 @@ describe('Type Hierarchy & Layered Multiple Dispatch', () => {
       {
         id: 'r_left',
         fn: 'resolve',
-        argTypes: ['WolfAttack', 'Defense'],
+        argTypes: ['Wolfsbiss', 'Defense'],
         layer: 'pack',
-        outcome: { kind: 'Pierced', reason: 'Left' },
+        outcome: { kind: 'Pierce', reason: 'Left' },
       },
       {
         id: 'r_right',
         fn: 'resolve',
-        argTypes: ['Lethal', 'GuardHouse'],
+        argTypes: ['Kill', 'GuardSchutz'],
         layer: 'pack',
-        outcome: { kind: 'Blocked', reason: 'Right' },
+        outcome: { kind: 'Block', reason: 'Right' },
       },
     ];
 
     const ambiguities = checkAmbiguities(ambiguousRules, types);
     expect(ambiguities.length).toBeGreaterThan(0);
-    expect(ambiguities[0]?.witnessTuple).toEqual(['WolfAttack', 'GuardHouse']);
+    expect(ambiguities[0]?.witnessTuple).toEqual(['Wolfsbiss', 'GuardSchutz']);
   });
 });

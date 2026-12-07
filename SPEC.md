@@ -1,40 +1,41 @@
-# Stuhlkreis — Architektur- & DSL-Spezifikation (v0.4)
+# Werwolf DM — Architektur- & DSL-Spezifikation (v1.0)
 
-**Stuhlkreis** ist eine lokale, offline-fähige PWA als Spielleiter-Assistent (DM-Assistent) für Werwolf- und Social-Deduction-Runden im Sitzkreis.
+**Werwolf DM** ist eine lokale, offline-fähige PWA als Spielleiter-Assistent (DM-Assistent) für Werwolf- und Social-Deduction-Runden im Sitzkreis.
 
 ## 1. Kernprinzipien
 
-1. **No-OOP Structs & reine Funktionen:** Alle Datenstrukturen in `src/engine/`, `src/dsl/` und `src/store/` sind unveränderliche `readonly`-Typen und Discriminated Unions (keine `class`-Deklarationen).
-2. **Stratifiziertes Bottom-Up-Fixpunkt-Modell (Datalog-Stil):**
+1. **No-OOP Structs & Zero Engine Special Cases:** Alle Datenstrukturen in `src/engine/`, `src/dsl/` und `src/store/` sind unveränderliche `readonly`-Typen ohne `class`-Deklarationen. Die Engine kennt keine konkreten Rollen-, Buff-, Angriffs- oder Abwehrnamen aus den Packs — alles läuft über generische Primitiven (`EmitSpec`, `rel(...)`, `GrantDefense`, `ConsumeAndBlock`/`RevealAndBlock`) und geschichtetes Multiple Dispatch.
+2. **Lineare 5-Step-Nacht-Pipeline über unveränderlichem `GroundFact`-Log:**
    - Gespeichert wird ausschließlich ein append-only-Log unveränderlicher `GroundFact`s.
-   - Die Engine evaluiert das Log vorwärts durch 5 klar getrennte Straten:
-     - **Stratum 0 (Basis & Persistenz):** Spieler, Rollen, aktive Zuhälter-Designationen (`Designated`), Verliebten-Graph (`LoverEdge`), Drogen-Fakten (`Drugged(p, k)`), aktive Buffs (`BuffActive`, z. B. `GuardExtraLife`, `GerberDrugWin`).
-     - **Stratum 1 (Spatial — Normale Nacht):** Startbelegung `InHouse(k, 'night', p, p)` plus Bewegungs-Aktionen (`Visit`, `ForcedVisit`).
-     - **Stratum 2 (Drug-Dispatch & Spatial — Junkie-Phase):** `on_drugs(Role, DrugKind)` via Multiple Dispatch schaltet Junkie-Prompts, Buffs (`GuardExtraLife`, `GerberDrugWin`), Phasen-Mods (`VoteQuota = 2`) oder Morgen-Ansagen (`Spritzenproblem`) frei; `PullHouse`/`PullToDesignated` erzeugt den finalen Hausstand `InHouse(k, 'junkie', p, h)`.
-     - **Stratum 3 (Claims, Defenses & `originDay`-Resolution):** Expansion über `TargetMode` (`ByHouse`, `ByOwner`, `ByPlayer`, `ByLocation`), `intrinsic_defense` (`VampireImmunity`) und deterministische Nacht-Evaluationsreihenfolge: **Position (`InHouse`/`Pull`) → Angriffe (`WolfAttack`/`VampireBite`) → Heilungen & Guard (`WitchHeal`/`GuardHouse`) → Hexen-Gift (`WitchPoison`)**. Alle Claims und Defenses desselben Nacht-Zyklus (`originDay == k`) werden gegeneinander aufgelöst, sodass `WitchHeal` und `GuardHouse` auch verzögerte `PostVote`-Bisse abfangen.
-     - **Stratum 4 (Phasen-Ausführung & Fixpunkt-Kaskaden):** `Dawn(k)`, `Day(k)` (z. B. Inquisitor-„Brenn!“), `Vote(k)` (sequenzielle Lynch-Runden über `VoteQuota`, einmaliger `PrincePardon`-Schutz via `RevealAndBlock`, Gerber-Siegprüfung) und `PostVote(k)` (Vampirbisse) mit monotoner Fixpunkt-Schleife über `LoverEdge`.
-   - **Striktes Backtracking & Diagramm-Spotlight:** `sliceProvenanceForPlayer` startet exakt bei den entscheidenden Ergebnis-Knoten einer Person und verfolgt strikt deren `parents` (ohne fremde Fakten). `getCausalSpotlightForPlayer` blendet im Stuhlkreis alle nicht-kausalen Pfeile auf ~7 % Transparenz ab, während der Inspektor nicht-blockierend daneben sichtbar bleibt.
-   - **`.kreis`-Aufwachreihenfolge (`wake_order`) & Smart-Merge-Skip:** Packs können eine Default-Order (`active: [...]`, `reveal_only: [...]`) definieren (`core < pack < houserule`). Rollen in `reveal_only` (`Jaeger`, `Gerber`, `Inquisitor`, `Prinz`) wachen nur in **Nacht 1** zum Rollen-Kennenlernen am Ende auf; liegt eine `reveal_only`-Rolle als Kombi-Slot auf derselben Person wie eine aktive Nacht-1-Rolle (z. B. `Gerber + Amor`), entfällt der separate Kennenlern-Aufruf automatisch.
-   - **Touch-Setup, Outline-Highlights & Smartphone-Stuhlkreis:** Das Setup kombiniert Katalog (`Tap` → ins Deck, `Drag` oder `⊕` → Kombi-Rolle mergen) mit einem einheitlichen vertikalen Deck+Order-Feld (`Swipe-Rechts` → `+1`, `Swipe-Links` → `−1`, vertikaler `Drag` → Aufwachreihenfolge, Toggle `callDeadRoles`, klickbares `Konflikte`-Badge zur DSL-Diagnose). Der SVG-Stuhlkreis (`540×540`, unter `820px` sticky) markiert aktive/designierte/inspizierte Sitze ausschließlich per **Outline**, während Pfeile farblich nach Bedeutung codiert sind (Gelb = Besuch, Pink = Drogen, Grün = Heilung/Guard, Rot = Angriff, Cyan = Scan, Violett = Paar/Zuhälter).
-3. **Geschichtetes Multiple Dispatch in `.kreis` (`core < pack < houserule`):**
-   - Vier symmetrische 2-stellige Multi-Methoden: `resolve`, `reroute`, `inspect`, `on_drugs`.
-   - Jede `role` wird automatisch als `struct <RoleName> <: Role` ins Typsystem eingetragen — damit dispatchen `on_drugs`-Regeln ohne Sonderfall über dieselbe Julia-Spezifitätstabelle und dieselbe statische `AmbiguousMethodError`-Prüfung.
+   - `Night(k)` und `Junkie(k)` sammeln nur Aktionen (Live-Vorschau berechnet Hausstände rein lesend ohne Provenance-Einträge).
+   - Bei `Dawn(k)` läuft einmalig die lineare Pipeline:
+     1. **Positionen:** alle `Move(...)`-Aktionen, danach alle `Pull(...)`-Aktionen (`Hausparty`, `Pull(worker)`) → eindeutiger Hausstand `InHouse`/`HousePull`.
+     2. **Expansion:** alle `Kill`-, `Defense`- und `Info`-Emits auf `TargetMode` (`ByHouse`, `ByOwner`, `ByPlayer`, `ByLocation`) + passive (`intrinsic_defense`) und gewährte (`GrantDefense`) Defenses.
+     3. **Angriffe vs. Schutz:** reguläre `Kill`-Claims (`WolfAngriff`, `Vampirbiss`, `NachtAngriff`) werden gegen aktive/passive Defenses via `resolve(Kill, Defense)` aufgelöst.
+     4. **Gift & Beschützer-Konsolidierung:** `GiftAngriff`-Claims laufen nach der Heilung; `SacrificeDefender(selfKillType)` / `CollateralDefender(selfKillType)` konsolidiert pro Beschützer genau ein Selbst-Schicksal (`WächterOpfer`).
+     5. **Dawn & Fixpunkt-Kaskaden:** `Dawn(k)`, `Day(k)`, sequenzielle `Vote(k)`-Runden (`VoteQuota`, `PrinzSchutz` via `RevealAndBlock`), `PostVote(k)` (verzögerte `Vampirbiss`-Tode) mit monotoner Fixpunkt-Schleife über generische Relationstrigger (`on rel(<name>) died => kill(...)`) und reaktive Prompts (`on self died => prompt(...)`).
+   - **Striktes Backtracking & Diagramm-Spotlight:** `sliceProvenanceForPlayer` startet exakt bei den Ergebnis-Knoten einer Person; `getCausalSpotlightForPlayer` blendet alle nicht-kausalen Pfeile im Stuhlkreis auf ~7 % Transparenz ab.
+   - **`.werwolf`-Aufwachreihenfolge (`wake_order`) & Smart-Merge-Skip:** Packs definieren `active` und `reveal_only` (`Jäger`, `Gerber`, `Inquisitor`, `Prinz` in Nacht 1). Kombi-Slots mit aktiver Nacht-1-Rolle überspringen den separaten Kennenlern-Aufruf automatisch.
+3. **Schlankes 1D/2D Multiple Dispatch in striktem UTF-8 (`.werwolf`):**
+   - **2D:** `resolve(Kill, Defense)` und `inspect(Info, AuraTag)` (`core < pack < houserule`).
+   - **1D:** `on_drug(Role)` mit automatischer `Role`-Registrierung (`struct <Rolle> <: Role`), inline `Action` / `Actions`, `GrantDefense`, `GrantBuff`, `GrantPhaseMod`, `Announce` — ohne `StandardDrug`-Boilerplate oder künstliche Drogen-Kopie-Typen.
+   - **Statische Konfliktprüfung:** Jede Vererbungshierarchie und Regelmatrix wird statisch auf `AmbiguousMethodError` geprüft.
 
 ---
 
-## 2. Zeitachse & `originDay`
+## 2. Zeitachse
 
 ```
 Night(k) -> Junkie(k) -> Dawn(k) -> Day(k) -> Vote(k) -> PostVote(k) -> Night(k+1)
 ```
 
-Alle Claims und Defenses aus `Night(k)` und `Junkie(k)` tragen `originDay = k`. Dadurch prüft Stratum 3 Heilung/Schutz einheitlich gegen sofortige (`dueStage: Dawn`) wie verzögerte (`dueStage: PostVote`) Angriffe desselben Zyklus.
+Sowohl `Night(k)` als auch `Junkie(k)` ordnen ihre Events in dieselbe lineare 5-Step-Evaluation bei `Dawn(k)` ein (für Positionen → Angriffe → Schutz → Gift → Dawn; verzögerte Bisse lösen im selben Zyklus in `PostVote(k)` aus).
 
 ---
 
-## 3. `.kreis`-DSL Konstrukte
+## 3. `.werwolf`-DSL Konstrukte (UTF-8)
 
-```kreis
+```werwolf
 pack <id> layer <core | pack | houserule>
 
 abstract <TypeName> [<: <ParentType>]
@@ -58,23 +59,24 @@ role <RoleName> [with Bundle1, ...] {
     label: "..."
     scope: self | group(<Trait>)
     at: night(<ord>) | junkie(<ord>) | day(<ord>) | reactive(<ord>)
-    guard: always | no_living_designated | has_living_designated
-    spatial: move_self | move_designated | pull_to_self | pull_to_designated
-    select: <min>..<max> from <alive|dead|any> [where <expr>]
-    cadence: every(<n> [, from: <turn>]) | once [(from: <turn>)] | on_drugs
-    emit: <EffectType>
+    guard: always | no_living(<rel>) | has_living(<rel>)
+    select: <min>[..<max>] from <alive|dead|any> [where <expr>]
+    cadence: every(<n> [, from: <turn>]) | once [(from: <turn>)]
+    emit: [<EffectType> | Move(self | <rel>) | Pull(self | <rel>) | Link(<rel>, symmetric | directed) | Drug()]
     hint: <none | speculative_wolf_victims | aura_inspect(<Lens>)>
   }
-  on <TriggerSpec> => defer when <Pattern> [&& <Guard>] emit <Kill|Prompt>(...)
+  on <EffectType> => defer(PostVote)
+  on rel(<name>) died => kill(<KillType>)
+  on self died => prompt(<promptId>)
 }
 
 [@layer(<core | pack | houserule>)]
-rule resolve(<KillType>, <DefenseType>) => Blocked("...") | RevealAndBlock("...") | Pierced("...") | SacrificeDefender("...") | CollateralDefender("...")
-rule inspect(<LensType>, <AuraType>) => AuraSignal(<sig>, "<label>", "<reason>")
-rule on_drugs(<RoleType>, <DrugType>) => GrantPrompt(<id>, "...") | GrantPrompts(<id1>, <id2>, "...") | GrantBuff(<Buff>, "...") | GrantPhaseMod(<Mod>, <Val>, "...") | Announce("<text>", "...")
+rule resolve(<KillType>, <DefenseType>) => Block("...") | ConsumeAndBlock("...") | RevealAndBlock("...") | Pierce("...") | SacrificeDefender(<KillType>, "...") | CollateralDefender(<KillType>, "...")
+rule inspect(<InfoType>, <AuraType>) => AuraSignal(<sig>, "<label>", "<reason>")
+rule on_drug(<RoleType>) => Action { ... } | Actions [ ... ] | GrantDefense(<DefType>, "...") | GrantBuff(<Buff>, "...") | GrantPhaseMod(<Mod>, <Val>, "...") | Announce("<text>", "...")
 
 wake_order {
   active: [Drogendealer, Amor, ...]
-  reveal_only: [Jaeger, Gerber, Inquisitor, Prinz]
+  reveal_only: [Jäger, Gerber, Inquisitor, Prinz]
 }
 ```

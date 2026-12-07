@@ -79,8 +79,8 @@ export function mountApp(root: HTMLElement): void {
           <div class="brand">
             <img src="./icon.svg" alt="" class="brand-icon" width="26" height="26" />
             <div>
-              <h1>Stuhlkreis</h1>
-              <span class="brand-sub">DM-Assistent</span>
+              <h1>Werwolf DM</h1>
+              <span class="brand-sub">Spielleiter-Assistent</span>
             </div>
           </div>
           <nav class="tab-nav" aria-label="Bereiche">

@@ -17,7 +17,7 @@ function collectTsFiles(dir: string): string[] {
   return files;
 }
 
-describe('Architecture invariant: No-OOP pure structs & functions', () => {
+describe('Architecture invariants: No-OOP & Zero Role/Effect Special-Cases in Engine', () => {
   it('contains zero class declarations in src/engine, src/dsl, and src/store', () => {
     const root = path.resolve(__dirname, '..');
     const targetDirs = [
@@ -39,5 +39,46 @@ describe('Architecture invariant: No-OOP pure structs & functions', () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it('contains zero hardcoded role, defense, buff, or special-attack names inside src/engine', () => {
+    const root = path.resolve(__dirname, '..');
+    const engineFiles = collectTsFiles(path.join(root, 'src', 'engine'));
+    const forbiddenTokens = [
+      'GuardSchutz',
+      'GuardHouse',
+      'GuardExtraLife',
+      'GuardExtraLeben',
+      'InquisitorBurn',
+      'InquisitorBrand',
+      'InquisitorLens',
+      'WolfAttack',
+      'Wolfsbiss',
+      'WolfDrugKill',
+      'WitchHeal',
+      'Heiltrank',
+      'WitchPoison',
+      'VampireImmunity',
+      'VampirImmunität',
+      'PrincePardon',
+      'PrinzSchutz',
+      'GerberDrugWin',
+      'Gerber',
+      'Zuhaelter',
+      'Zuhälter',
+      'Dorfmatratze',
+    ];
+
+    const hits: string[] = [];
+    for (const file of engineFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      for (const tok of forbiddenTokens) {
+        if (content.includes(tok)) {
+          hits.push(`${path.relative(root, file)} -> ${tok}`);
+        }
+      }
+    }
+
+    expect(hits).toEqual([]);
   });
 });

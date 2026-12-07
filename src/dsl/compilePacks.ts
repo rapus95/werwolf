@@ -3,6 +3,7 @@ import type {
   BundleDef,
   CompiledProgram,
   DslDiagnostic,
+  EmitSpec,
   PackIR,
   PromptDef,
   RoleDef,
@@ -13,7 +14,7 @@ import type {
   TypeNode,
   WakeOrderDef,
 } from './ir.ts';
-import { parseKreis } from './parser.ts';
+import { parseWerwolf } from './parser.ts';
 
 export type PackSourceInput = {
   readonly file: string;
@@ -25,6 +26,26 @@ const LAYER_RANK: Readonly<Record<RuleLayer, number>> = {
   pack: 1,
   houserule: 2,
 };
+
+function validateEmits(
+  emits: readonly EmitSpec[],
+  types: Readonly<Record<string, TypeNode>>,
+  contextLabel: string,
+  file: string,
+  errors: DslDiagnostic[],
+): void {
+  for (const em of emits) {
+    if (em.kind === 'effect' && !types[em.effectType]) {
+      errors.push({
+        severity: 'error',
+        message: `${contextLabel} emittiert unbekannten Typ "${em.effectType}".`,
+        file,
+        line: 1,
+        col: 1,
+      });
+    }
+  }
+}
 
 export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgram {
   const errors: DslDiagnostic[] = [];
@@ -39,7 +60,7 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
   let bestWakeRank = -1;
 
   for (const input of sources) {
-    const parsed = parseKreis(input.source, input.file);
+    const parsed = parseWerwolf(input.source, input.file);
     errors.push(...parsed.errors);
     if (!parsed.pack) continue;
     packs.push(parsed.pack);
@@ -62,7 +83,7 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
     }
   }
 
-  // Register every role automatically as `struct <RoleName> <: Role` for first-class `on_drugs` dispatch
+  // Register every role automatically as `struct <RoleName> <: Role` for first-class 1D `on_drug` dispatch
   if (types['Role']) {
     for (const role of rawRoles) {
       if (!types[role.id]) {
@@ -90,7 +111,7 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
         errors.push({
           severity: 'error',
           message: `Rolle "${role.id}" referenziert unbekanntes Bundle "${bundleName}".`,
-          file: `${role.packId}.kreis`,
+          file: `${role.packId}.werwolf`,
           line: 1,
           col: 1,
         });
@@ -119,7 +140,7 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
       errors.push({
         severity: 'error',
         message: `Rolle "${role.id}" referenziert unbekannte intrinsic_defense "${role.intrinsicDefense}".`,
-        file: `${role.packId}.kreis`,
+        file: `${role.packId}.werwolf`,
         line: 1,
         col: 1,
       });
@@ -134,26 +155,61 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
   }
 
   for (const r of rules) {
+    const ruleFile = r.span?.file ?? '<rules>';
     for (const arg of r.argTypes) {
       if (!types[arg]) {
         errors.push({
           severity: 'error',
           message: `Regel "${r.id}" referenziert unbekannten Typ "${arg}".`,
-          file: r.span?.file ?? '<rules>',
+          file: ruleFile,
           line: r.span?.line ?? 1,
           col: r.span?.col ?? 1,
         });
+      }
+    }
+
+    if (r.outcome.kind === 'GrantDefense' && !types[r.outcome.defenseType]) {
+      errors.push({
+        severity: 'error',
+        message: `Regel "${r.id}" gewährt unbekannte Defense "${r.outcome.defenseType}".`,
+        file: ruleFile,
+        line: r.span?.line ?? 1,
+        col: r.span?.col ?? 1,
+      });
+    } else if (
+      (r.outcome.kind === 'SacrificeDefender' || r.outcome.kind === 'CollateralDefender') &&
+      !types[r.outcome.selfKillType]
+    ) {
+      errors.push({
+        severity: 'error',
+        message: `Regel "${r.id}" referenziert unbekannten Kill-Typ "${r.outcome.selfKillType}".`,
+        file: ruleFile,
+        line: r.span?.line ?? 1,
+        col: r.span?.col ?? 1,
+      });
+    } else if (r.outcome.kind === 'Action') {
+      validateEmits(r.outcome.action.emits, types, `Drogen-Aktion in "${r.id}"`, ruleFile, errors);
+    } else if (r.outcome.kind === 'Actions') {
+      for (const act of r.outcome.actions) {
+        validateEmits(act.emits, types, `Drogen-Aktion in "${r.id}"`, ruleFile, errors);
       }
     }
   }
 
   for (const role of Object.values(roles)) {
     for (const p of role.prompts) {
-      if (p.emit && !types[p.emit]) {
+      validateEmits(
+        p.emits,
+        types,
+        `Prompt "${p.id}" der Rolle "${role.id}"`,
+        `${role.packId}.werwolf`,
+        errors,
+      );
+      if (p.hint.kind === 'aura_inspect' && !types[p.hint.lens]) {
         errors.push({
           severity: 'error',
-          message: `Prompt "${p.id}" der Rolle "${role.id}" emittiert unbekannten Typ "${p.emit}".`,
-          file: `${role.packId}.kreis`,
+          message: `Prompt "${p.id}" der Rolle "${role.id}" nutzt unbekannte Linse "${p.hint.lens}".`,
+          file: `${role.packId}.werwolf`,
           line: 1,
           col: 1,
         });

@@ -2,17 +2,19 @@ import type {
   BundleDef,
   DispatchFnName,
   DslDiagnostic,
+  EmitSpec,
+  InlineDrugActionDef,
   PackIR,
   PromptCadence,
   PromptDef,
   PromptGuard,
   PromptHint,
   PromptScope,
+  PromptSelect,
   RoleDef,
   RuleDef,
   RuleLayer,
   RuleOutcomeSpec,
-  SpatialHint,
   Stage,
   TargetModeKind,
   TriggerRuleDef,
@@ -20,7 +22,7 @@ import type {
   WhereExpr,
   WinConditionDef,
 } from './ir.ts';
-import { tokenizeKreis, type Token } from './lexer.ts';
+import { tokenizeWerwolf, type Token } from './lexer.ts';
 
 type ParserCursor = {
   readonly tokens: readonly Token[];
@@ -104,9 +106,9 @@ function parseDottedName(c: ParserCursor): string | null {
   return name;
 }
 
-function parseTraitList(c: ParserCursor): string[] {
-  const traits: string[] = [];
-  if (!expectSym(c, '[')) return traits;
+function parseIdentOrDottedList(c: ParserCursor): string[] {
+  const items: string[] = [];
+  if (!expectSym(c, '[')) return items;
   while (peek(c).kind !== 'eof' && !isSym(peek(c), ']')) {
     const tr = parseDottedName(c);
     if (!tr) {
@@ -119,7 +121,7 @@ function parseTraitList(c: ParserCursor): string[] {
         advance(c);
       }
     } else {
-      traits.push(tr);
+      items.push(tr);
     }
     if (isSym(peek(c), ',')) {
       advance(c);
@@ -128,7 +130,7 @@ function parseTraitList(c: ParserCursor): string[] {
     }
   }
   expectSym(c, ']');
-  return traits;
+  return items;
 }
 
 function parseWhereOr(c: ParserCursor): WhereExpr | undefined {
@@ -173,36 +175,173 @@ function parseWherePrimary(c: ParserCursor): WhereExpr | undefined {
     expectSym(c, ')');
     return inner;
   }
-  if (isIdent(t, 'self') || isIdent(t, 'last_target') || isIdent(t, 'designated_worker')) {
+  if (isIdent(t, 'self') || isIdent(t, 'last_target')) {
     advance(c);
-    return { kind: 'atom', name: t.value as 'self' | 'last_target' | 'designated_worker' };
+    return { kind: 'atom', name: t.value as 'self' | 'last_target' };
   }
-  if (isIdent(t, 'has') || isIdent(t, 'has_tag') || isIdent(t, 'pending')) {
+  if (isIdent(t, 'has') || isIdent(t, 'has_tag') || isIdent(t, 'pending') || isIdent(t, 'rel')) {
     advance(c);
     if (!expectSym(c, '(')) return undefined;
     const arg = parseDottedName(c);
     expectSym(c, ')');
     if (!arg) return undefined;
-    return { kind: 'call', fn: t.value as 'has' | 'has_tag' | 'pending', arg };
+    return { kind: 'call', fn: t.value as 'has' | 'has_tag' | 'pending' | 'rel', arg };
   }
   addError(c, t, `Ungültiger Filterausdruck bei "${t.value || 'EOF'}".`);
   advance(c);
   return undefined;
 }
 
-function parsePromptBlock(c: ParserCursor): PromptDef | null {
-  const idTok = expectIdent(c);
-  if (!idTok) return null;
+function parseGuardExpr(c: ParserCursor): PromptGuard {
+  const gTok = expectIdent(c);
+  if (!gTok) return { kind: 'always' };
+  if (gTok.value === 'always') return { kind: 'always' };
+  if (gTok.value === 'no_living' || gTok.value === 'has_living') {
+    expectSym(c, '(');
+    const relTok = expectIdent(c);
+    expectSym(c, ')');
+    if (relTok) {
+      return gTok.value === 'no_living'
+        ? { kind: 'no_living_rel', rel: relTok.value }
+        : { kind: 'has_living_rel', rel: relTok.value };
+    }
+    return { kind: 'always' };
+  }
+  addError(c, gTok, `Unbekannter guard "${gTok.value}".`);
+  return { kind: 'always' };
+}
+
+function parseEmitItem(c: ParserCursor): EmitSpec | null {
+  const tok = expectIdent(c);
+  if (!tok) return null;
+
+  if (tok.value === 'Move') {
+    expectSym(c, '(');
+    const argTok = expectIdent(c);
+    expectSym(c, ')');
+    if (!argTok) return null;
+    return {
+      kind: 'move',
+      subject: argTok.value === 'self' ? 'self' : { rel: argTok.value },
+    };
+  }
+
+  if (tok.value === 'Pull') {
+    expectSym(c, '(');
+    const argTok = expectIdent(c);
+    expectSym(c, ')');
+    if (!argTok) return null;
+    return {
+      kind: 'pull',
+      anchor: argTok.value === 'self' ? 'self' : { rel: argTok.value },
+    };
+  }
+
+  if (tok.value === 'Link') {
+    expectSym(c, '(');
+    const relTok = expectIdent(c);
+    let mode: 'symmetric' | 'directed' = 'directed';
+    if (isSym(peek(c), ',')) {
+      advance(c);
+      const mTok = expectIdent(c);
+      if (mTok?.value === 'symmetric' || mTok?.value === 'directed') {
+        mode = mTok.value;
+      } else if (mTok) {
+        addError(c, mTok, `Link-Modus muss symmetric|directed sein, nicht "${mTok.value}".`);
+      }
+    }
+    expectSym(c, ')');
+    if (!relTok) return null;
+    return { kind: 'link', rel: relTok.value, mode };
+  }
+
+  if (tok.value === 'Drug') {
+    expectSym(c, '(');
+    expectSym(c, ')');
+    return { kind: 'drug' };
+  }
+
+  return { kind: 'effect', effectType: tok.value };
+}
+
+function parseEmitList(c: ParserCursor): EmitSpec[] {
+  const emits: EmitSpec[] = [];
+  if (isSym(peek(c), '[')) {
+    advance(c);
+    while (peek(c).kind !== 'eof' && !isSym(peek(c), ']')) {
+      const em = parseEmitItem(c);
+      if (em) emits.push(em);
+      if (isSym(peek(c), ',')) advance(c);
+      else break;
+    }
+    expectSym(c, ']');
+    return emits;
+  }
+  const single = parseEmitItem(c);
+  if (single) emits.push(single);
+  return emits;
+}
+
+function parseSelectSpec(c: ParserCursor): PromptSelect {
+  const min = expectNumber(c);
+  let max = min ?? 1;
+  if (isSym(peek(c), '..')) {
+    advance(c);
+    const m = expectNumber(c);
+    if (m !== null) max = m;
+  }
+  expectIdent(c, 'from');
+  const poolTok = expectIdent(c);
+  const pool =
+    poolTok?.value === 'dead' || poolTok?.value === 'any' ? poolTok.value : 'alive';
+  let where: WhereExpr | undefined;
+  if (isIdent(peek(c), 'where')) {
+    advance(c);
+    where = parseWhereOr(c);
+  }
+  return { min: min ?? 1, max, pool, where };
+}
+
+function parseHintSpec(c: ParserCursor): PromptHint {
+  const hTok = expectIdent(c);
+  if (hTok?.value === 'speculative_wolf_victims') {
+    return { kind: 'speculative_wolf_victims' };
+  }
+  if (hTok?.value === 'none') {
+    return { kind: 'none' };
+  }
+  if (hTok?.value === 'aura_inspect') {
+    expectSym(c, '(');
+    const lensTok = expectIdent(c);
+    expectSym(c, ')');
+    if (lensTok) return { kind: 'aura_inspect', lens: lensTok.value };
+    return { kind: 'none' };
+  }
+  if (hTok) addError(c, hTok, `Unbekannter hint "${hTok.value}".`);
+  return { kind: 'none' };
+}
+
+type ParsedActionBody = {
+  readonly label: string;
+  readonly scope: PromptScope;
+  readonly at: PromptDef['at'];
+  readonly guard: PromptGuard;
+  readonly select: PromptSelect;
+  readonly cadence: PromptCadence;
+  readonly emits: readonly EmitSpec[];
+  readonly hint: PromptHint;
+};
+
+function parseActionBody(c: ParserCursor, defaultLabel: string, allowPromptOnlyFields: boolean): ParsedActionBody | null {
   if (!expectSym(c, '{')) return null;
 
-  let label = idTok.value;
+  let label = defaultLabel;
   let scope: PromptScope = { kind: 'self' };
-  let at: PromptDef['at'] = { phase: 'night', order: 50 };
-  let guard: PromptGuard = 'always';
-  let spatial: SpatialHint = 'none';
-  let select: PromptDef['select'] = { min: 1, max: 1, pool: 'alive' };
+  let at: PromptDef['at'] = { phase: allowPromptOnlyFields ? 'night' : 'junkie', order: 50 };
+  let guard: PromptGuard = { kind: 'always' };
+  let select: PromptSelect = { min: 1, max: 1, pool: 'alive' };
   let cadence: PromptCadence = { kind: 'every', interval: 1, from: 1 };
-  let emit = '';
+  let emits: EmitSpec[] = [];
   let hint: PromptHint = { kind: 'none' };
 
   while (peek(c).kind !== 'eof' && !isSym(peek(c), '}')) {
@@ -217,6 +356,22 @@ function parsePromptBlock(c: ParserCursor): PromptDef | null {
       case 'label': {
         const val = expectString(c);
         if (val !== null) label = val;
+        break;
+      }
+      case 'guard': {
+        guard = parseGuardExpr(c);
+        break;
+      }
+      case 'select': {
+        select = parseSelectSpec(c);
+        break;
+      }
+      case 'emit': {
+        emits = parseEmitList(c);
+        break;
+      }
+      case 'hint': {
+        hint = parseHintSpec(c);
         break;
       }
       case 'scope': {
@@ -252,59 +407,9 @@ function parsePromptBlock(c: ParserCursor): PromptDef | null {
         }
         break;
       }
-      case 'guard': {
-        const gTok = expectIdent(c);
-        if (
-          gTok?.value === 'always' ||
-          gTok?.value === 'no_living_designated' ||
-          gTok?.value === 'has_living_designated'
-        ) {
-          guard = gTok.value;
-        } else if (gTok) {
-          addError(c, gTok, `Unbekannter guard "${gTok.value}".`);
-        }
-        break;
-      }
-      case 'spatial': {
-        const spTok = expectIdent(c);
-        if (
-          spTok?.value === 'none' ||
-          spTok?.value === 'move_self' ||
-          spTok?.value === 'move_designated' ||
-          spTok?.value === 'pull_to_self' ||
-          spTok?.value === 'pull_to_designated'
-        ) {
-          spatial = spTok.value;
-        } else if (spTok) {
-          addError(c, spTok, `Unbekannter spatial-Hint "${spTok.value}".`);
-        }
-        break;
-      }
-      case 'select': {
-        const min = expectNumber(c);
-        let max = min ?? 1;
-        if (isSym(peek(c), '..')) {
-          advance(c);
-          const m = expectNumber(c);
-          if (m !== null) max = m;
-        }
-        expectIdent(c, 'from');
-        const poolTok = expectIdent(c);
-        const pool =
-          poolTok?.value === 'dead' || poolTok?.value === 'any' ? poolTok.value : 'alive';
-        let where: WhereExpr | undefined;
-        if (isIdent(peek(c), 'where')) {
-          advance(c);
-          where = parseWhereOr(c);
-        }
-        select = { min: min ?? 1, max, pool, where };
-        break;
-      }
       case 'cadence': {
         const kindTok = expectIdent(c);
-        if (kindTok?.value === 'on_drugs') {
-          cadence = { kind: 'on_drugs' };
-        } else if (kindTok?.value === 'once') {
+        if (kindTok?.value === 'once') {
           let from = 1;
           if (isSym(peek(c), '(')) {
             advance(c);
@@ -331,112 +436,114 @@ function parsePromptBlock(c: ParserCursor): PromptDef | null {
         }
         break;
       }
-      case 'emit': {
-        const effTok = expectIdent(c);
-        if (effTok) emit = effTok.value;
-        break;
-      }
-      case 'hint': {
-        const hTok = expectIdent(c);
-        if (hTok?.value === 'speculative_wolf_victims') {
-          hint = { kind: 'speculative_wolf_victims' };
-        } else if (hTok?.value === 'none') {
-          hint = { kind: 'none' };
-        } else if (hTok?.value === 'aura_inspect') {
-          expectSym(c, '(');
-          const lensTok = expectIdent(c);
-          expectSym(c, ')');
-          if (lensTok) hint = { kind: 'aura_inspect', lens: lensTok.value };
-        } else if (hTok) {
-          addError(c, hTok, `Unbekannter hint "${hTok.value}".`);
-        }
-        break;
-      }
       default:
-        addError(c, keyTok, `Unbekanntes Prompt-Feld "${keyTok.value}".`);
+        addError(c, keyTok, `Unbekanntes Aktions-Feld "${keyTok.value}".`);
         break;
     }
   }
 
   expectSym(c, '}');
-  return { id: idTok.value, label, scope, at, guard, spatial, select, cadence, emit, hint };
+  return { label, scope, at, guard, select, cadence, emits, hint };
+}
+
+function parsePromptBlock(c: ParserCursor): PromptDef | null {
+  const idTok = expectIdent(c);
+  if (!idTok) return null;
+  const body = parseActionBody(c, idTok.value, true);
+  if (!body) return null;
+  return { id: idTok.value, ...body };
 }
 
 function parseTriggerRule(c: ParserCursor, ownerName: string, index: number): TriggerRuleDef | null {
-  const onTok = expectIdent(c);
-  if (!onTok) return null;
-  const on: TriggerRuleDef['on'] =
-    onTok.value === 'Self'
-      ? { kind: 'self' }
-      : { kind: 'effect', effectType: onTok.value };
+  const headTok = expectIdent(c);
+  if (!headTok) return null;
+  const id = `${ownerName}_trigger_${index}`;
 
-  if (!expectSym(c, '=>')) return null;
-  expectIdent(c, 'defer');
-  expectIdent(c, 'when');
-
-  const patTok = expectIdent(c);
-  if (!patTok) return null;
-
-  let when: TriggerRuleDef['when'];
-  if (patTok.value === 'PhaseReached') {
+  if (headTok.value === 'rel') {
     expectSym(c, '(');
-    const stageTok = expectIdent(c);
+    const relTok = expectIdent(c);
     expectSym(c, ')');
-    const stage = (stageTok?.value ?? 'PostVote') as Stage;
-    let guard: 'alive_target' | 'alive_actor' | 'always' = 'always';
-    if (isSym(peek(c), '&&')) {
-      advance(c);
-      expectIdent(c, 'alive');
-      expectSym(c, '(');
-      const whoTok = expectIdent(c);
-      expectSym(c, ')');
-      if (whoTok?.value === 'target') guard = 'alive_target';
-      else if (whoTok?.value === 'actor') guard = 'alive_actor';
-    }
-    when = { kind: 'phase_reached', stage, guard };
-  } else if (patTok.value === 'Died') {
+    expectIdent(c, 'died');
+    expectSym(c, '=>');
+    expectIdent(c, 'kill');
     expectSym(c, '(');
-    const whoTok = expectIdent(c);
+    const killTok = expectIdent(c);
     expectSym(c, ')');
-    const who = whoTok?.value === 'partner' ? 'partner' : 'self';
-    let guard: 'alive_self' | 'always' = 'always';
-    if (isSym(peek(c), '&&')) {
-      advance(c);
-      expectIdent(c, 'alive');
-      expectSym(c, '(');
-      expectIdent(c, 'self');
-      expectSym(c, ')');
-      guard = 'alive_self';
-    }
-    when = { kind: 'died', who, guard };
-  } else {
-    addError(c, patTok, `Unbekanntes Trigger-Muster "${patTok.value}".`);
-    return null;
+    if (!relTok || !killTok) return null;
+    return { id, kind: 'on_rel_died', rel: relTok.value, killKind: killTok.value };
   }
 
-  expectIdent(c, 'emit');
-  const emitKindTok = expectIdent(c);
+  if (headTok.value === 'self') {
+    expectIdent(c, 'died');
+    expectSym(c, '=>');
+    expectIdent(c, 'prompt');
+    expectSym(c, '(');
+    const promptTok = expectIdent(c);
+    expectSym(c, ')');
+    if (!promptTok) return null;
+    return { id, kind: 'on_self_died', promptId: promptTok.value };
+  }
+
+  expectSym(c, '=>');
+  expectIdent(c, 'defer');
   expectSym(c, '(');
-  const emitArgTok = expectIdent(c);
+  const stageTok = expectIdent(c);
   expectSym(c, ')');
-  if (!emitKindTok || !emitArgTok) return null;
-
-  const emit: TriggerRuleDef['emit'] =
-    emitKindTok.value === 'Kill'
-      ? { kind: 'kill', killKind: emitArgTok.value }
-      : { kind: 'prompt', promptId: emitArgTok.value };
-
+  if (!stageTok) return null;
   return {
-    id: `${ownerName}_trigger_${index}`,
-    on,
-    when,
-    emit,
+    id,
+    kind: 'defer_effect',
+    effectType: headTok.value,
+    stage: stageTok.value as Stage,
+  };
+}
+
+function parseInlineAction(c: ParserCursor): InlineDrugActionDef | null {
+  const body = parseActionBody(c, 'Drogen-Aktion', false);
+  if (!body) return null;
+  return {
+    label: body.label,
+    guard: body.guard,
+    select: body.select,
+    emits: body.emits,
+    hint: body.hint,
   };
 }
 
 function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
   const kindTok = expectIdent(c);
   if (!kindTok) return null;
+
+  if (kindTok.value === 'Action') {
+    const action = parseInlineAction(c);
+    if (!action) return null;
+    let reason = action.label;
+    if (isSym(peek(c), ',')) {
+      advance(c);
+      reason = expectString(c) ?? reason;
+    }
+    return { kind: 'Action', action, reason };
+  }
+
+  if (kindTok.value === 'Actions') {
+    expectSym(c, '[');
+    const actions: InlineDrugActionDef[] = [];
+    while (peek(c).kind !== 'eof' && !isSym(peek(c), ']')) {
+      expectIdent(c, 'Action');
+      const act = parseInlineAction(c);
+      if (act) actions.push(act);
+      if (isSym(peek(c), ',')) advance(c);
+      else break;
+    }
+    expectSym(c, ']');
+    let reason = actions.map((a) => a.label).join(' + ');
+    if (isSym(peek(c), ',')) {
+      advance(c);
+      reason = expectString(c) ?? reason;
+    }
+    return { kind: 'Actions', actions, reason };
+  }
+
   expectSym(c, '(');
 
   if (kindTok.value === 'AuraSignal') {
@@ -455,22 +562,24 @@ function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
     return { kind: 'AuraSignal', signal, label, reason };
   }
 
-  if (kindTok.value === 'GrantPrompt') {
-    const promptId = expectIdent(c)?.value ?? '';
+  if (kindTok.value === 'SacrificeDefender' || kindTok.value === 'CollateralDefender') {
+    const killTok = expectIdent(c);
     expectSym(c, ',');
     const reason = expectString(c) ?? '';
     expectSym(c, ')');
-    return { kind: 'GrantPrompt', promptId, reason };
+    return {
+      kind: kindTok.value,
+      selfKillType: killTok?.value ?? 'Kill',
+      reason,
+    };
   }
 
-  if (kindTok.value === 'GrantPrompts') {
-    const p1 = expectIdent(c)?.value ?? '';
-    expectSym(c, ',');
-    const p2 = expectIdent(c)?.value ?? '';
+  if (kindTok.value === 'GrantDefense') {
+    const defType = expectIdent(c)?.value ?? '';
     expectSym(c, ',');
     const reason = expectString(c) ?? '';
     expectSym(c, ')');
-    return { kind: 'GrantPrompts', promptIds: [p1, p2], reason };
+    return { kind: 'GrantDefense', defenseType: defType, reason };
   }
 
   if (kindTok.value === 'GrantBuff') {
@@ -503,33 +612,25 @@ function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
   expectSym(c, ')');
 
   switch (kindTok.value) {
-    case 'Blocked':
-      return { kind: 'Blocked', reason };
+    case 'Block':
+      return { kind: 'Block', reason };
+    case 'ConsumeAndBlock':
+      return { kind: 'ConsumeAndBlock', reason };
     case 'RevealAndBlock':
       return { kind: 'RevealAndBlock', reason };
-    case 'Pierced':
-      return { kind: 'Pierced', reason };
-    case 'SacrificeDefender':
-      return { kind: 'SacrificeDefender', reason };
-    case 'CollateralDefender':
-      return { kind: 'CollateralDefender', reason };
-    case 'Redirected':
-      return { kind: 'Redirected', reason };
-    case 'Bypassed':
-      return { kind: 'Bypassed', reason };
-    case 'BlockedRoute':
-      return { kind: 'BlockedRoute', reason };
+    case 'Pierce':
+      return { kind: 'Pierce', reason };
     default:
       addError(c, kindTok, `Unbekannter Regel-Outcome "${kindTok.value}".`);
       return null;
   }
 }
 
-export function parseKreis(
+export function parseWerwolf(
   source: string,
   file = '<input>',
 ): { readonly pack: PackIR | null; readonly errors: readonly DslDiagnostic[] } {
-  const lexed = tokenizeKreis(source, file);
+  const lexed = tokenizeWerwolf(source, file);
   const errors: DslDiagnostic[] = [...lexed.errors];
   const c: ParserCursor = {
     tokens: lexed.tokens,
@@ -538,7 +639,7 @@ export function parseKreis(
     pos: 0,
   };
 
-  let packId = file.replace(/\.kreis$/, '');
+  let packId = file.replace(/\.(werwolf|kreis)$/, '');
   let defaultLayer: RuleLayer = 'pack';
 
   if (isIdent(peek(c), 'pack')) {
@@ -646,30 +747,35 @@ export function parseKreis(
       advance(c);
       const fnTok = expectIdent(c);
       expectSym(c, '(');
-      const arg0 = expectIdent(c);
-      expectSym(c, ',');
-      const arg1 = expectIdent(c);
+      const args: string[] = [];
+      const firstArg = expectIdent(c);
+      if (firstArg) args.push(firstArg.value);
+      while (isSym(peek(c), ',')) {
+        advance(c);
+        const nextArg = expectIdent(c);
+        if (nextArg) args.push(nextArg.value);
+      }
       expectSym(c, ')');
       expectSym(c, '=>');
       const outcome = parseRuleOutcome(c);
-      if (fnTok && arg0 && arg1 && outcome) {
-        if (
-          fnTok.value === 'resolve' ||
-          fnTok.value === 'reroute' ||
-          fnTok.value === 'inspect' ||
-          fnTok.value === 'on_drugs'
-        ) {
+      if (fnTok && args.length > 0 && outcome) {
+        const fn = fnTok.value;
+        if (fn === 'on_drug' && args.length !== 1) {
+          addError(c, fnTok, `on_drug erwartet genau 1 Rollen-Argument, erhalten: ${args.length}.`);
+        } else if ((fn === 'resolve' || fn === 'inspect') && args.length !== 2) {
+          addError(c, fnTok, `${fn} erwartet genau 2 Argumente, erhalten: ${args.length}.`);
+        } else if (fn === 'resolve' || fn === 'inspect' || fn === 'on_drug') {
           ruleCounter += 1;
           rules.push({
-            id: `${packId}:${fnTok.value}:${arg0.value},${arg1.value}#${ruleCounter}`,
-            fn: fnTok.value as DispatchFnName,
-            argTypes: [arg0.value, arg1.value],
+            id: `${packId}:${fn}:${args.join(',')}#${ruleCounter}`,
+            fn: fn as DispatchFnName,
+            argTypes: args,
             layer: explicitLayer ?? defaultLayer,
             outcome,
             span: { file, line: fnTok.line, col: fnTok.col },
           });
         } else {
-          addError(c, fnTok, `Unbekannte Dispatch-Funktion "${fnTok.value}".`);
+          addError(c, fnTok, `Unbekannte Dispatch-Funktion "${fn}".`);
         }
       }
       continue;
@@ -689,7 +795,7 @@ export function parseKreis(
         if (isIdent(inner, 'traits')) {
           advance(c);
           expectSym(c, ':');
-          traits = [...traits, ...parseTraitList(c)];
+          traits = [...traits, ...parseIdentOrDottedList(c)];
         } else if (isIdent(inner, 'prompt')) {
           advance(c);
           const p = parsePromptBlock(c);
@@ -784,7 +890,7 @@ export function parseKreis(
         } else if (isIdent(inner, 'traits')) {
           advance(c);
           expectSym(c, ':');
-          traits = [...traits, ...parseTraitList(c)];
+          traits = [...traits, ...parseIdentOrDottedList(c)];
         } else if (isIdent(inner, 'replace')) {
           advance(c);
           const from = parseDottedName(c);
@@ -836,11 +942,11 @@ export function parseKreis(
         if (isIdent(inner, 'active')) {
           advance(c);
           expectSym(c, ':');
-          active = parseTraitList(c);
+          active = parseIdentOrDottedList(c);
         } else if (isIdent(inner, 'reveal_only')) {
           advance(c);
           expectSym(c, ':');
-          revealOnly = parseTraitList(c);
+          revealOnly = parseIdentOrDottedList(c);
         } else {
           addError(c, inner, `Unbekanntes Feld "${inner.value}" in wake_order.`);
           advance(c);

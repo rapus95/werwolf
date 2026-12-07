@@ -13,18 +13,18 @@ const TWO_CHAR_SYMBOLS = new Set(['<:', '=>', '->', '..', '&&', '||']);
 const ONE_CHAR_SYMBOLS = new Set(['.', ':', ',', '(', ')', '{', '}', '[', ']', '=', '!', '@']);
 
 function isIdentStart(ch: string): boolean {
-  return /[A-Za-z_]/.test(ch);
+  return /[\p{L}_]/u.test(ch);
 }
 
 function isIdentPart(ch: string): boolean {
-  return /[A-Za-z0-9_]/.test(ch);
+  return /[\p{L}\p{N}_]/u.test(ch);
 }
 
 function isDigit(ch: string): boolean {
   return /[0-9]/.test(ch);
 }
 
-export function tokenizeKreis(
+export function tokenizeWerwolf(
   source: string,
   file = '<input>',
 ): { readonly tokens: readonly Token[]; readonly errors: readonly DslDiagnostic[] } {

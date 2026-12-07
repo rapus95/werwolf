@@ -1,4 +1,4 @@
-name: Validate, Test & Deploy Stuhlkreis
+name: Validate, Test & Deploy Werwolf DM
 
 on:
   push:

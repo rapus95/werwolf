@@ -1,0 +1,206 @@
+pack freiburg layer pack
+
+// Zusätzliche Typen dieses Regel-Packs
+struct Vampirbiss       <: NachtAngriff
+struct InquisitorBrand  <: Unblockbar
+struct InquisitorLinse  <: Info
+struct GuardSchutz      <: ActiveDefense
+struct GuardExtraLeben  <: PassiveDefense
+struct VampirImmunität  <: PassiveDefense
+struct PrinzSchutz      <: PassiveDefense
+
+// Ziel-Expansion
+bind TargetMode(Vampirbiss)      = ByHouse
+bind TargetMode(GuardSchutz)     = ByLocation
+bind TargetMode(InquisitorLinse) = ByPlayer
+bind TargetMode(InquisitorBrand) = ByPlayer
+
+// Multiple-Dispatch: 2D Inquisitor, Guard, Vampir & Prinz
+rule inspect(InquisitorLinse, AuraHexe)   => AuraSignal(evil, "Böse (Hexe)", "Inquisitor erkennt die Hexe als böse")
+rule inspect(InquisitorLinse, AuraVampir) => AuraSignal(vampire, "Böse (Vampir)", "Inquisitor erkennt den Vampir als böse")
+
+rule resolve(NachtAngriff, GuardSchutz)   => SacrificeDefender(WächterOpfer, "Guard opfert sich für das geschützte Haus")
+rule resolve(GiftAngriff, GuardSchutz)    => CollateralDefender(WächterOpfer, "Gifttrank durchdringt Guard und tötet ihn mit")
+rule resolve(Kill, GuardExtraLeben)       => Pierce("Extra-Leben schützt nur gegen eigenes Guard-Opfer")
+rule resolve(WächterOpfer, GuardExtraLeben) => ConsumeAndBlock("Guard überlebt seinen nächsten Schutz-Einsatz")
+
+rule resolve(NachtAngriff, VampirImmunität) => Pierce("Vampir-Immunität schützt nur gegen Werwölfe")
+rule resolve(WolfAngriff, VampirImmunität)  => Block("Vampir ist immun gegen Werwolf-Angriffe")
+
+rule resolve(Kill, PrinzSchutz)  => Pierce("Prinz-Schutz gilt nur gegen Dorf-Abstimmung")
+rule resolve(Lynch, PrinzSchutz) => RevealAndBlock("Prinz enthüllt sich und überlebt diese Abstimmung")
+
+// 1D Multiple-Dispatch: on_drug direkt an den Rollen
+rule on_drug(WeißerWolf) => Action {
+  label: "Weißer Wolf (auf Drogen): zusätzlicher Solo-Angriff"
+  select: 0..1 from alive where !self
+  emit: [Wolfsbiss]
+}
+
+rule on_drug(Vampir) => Action {
+  label: "Vampir (auf Drogen): zusätzlicher Solo-Biss"
+  select: 0..1 from alive where !self
+  emit: [Vampirbiss]
+}
+
+rule on_drug(Gerber) => GrantBuff(GerberDrugWin, "Gerber auf Drogen: darf morgen erneut solo per Lynch gewinnen")
+
+rule on_drug(Dorfmatratze) => Action {
+  label: "Dorfmatratze (auf Drogen): Hausparty (zieht 0..2 Häuser zu sich)"
+  select: 0..2 from alive where !self
+  emit: [Pull(self)]
+}
+
+rule on_drug(Inquisitor) => GrantPhaseMod(VoteQuota, 2, "Inquisitor auf Drogen: morgen müssen 2 Personen gehängt werden")
+
+rule on_drug(Zuhälter) => Action {
+  label: "Zuhälter (auf Drogen): zieht Häuser zur Designierten"
+  guard: has_living(worker)
+  select: 0..2 from alive where !rel(worker)
+  emit: [Pull(worker)]
+}
+
+rule on_drug(Guard) => GrantDefense(GuardExtraLeben, "Guard auf Drogen: überlebt nächsten Angriff in seiner Guardian-Rolle")
+
+// Vampir-Rudel-Bundle
+bundle VampirePack {
+  traits: [Faction.Vampire, Aura.Vampire, Group.Vampires]
+
+  prompt vampire_pack_bite {
+    label: "Vampire wählen gemeinsam ein Beiß-Haus"
+    scope: group(Group.Vampires)
+    at: night(40)
+    select: 1..1 from alive where !has(Faction.Vampire)
+    cadence: every(1)
+    emit: [Vampirbiss]
+  }
+}
+
+role Drogendealer {
+  icon: "💊"
+  color: "#10b981"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt give_drugs {
+    label: "Drogendealer verteilt Drogen (erwacht zuerst)"
+    scope: self
+    at: night(5)
+    select: 0..1 from alive where !self
+    cadence: every(1)
+    emit: [Drug()]
+  }
+}
+
+role Vampir with VampirePack {
+  icon: "🧛"
+  color: "#dc2626"
+  intrinsic_defense: VampirImmunität
+
+  on Vampirbiss => defer(PostVote)
+}
+
+role WeißerWolf with WolfPack {
+  icon: "🐺‍❄️"
+  color: "#e2e8f0"
+  replace Faction.Wolf -> Faction.Solo
+
+  prompt devour_wolf {
+    label: "Weißer Wolf frisst optional einen Mitwolf"
+    scope: self
+    at: night(55)
+    select: 0..1 from alive where has(Group.Pack) && !self
+    cadence: every(2, from: 2)
+    emit: [Wolfsbiss]
+  }
+}
+
+role Gerber {
+  icon: "🪓"
+  color: "#b45309"
+  traits: [Faction.Solo, Aura.Good]
+  win_on: Lynch(day: 1, buff: GerberDrugWin)
+}
+
+role Dorfmatratze {
+  icon: "🛏️"
+  color: "#f472b6"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt visit_house {
+    label: "Dorfmatratze wählt ein Haus zum Übernachten"
+    scope: self
+    at: night(20)
+    select: 0..1 from alive where !self
+    cadence: every(1)
+    emit: [Move(self)]
+  }
+}
+
+role Zuhälter {
+  icon: "🎩"
+  color: "#fb923c"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt pimp_designate {
+    label: "Zuhälter designiert seine Zwangsprostituierte"
+    scope: self
+    at: night(28)
+    guard: no_living(worker)
+    select: 1..1 from alive where !self
+    cadence: every(1)
+    emit: [Link(worker, directed)]
+  }
+
+  prompt pimp_move {
+    label: "Zuhälter schickt die Designierte in ein Haus"
+    scope: self
+    at: night(30)
+    guard: has_living(worker)
+    select: 1..1 from alive where !rel(worker)
+    cadence: every(1)
+    emit: [Move(worker)]
+  }
+}
+
+role Guard {
+  icon: "🛡️"
+  color: "#38bdf8"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt guard_protect {
+    label: "Guard schützt das Haus einer Person (ByLocation)"
+    scope: self
+    at: night(18)
+    select: 1..1 from alive where !last_target
+    cadence: every(1)
+    emit: [GuardSchutz]
+  }
+}
+
+role Inquisitor {
+  icon: "🕯️"
+  color: "#fbbf24"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt inquisitor_burn {
+    label: "Inquisitor springt auf: 'Brenn!'"
+    scope: self
+    at: day(20)
+    select: 0..1 from alive where !self
+    cadence: once
+    emit: [InquisitorLinse, InquisitorBrand]
+    hint: aura_inspect(InquisitorLinse)
+  }
+}
+
+role Prinz {
+  icon: "👑"
+  color: "#facc15"
+  traits: [Faction.Village, Aura.Good]
+  intrinsic_defense: PrinzSchutz
+}
+
+wake_order {
+  active: [Drogendealer, Amor, Guard, Dorfmatratze, Zuhälter, Vampir, Werwolf, WeißerWolf, Hexe, Seher]
+  reveal_only: [Jäger, Gerber, Inquisitor, Prinz]
+}

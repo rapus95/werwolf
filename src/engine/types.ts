@@ -1,6 +1,7 @@
 import type {
   AmbiguityDiagnostic,
   DispatchFnName,
+  EmitSpec,
   PhaseTime,
   PromptDef,
   RuleDef,
@@ -51,6 +52,7 @@ export type GroundFact =
       readonly at: PhaseTime;
       readonly promptId: string;
       readonly actorId: string;
+      readonly emits: readonly EmitSpec[];
       readonly effectType: string;
       readonly targetIds: readonly string[];
       readonly skipped?: boolean;
@@ -77,19 +79,16 @@ export type ProvenanceKind =
   | 'GroundFact'
   | 'InHouse'
   | 'HousePull'
-  | 'HouseSwap'
-  | 'Rerouted'
   | 'EmptyHouseMiss'
   | 'Drugged'
   | 'DrugDispatch'
+  | 'DefenseGranted'
   | 'BuffGranted'
-  | 'BuffConsumed'
-  | 'DesignatedWorker'
+  | 'RelationLinked'
   | 'KillClaim'
   | 'SaveClaim'
   | 'Resolution'
   | 'DeferredTrigger'
-  | 'LinkPair'
   | 'InspectResult'
   | 'Died'
   | 'Survived'
@@ -126,6 +125,7 @@ export type PlayerRuntimeState = {
   readonly tags: readonly string[];
   readonly inHouseId: string;
   readonly guestsInOwnHouse: readonly string[];
+  readonly relations: Readonly<Record<string, readonly string[]>>;
   readonly loversWith: readonly string[];
   readonly designatedWorkerId?: string;
   readonly pimpId?: string;
@@ -169,7 +169,7 @@ export type NightEdge = {
   readonly toTargetIds: readonly string[];
   readonly effectType: string;
   readonly targetMode: TargetModeKind;
-  readonly category: 'visit' | 'route' | 'attack' | 'defense' | 'inspect' | 'relation' | 'drug';
+  readonly category: 'visit' | 'attack' | 'defense' | 'inspect' | 'relation' | 'drug';
   readonly label: string;
 };
 
@@ -205,7 +205,7 @@ export type DispatchOutcome =
   | {
       readonly ok: true;
       readonly fn: DispatchFnName;
-      readonly argTypes: readonly [string, string];
+      readonly argTypes: readonly string[];
       readonly winner: RuleDef;
       readonly overridden: readonly RuleDef[];
       readonly outcome: RuleOutcomeSpec;
@@ -213,7 +213,7 @@ export type DispatchOutcome =
   | {
       readonly ok: false;
       readonly fn: DispatchFnName;
-      readonly argTypes: readonly [string, string];
+      readonly argTypes: readonly string[];
       readonly error: 'no_matching_rule' | 'ambiguous';
       readonly message: string;
       readonly ambiguity?: AmbiguityDiagnostic;

@@ -84,13 +84,17 @@ export function isSubtype(
 
 function strictlyMoreSpecific(
   types: Readonly<Record<string, TypeNode>>,
-  a: readonly [string, string],
-  b: readonly [string, string],
+  a: readonly string[],
+  b: readonly string[],
 ): boolean {
-  const d0 = subtypeDistance(types, a[0], b[0]);
-  const d1 = subtypeDistance(types, a[1], b[1]);
-  if (d0 === null || d1 === null) return false;
-  return d0 > 0 || d1 > 0;
+  if (a.length !== b.length) return false;
+  let hasStrict = false;
+  for (let i = 0; i < a.length; i += 1) {
+    const d = subtypeDistance(types, a[i]!, b[i]!);
+    if (d === null) return false;
+    if (d > 0) hasStrict = true;
+  }
+  return hasStrict;
 }
 
 function minimalDominantRules(
@@ -109,15 +113,15 @@ function minimalDominantRules(
 
 export function dispatchMethod(
   fn: DispatchFnName,
-  argTypes: readonly [string, string],
+  argTypes: readonly string[],
   rules: readonly RuleDef[],
   types: Readonly<Record<string, TypeNode>>,
 ): DispatchOutcome {
   const matching = rules.filter(
     (r) =>
       r.fn === fn &&
-      subtypeDistance(types, argTypes[0], r.argTypes[0]) !== null &&
-      subtypeDistance(types, argTypes[1], r.argTypes[1]) !== null,
+      r.argTypes.length === argTypes.length &&
+      r.argTypes.every((expected, i) => subtypeDistance(types, argTypes[i]!, expected) !== null),
   );
 
   if (matching.length === 0) {
@@ -126,7 +130,7 @@ export function dispatchMethod(
       fn,
       argTypes,
       error: 'no_matching_rule',
-      message: `Keine Dispatch-Regel für ${fn}(${argTypes[0]}, ${argTypes[1]}) gefunden.`,
+      message: `Keine Dispatch-Regel für ${fn}(${argTypes.join(', ')}) gefunden.`,
     };
   }
 
@@ -142,7 +146,7 @@ export function dispatchMethod(
   if (minimal.length > 1) {
     const ruleA = minimal[0]!;
     const ruleB = minimal[1]!;
-    const message = `AmbiguousMethodError in ${fn}(${argTypes[0]}, ${argTypes[1]}) auf Layer "${ruleA.layer}": "${ruleA.id}" (${ruleA.argTypes.join(', ')}) kollidiert mit "${ruleB.id}" (${ruleB.argTypes.join(', ')}).`;
+    const message = `AmbiguousMethodError in ${fn}(${argTypes.join(', ')}) auf Layer "${ruleA.layer}": "${ruleA.id}" (${ruleA.argTypes.join(', ')}) kollidiert mit "${ruleB.id}" (${ruleB.argTypes.join(', ')}).`;
     return {
       ok: false,
       fn,
@@ -173,6 +177,28 @@ export function dispatchMethod(
   };
 }
 
+function recordAmbiguity(
+  found: Map<string, AmbiguityDiagnostic>,
+  fn: DispatchFnName,
+  layer: RuleLayer,
+  tuple: readonly string[],
+  minimal: readonly RuleDef[],
+): void {
+  const ruleA = minimal[0]!;
+  const ruleB = minimal[1]!;
+  const pairKey = [fn, layer, ruleA.id, ruleB.id].sort().join('|');
+  if (!found.has(pairKey)) {
+    found.set(pairKey, {
+      fn,
+      layer,
+      ruleA,
+      ruleB,
+      witnessTuple: tuple,
+      message: `AmbiguousMethodError in ${fn} auf Layer "${layer}" für (${tuple.join(', ')}): (${ruleA.argTypes.join(', ')}) vs. (${ruleB.argTypes.join(', ')})`,
+    });
+  }
+}
+
 export function checkAmbiguities(
   rules: readonly RuleDef[],
   types: Readonly<Record<string, TypeNode>>,
@@ -183,7 +209,7 @@ export function checkAmbiguities(
 
   if (concreteTypes.length === 0) return [];
 
-  const fns: readonly DispatchFnName[] = ['resolve', 'reroute', 'inspect', 'on_drugs'];
+  const fns: readonly DispatchFnName[] = ['resolve', 'inspect', 'on_drug'];
   const layers: readonly RuleLayer[] = ['core', 'pack', 'houserule'];
   const found = new Map<string, AmbiguityDiagnostic>();
 
@@ -192,30 +218,33 @@ export function checkAmbiguities(
       const layerRules = rules.filter((r) => r.fn === fn && r.layer === layer);
       if (layerRules.length < 2) continue;
 
-      for (const t0 of concreteTypes) {
-        for (const t1 of concreteTypes) {
-          const matching = layerRules.filter(
-            (r) =>
-              subtypeDistance(types, t0, r.argTypes[0]) !== null &&
-              subtypeDistance(types, t1, r.argTypes[1]) !== null,
+      if (fn === 'on_drug') {
+        const unaryRules = layerRules.filter((r) => r.argTypes.length === 1);
+        for (const t0 of concreteTypes) {
+          const matching = unaryRules.filter(
+            (r) => subtypeDistance(types, t0, r.argTypes[0]!) !== null,
           );
           if (matching.length < 2) continue;
-
           const minimal = minimalDominantRules(matching, types);
           if (minimal.length > 1) {
-            const ruleA = minimal[0]!;
-            const ruleB = minimal[1]!;
-            const pairKey = [fn, layer, ruleA.id, ruleB.id].sort().join('|');
-            if (!found.has(pairKey)) {
-              found.set(pairKey, {
-                fn,
-                layer,
-                ruleA,
-                ruleB,
-                witnessTuple: [t0, t1],
-                message: `AmbiguousMethodError in ${fn} auf Layer "${layer}" für (${t0}, ${t1}): (${ruleA.argTypes.join(', ')}) vs. (${ruleB.argTypes.join(', ')})`,
-              });
-            }
+            recordAmbiguity(found, fn, layer, [t0], minimal);
+          }
+        }
+        continue;
+      }
+
+      const binaryRules = layerRules.filter((r) => r.argTypes.length === 2);
+      for (const t0 of concreteTypes) {
+        for (const t1 of concreteTypes) {
+          const matching = binaryRules.filter(
+            (r) =>
+              subtypeDistance(types, t0, r.argTypes[0]!) !== null &&
+              subtypeDistance(types, t1, r.argTypes[1]!) !== null,
+          );
+          if (matching.length < 2) continue;
+          const minimal = minimalDominantRules(matching, types);
+          if (minimal.length > 1) {
+            recordAmbiguity(found, fn, layer, [t0, t1], minimal);
           }
         }
       }

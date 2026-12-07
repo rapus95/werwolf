@@ -1,9 +1,9 @@
 {
-  "name": "stuhlkreis",
-  "version": "0.1.0",
+  "name": "werwolf-dm",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Local-first Social-Deduction DM-Assistent PWA mit .kreis-DSL, geschichtetem Multiple Dispatch und Provenance-DAG",
+  "description": "Local-first Werwolf DM-Assistent PWA mit .werwolf-DSL, geschichtetem Multiple Dispatch und Provenance-DAG",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

@@ -1,6 +1,7 @@
 import { loadBuiltinProgram } from '../dsl/compiler.ts';
 import type { CompiledProgram, PhaseTime } from '../dsl/ir.ts';
 import { createEvaluationCache, evaluateWithCache, type EvaluationCache } from '../engine/cache.ts';
+import { formatEmitsSummary } from '../engine/datalog.ts';
 import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
 
@@ -55,7 +56,7 @@ function isNightActiveOrRevealRole(ir: CompiledProgram, roleId: string): boolean
   if (ir.wakeOrder.active.includes(roleId) || ir.wakeOrder.revealOnly.includes(roleId)) {
     return true;
   }
-  return roleDef.prompts.some((p) => p.at.phase === 'night' && p.cadence.kind !== 'on_drugs');
+  return roleDef.prompts.some((p) => p.at.phase === 'night');
 }
 
 function canonicalOrderRank(ir: CompiledProgram, roleId: string): number {
@@ -66,7 +67,7 @@ function canonicalOrderRank(ir: CompiledProgram, roleId: string): number {
   const roleDef = ir.roles[roleId];
   if (!roleDef) return 9999;
   const orders = roleDef.prompts
-    .filter((p) => p.at.phase === 'night' && p.cadence.kind !== 'on_drugs')
+    .filter((p) => p.at.phase === 'night')
     .map((p) => p.at.order);
   return orders.length > 0 ? 500 + Math.min(...orders) : 900;
 }
@@ -312,10 +313,10 @@ export function loadFreiburgDeckPreset(state: StoreState): StoreState {
     { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
     { id: 'slot_guard', roles: ['Guard'], count: 1 },
     { id: 'slot_dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
-    { id: 'slot_zuhaelter', roles: ['Zuhaelter'], count: 1 },
+    { id: 'slot_zuhälter', roles: ['Zuhälter'], count: 1 },
     { id: 'slot_vampir', roles: ['Vampir'], count: 2 },
     { id: 'slot_werwolf', roles: ['Werwolf'], count: 2 },
-    { id: 'slot_weisserwolf', roles: ['WeisserWolf'], count: 1 },
+    { id: 'slot_weißerwolf', roles: ['WeißerWolf'], count: 1 },
     { id: 'slot_hexe', roles: ['Hexe'], count: 1 },
     { id: 'slot_seher', roles: ['Seher'], count: 1 },
     { id: 'slot_inquisitor', roles: ['Inquisitor'], count: 1 },
@@ -472,7 +473,7 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
     ['Paulina', ['Gerber', 'Amor']],
     ['Tom', ['Guard']],
     ['Sina', ['Dorfmatratze']],
-    ['Zoe', ['Zuhaelter']],
+    ['Zoe', ['Zuhälter']],
     ['Vanessa', ['Vampir']],
     ['Lukas', ['Werwolf']],
     ['Sabrina', ['Hexe']],
@@ -485,7 +486,7 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
     { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
     { id: 'slot_guard', roles: ['Guard'], count: 1 },
     { id: 'slot_dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
-    { id: 'slot_zuhaelter', roles: ['Zuhaelter'], count: 1 },
+    { id: 'slot_zuhälter', roles: ['Zuhälter'], count: 1 },
     { id: 'slot_vampir', roles: ['Vampir'], count: 1 },
     { id: 'slot_werwolf', roles: ['Werwolf'], count: 1 },
     { id: 'slot_hexe', roles: ['Hexe'], count: 1 },
@@ -644,6 +645,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
   }
 
   const seq = nextSeq(state.log);
+  const effectLabel = formatEmitsSummary(prompt.prompt.emits);
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
@@ -651,7 +653,8 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     at: state.evaluation.currentPhase,
     promptId: prompt.promptId,
     actorId: prompt.actorId,
-    effectType: prompt.prompt.emit,
+    emits: prompt.prompt.emits,
+    effectType: effectLabel,
     targetIds: [...targets],
     skipped: isEphemeral || targets.length === 0,
   };
@@ -664,7 +667,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
       ? `${prompt.roleId} (Schein-Aufruf) weiter.`
       : prompt.isRevealOnly
         ? `${prompt.roleId} gemerkt.`
-        : `${prompt.prompt.emit} geloggt.`,
+        : `${effectLabel} geloggt.`,
   });
 
   const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
@@ -695,6 +698,7 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
   if (!prompt) return state;
 
   const seq = nextSeq(state.log);
+  const effectLabel = formatEmitsSummary(prompt.prompt.emits);
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
@@ -702,7 +706,8 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
     at: state.evaluation.currentPhase,
     promptId: prompt.promptId,
     actorId: prompt.actorId,
-    effectType: prompt.prompt.emit,
+    emits: prompt.prompt.emits,
+    effectType: effectLabel,
     targetIds: [],
     skipped: true,
   };
