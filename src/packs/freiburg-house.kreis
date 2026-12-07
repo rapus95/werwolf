@@ -1,0 +1,111 @@
+pack freiburg_house layer pack
+
+// Zusätzliche Typen dieses Regel-Packs
+struct WhiteWolfAttack(actor, target) <: Lethal
+struct VampireBite(actor, target)     <: Lethal
+struct SwapHouses(actor, targets)     <: Route
+struct InquisitorLens(actor, target)  <: Info
+struct AuraVampire()                  <: AuraTag
+
+// Holy-Trait-Bindings
+bind TargetMode(WhiteWolfAttack) = ByHouse
+bind TargetMode(VampireBite)     = ByHouse
+bind TargetMode(SwapHouses)      = ByPlayer
+bind TargetMode(InquisitorLens)  = ByPlayer
+
+// Multiple-Dispatch-Erweiterungen
+rule reroute(Effect, SwapHouses)    => Redirected("Zuhälter tauscht die Häuser")
+rule reroute(Visit, SwapHouses)     => Bypassed("Besuch folgt direkt dem Sitzplatz")
+rule reroute(WitchHeal, SwapHouses) => Bypassed("Heiltrank wirkt direkt am gewählten Opfer")
+
+rule inspect(SeerLens, AuraVampire)       => AuraSignal(neutral, "Unauffällig (Seher)", "Seherin unterscheidet Vampir nicht vom Dorf")
+rule inspect(InquisitorLens, AuraGood)    => AuraSignal(good, "Kein Vampir", "Inquisitor erkennt keinen Vampir")
+rule inspect(InquisitorLens, AuraEvil)    => AuraSignal(good, "Kein Vampir", "Inquisitor sucht nur Vampire")
+rule inspect(InquisitorLens, AuraNeutral) => AuraSignal(good, "Kein Vampir", "Inquisitor erkennt keinen Vampir")
+rule inspect(InquisitorLens, AuraVampire) => AuraSignal(vampire, "Vampir enttarnt!", "Inquisitor entlarvt den Vampir eindeutig")
+
+// Rollen aus den Freiburger Runden
+role WeisserWolf with WolfPack {
+  icon: "🐺‍❄️"
+  color: "#e2e8f0"
+  replace Faction.Wolf -> Faction.Solo
+
+  prompt devour_wolf {
+    label: "Weißer Wolf frisst optional einen Mitwolf"
+    scope: self
+    at: night(55)
+    select: 0..1 from alive where has(Group.Pack) && !self
+    cadence: every(2, from: 2)
+    emit: WhiteWolfAttack
+  }
+}
+
+role Dorfmatratze {
+  icon: "🛏️"
+  color: "#f472b6"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt visit_house {
+    label: "Dorfmatratze übernachtet bei jemandem"
+    scope: self
+    at: night(20)
+    select: 1..1 from alive where !self && !last_target
+    cadence: every(1)
+    emit: Visit
+  }
+}
+
+role Zuhaelter {
+  icon: "🎩"
+  color: "#fb923c"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt swap_houses {
+    label: "Zuhälter tauscht zwei Häuser"
+    scope: self
+    at: night(30)
+    select: 2..2 from alive
+    cadence: every(1)
+    emit: SwapHouses
+  }
+}
+
+role Vampir {
+  icon: "🧛"
+  color: "#dc2626"
+  traits: [Faction.Solo, Aura.Vampire]
+
+  prompt vampire_bite {
+    label: "Vampir beißt ein Haus (stirbt nach Abstimmung)"
+    scope: self
+    at: night(40)
+    select: 1..1 from alive where !self
+    cadence: every(1)
+    emit: VampireBite
+  }
+
+  on VampireBite => defer when PhaseReached(PostVote) && alive(target) emit Kill(VampireBite)
+}
+
+role Inquisitor {
+  icon: "🕯️"
+  color: "#fbbf24"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt inquisitor_check {
+    label: "Inquisitor prüft auf Vampir"
+    scope: self
+    at: night(75)
+    select: 1..1 from alive where !self
+    cadence: every(1)
+    emit: InquisitorLens
+    hint: aura_inspect(InquisitorLens)
+  }
+}
+
+role Gerber {
+  icon: "🪓"
+  color: "#a16207"
+  traits: [Faction.Solo, Aura.Neutral]
+  win_on: Lynch
+}

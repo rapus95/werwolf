@@ -1,0 +1,21 @@
+{
+  "name": "stuhlkreis",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first Social-Deduction DM-Assistent PWA mit .kreis-DSL, geschichtetem Multiple Dispatch und Provenance-DAG",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "validate-packs": "node scripts/validate-packs.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}

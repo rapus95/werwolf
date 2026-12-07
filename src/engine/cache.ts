@@ -1,0 +1,63 @@
+import type { CompiledProgram } from '../dsl/ir.ts';
+import { evaluateLog } from './evaluator.ts';
+import type { EvaluationResult, GroundFact } from './types.ts';
+
+export type EvaluationCache = {
+  readonly entries: Map<string, EvaluationResult>;
+  hits: number;
+  misses: number;
+};
+
+export function createEvaluationCache(): EvaluationCache {
+  return {
+    entries: new Map<string, EvaluationResult>(),
+    hits: 0,
+    misses: 0,
+  };
+}
+
+export function hashFactPrefix(facts: readonly GroundFact[]): string {
+  // FNV-1a 32-bit dual hash for deterministic fast cache keying
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const serialized = JSON.stringify(facts);
+  for (let i = 0; i < serialized.length; i += 1) {
+    const code = serialized.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${facts.length}:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+}
+
+export function evaluateWithCache(
+  log: readonly GroundFact[],
+  ir: CompiledProgram,
+  cache: EvaluationCache,
+): EvaluationResult {
+  const irKey = `${ir.packs.map((p) => p.id).join(',')}:${ir.rules.length}:${Object.keys(ir.targetModes).length}`;
+  const key = `${irKey}|${hashFactPrefix(log)}`;
+
+  const cached = cache.entries.get(key);
+  if (cached) {
+    cache.hits += 1;
+    return {
+      ...cached,
+      cacheStats: { hits: cache.hits, misses: cache.misses },
+    };
+  }
+
+  cache.misses += 1;
+  const result = evaluateLog(log, ir);
+  if (cache.entries.size > 256) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest !== undefined) cache.entries.delete(oldest);
+  }
+  cache.entries.set(key, result);
+
+  return {
+    ...result,
+    cacheStats: { hits: cache.hits, misses: cache.misses },
+  };
+}

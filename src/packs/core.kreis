@@ -1,0 +1,173 @@
+pack core layer core
+
+// 1. Offene Typ-Taxonomie (Julia-Stil)
+abstract Effect
+abstract Lethal        <: Effect
+abstract DefenseOrNone <: Effect
+abstract Defense       <: DefenseOrNone
+abstract Spatial       <: Effect
+abstract Info          <: Effect
+abstract Relation      <: Effect
+abstract Route         <: Effect
+
+struct WolfAttack(actor, target)  <: Lethal
+struct WitchPoison(actor, target) <: Lethal
+struct Lynch(actor, target)       <: Lethal
+struct Heartbreak(actor, target)  <: Lethal
+struct HunterShot(actor, target)  <: Lethal
+
+struct NoDefense()                <: DefenseOrNone
+struct Protect(actor, target)     <: Defense
+struct WitchHeal(actor, target)   <: Defense
+
+struct Visit(actor, target)       <: Spatial
+struct SeerLens(actor, target)    <: Info
+struct AmorLink(actor, targets)   <: Relation
+struct NoRoute()                  <: Route
+
+// Aura-Tags für Multiple Dispatch auf inspect(Lens, AuraTag)
+abstract AuraTag
+struct AuraGood()    <: AuraTag
+struct AuraEvil()    <: AuraTag
+struct AuraNeutral() <: AuraTag
+
+// 2. Holy-Trait-Bindings: wie Effekte Ziele expandieren
+bind TargetMode(WolfAttack)  = ByHouse
+bind TargetMode(WitchPoison) = ByHouse
+bind TargetMode(WitchHeal)   = ByHouse
+bind TargetMode(Protect)     = ByHouse
+bind TargetMode(Visit)       = ByOwner
+bind TargetMode(SeerLens)    = ByPlayer
+bind TargetMode(AmorLink)    = ByPlayer
+bind TargetMode(Lynch)       = ByPlayer
+bind TargetMode(Heartbreak)  = ByPlayer
+bind TargetMode(HunterShot)  = ByPlayer
+
+// 3. Basis-Multiple-Dispatch-Regeln
+rule reroute(Effect, NoRoute) => Bypassed("Keine aktive Haus-Umlenkung")
+
+rule resolve(Lethal, NoDefense)   => Pierced("Kein aktiver Schutz vorhanden")
+rule resolve(Lethal, Defense)     => Blocked("Durch Schutzfähigkeit abgewehrt")
+rule resolve(WitchPoison, Protect) => Pierced("Gifttrank durchdringt normalen Schutz")
+rule resolve(Heartbreak, Defense) => Pierced("Liebeskummer ist unaufhaltsam")
+rule resolve(Lynch, Defense)      => Pierced("Tagesabstimmung ignoriert Nachtschutz")
+
+rule inspect(Info, AuraGood)    => AuraSignal(good, "Dorf-Aura", "Keine dunkle Rudel-Aura")
+rule inspect(Info, AuraEvil)    => AuraSignal(evil, "Wolf-Aura", "Dunkle Rudel-Aura erkannt")
+rule inspect(Info, AuraNeutral) => AuraSignal(neutral, "Neutrale Aura", "Weder Dorf noch Wolf")
+
+// 4. Wiederverwendbare Trait- & Prompt-Bundles
+bundle WolfPack {
+  traits: [Faction.Wolf, Aura.Evil, Group.Pack]
+
+  prompt pack_hunt {
+    label: "Werwölfe wählen ein Opfer"
+    scope: group(Group.Pack)
+    at: night(50)
+    select: 1..1 from alive where !has(Faction.Wolf)
+    cadence: every(1)
+    emit: WolfAttack
+  }
+}
+
+// 5. Kern-Rollen
+role Dorfbewohner {
+  icon: "🌾"
+  color: "#60a5fa"
+  traits: [Faction.Village, Aura.Good]
+}
+
+role Werwolf with WolfPack {
+  icon: "🐺"
+  color: "#ef4444"
+}
+
+role Beschuetzer {
+  icon: "🛡️"
+  color: "#38bdf8"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt protect_house {
+    label: "Beschützer schützt ein Haus"
+    scope: self
+    at: night(25)
+    select: 1..1 from alive where !last_target
+    cadence: every(1)
+    emit: Protect
+  }
+}
+
+role Hexe {
+  icon: "🧪"
+  color: "#a855f7"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt witch_heal {
+    label: "Hexe: Heiltrank einsetzen?"
+    scope: self
+    at: night(60)
+    select: 0..1 from alive where pending(WolfAttack)
+    cadence: once
+    emit: WitchHeal
+    hint: speculative_wolf_victims
+  }
+
+  prompt witch_poison {
+    label: "Hexe: Gifttrank einsetzen?"
+    scope: self
+    at: night(61)
+    select: 0..1 from alive where !self
+    cadence: once
+    emit: WitchPoison
+  }
+}
+
+role Seher {
+  icon: "🔮"
+  color: "#818cf8"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt seer_check {
+    label: "Seherin prüft eine Person"
+    scope: self
+    at: night(70)
+    select: 1..1 from alive where !self
+    cadence: every(1)
+    emit: SeerLens
+    hint: aura_inspect(SeerLens)
+  }
+}
+
+role Amor {
+  icon: "💘"
+  color: "#ec4899"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt amor_link {
+    label: "Amor verkuppelt zwei Personen"
+    scope: self
+    at: night(10)
+    select: 2..2 from alive
+    cadence: once
+    emit: AmorLink
+  }
+
+  on AmorLink => defer when Died(partner) && alive(self) emit Kill(Heartbreak)
+}
+
+role Jaeger {
+  icon: "🏹"
+  color: "#f59e0b"
+  traits: [Faction.Village, Aura.Good]
+
+  prompt hunter_shot {
+    label: "Jäger gibt letzten Schuss ab"
+    scope: self
+    at: reactive(10)
+    select: 0..1 from alive where !self
+    cadence: once
+    emit: HunterShot
+  }
+
+  on Self => defer when Died(self) emit Prompt(hunter_shot)
+}

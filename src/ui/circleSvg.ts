@@ -1,0 +1,326 @@
+import type { NightEdge, PlayerRuntimeState, ScheduledPrompt } from '../engine/types.ts';
+import type { StoreState } from '../store/gameStore.ts';
+
+export type CircleCallbacks = {
+  readonly onSelectPlayer: (playerId: string) => void;
+  readonly onInspectPlayer: (playerId: string) => void;
+  readonly onSwapSeats: (playerA: string, playerB: string) => void;
+  readonly onDropRoleOnPlayer: (playerId: string, roleId: string) => void;
+};
+
+type Point = { readonly x: number; readonly y: number };
+
+const EDGE_COLOR: Readonly<Record<NightEdge['category'], string>> = {
+  visit: '#f472b6',
+  route: '#fb923c',
+  attack: '#ef4444',
+  defense: '#22c55e',
+  inspect: '#818cf8',
+  relation: '#ec4899',
+};
+
+const STAGE_LABEL: Readonly<Record<string, string>> = {
+  Night: 'Nacht',
+  Dawn: 'Morgengrauen',
+  Day: 'Tag',
+  Vote: 'Abstimmung',
+  PostVote: 'Nach Abstimmung',
+};
+
+function computeSeatPositions(count: number): Map<number, Point> {
+  const map = new Map<number, Point>();
+  const cx = 380;
+  const cy = 320;
+  const rx = 258;
+  const ry = 224;
+  for (let i = 0; i < count; i += 1) {
+    const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(count, 1);
+    map.set(i, {
+      x: Math.round(cx + rx * Math.cos(angle)),
+      y: Math.round(cy + ry * Math.sin(angle)),
+    });
+  }
+  return map;
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function curvedEdgePath(from: Point, to: Point, curveOffset: number): string {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const len = Math.hypot(dx, dy) || 1;
+  // Shorten endpoints so arrowheads land cleanly on node outer ring
+  const padStart = 40;
+  const padEnd = 44;
+  const sx = from.x + (dx / len) * padStart;
+  const sy = from.y + (dy / len) * padStart;
+  const ex = to.x - (dx / len) * padEnd;
+  const ey = to.y - (dy / len) * padEnd;
+
+  const mx = (sx + ex) / 2;
+  const my = (sy + ey) / 2;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const cx = mx + nx * curveOffset;
+  const cy = my + ny * curveOffset;
+  return `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+}
+
+export function renderCircleSvg(
+  container: HTMLElement,
+  state: StoreState,
+  activePrompt: ScheduledPrompt | null,
+  cb: CircleCallbacks,
+): void {
+  const { players, currentPhase, edges, activeSwaps } = state.evaluation;
+  const isSetup = currentPhase.day === 0;
+  const posBySeat = computeSeatPositions(players.length);
+  const posById = new Map<string, Point>();
+  players.forEach((p, idx) => {
+    posById.set(p.playerId, posBySeat.get(idx)!);
+  });
+
+  const allowedSet = new Set(activePrompt?.allowedTargetIds ?? []);
+  const selectedSet = new Set(state.selectedTargetIds);
+
+  const centerTitle = isSetup
+    ? 'Setup-Modus'
+    : `${STAGE_LABEL[currentPhase.stage] ?? currentPhase.stage} ${currentPhase.day}`;
+  const aliveCount = players.filter((p) => p.alive).length;
+  const centerSub =
+    players.length === 0
+      ? 'Spieler hinzufügen oder Beispielrunde laden'
+      : isSetup
+        ? `${players.length} Plätze · Ziehen zum Tauschen`
+        : `${aliveCount} / ${players.length} lebend`;
+
+  const edgesMarkup = edges
+    .map((edge, idx) => {
+      const fromPt = posById.get(edge.fromPlayerId);
+      if (!fromPt) return '';
+      const color = EDGE_COLOR[edge.category];
+      const dash =
+        edge.category === 'visit'
+          ? 'stroke-dasharray="6 4"'
+          : edge.category === 'inspect'
+            ? 'stroke-dasharray="3 4"'
+            : '';
+
+      return edge.toTargetIds
+        .map((targetId, tIdx) => {
+          const toPt = posById.get(targetId);
+          if (!toPt) return '';
+          const offset = (idx % 2 === 0 ? 1 : -1) * (24 + tIdx * 18);
+          const d = curvedEdgePath(fromPt, toPt, offset);
+          return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.4" ${dash} opacity="0.88" marker-end="url(#arrow-${edge.category})" />`;
+        })
+        .join('');
+    })
+    .join('');
+
+  const swapLinesMarkup = activeSwaps
+    .map((sw) => {
+      const aPt = posById.get(sw.a);
+      const bPt = posById.get(sw.b);
+      if (!aPt || !bPt) return '';
+      return `<line x1="${aPt.x}" y1="${aPt.y}" x2="${bPt.x}" y2="${bPt.y}" stroke="#fb923c" stroke-width="2" stroke-dasharray="5 5" opacity="0.55" />`;
+    })
+    .join('');
+
+  const nodesMarkup = players
+    .map((p: PlayerRuntimeState, idx: number) => {
+      const pt = posById.get(p.playerId)!;
+      const isSetupSelected = isSetup && state.selectedSetupPlayerId === p.playerId;
+      const isTargetSelected = selectedSet.has(p.playerId);
+      const isTargetAllowed = activePrompt ? allowedSet.has(p.playerId) : true;
+      const isDimmed = activePrompt && !isTargetAllowed && !isTargetSelected;
+      const isHouseEmpty = !isSetup && p.alive && p.inHouseId !== p.playerId;
+
+      const primaryRole = p.roles[0] ? state.ir.roles[p.roles[0]] : undefined;
+      const accent = primaryRole?.color ?? '#64748b';
+      const roleIcons = p.roles
+        .map((rId) => state.ir.roles[rId]?.icon ?? '🎭')
+        .join(' ');
+      const roleText =
+        p.roles.length > 0 ? p.roles.join(' + ') : 'Ohne Rolle';
+
+      const statusBadges: string[] = [];
+      if (!p.alive) statusBadges.push('💀');
+      if (p.bittenPending) statusBadges.push('🩸');
+      if (p.protectedBy) statusBadges.push('🛡️');
+      if (p.loversWith.length > 0) statusBadges.push('💘');
+
+      const ringStroke = isTargetSelected
+        ? '#f59e0b'
+        : isSetupSelected
+          ? '#38bdf8'
+          : isTargetAllowed && activePrompt
+            ? '#22c55e'
+            : accent;
+      const ringWidth = isTargetSelected || isSetupSelected ? 3.5 : 2.2;
+      const houseDash = isHouseEmpty ? 'stroke-dasharray="5 4"' : '';
+
+      const guestChips = p.guestsInOwnHouse
+        .map((guestId, gIdx) => {
+          const gx = -38 + gIdx * 76;
+          const gy = 48;
+          return `
+            <g transform="translate(${gx}, ${gy})">
+              <rect x="-34" y="-10" width="68" height="20" rx="10" fill="#3b0764" stroke="#f472b6" stroke-width="1.2"/>
+              <text x="0" y="3.5" text-anchor="middle" fill="#fbcfe8" font-size="10.5" font-weight="600">🛏️ ${escapeXml(guestId)}</text>
+            </g>
+          `;
+        })
+        .join('');
+
+      const emptyTag = isHouseEmpty
+        ? `<g transform="translate(0, 48)"><rect x="-26" y="-9" width="52" height="18" rx="9" fill="#1e293b" stroke="#64748b" stroke-width="1"/><text x="0" y="3" text-anchor="middle" fill="#94a3b8" font-size="9.5">leer</text></g>`
+        : '';
+
+      return `
+        <g class="seat-node ${!p.alive ? 'is-dead' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+           data-player-id="${escapeXml(p.playerId)}"
+           transform="translate(${pt.x}, ${pt.y})"
+           style="cursor: pointer;">
+          <circle r="42" fill="#0f172a" fill-opacity="0.94" stroke="${ringStroke}" stroke-width="${ringWidth}" ${houseDash} />
+          <circle r="36" fill="${p.alive ? '#1e293b' : '#18181b'}" opacity="${p.alive ? '0.92' : '0.65'}" />
+          <text x="0" y="-15" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="600">#${idx + 1} ${escapeXml(roleIcons || '')}</text>
+          <text x="0" y="3" text-anchor="middle" fill="${p.alive ? '#f8fafc' : '#94a3b8'}" font-size="13" font-weight="700" ${!p.alive ? 'text-decoration="line-through"' : ''}>${escapeXml(p.name)}</text>
+          <text x="0" y="18" text-anchor="middle" fill="${accent}" font-size="8.8" font-weight="500">${escapeXml(roleText.slice(0, 15))}</text>
+          ${
+            statusBadges.length > 0
+              ? `<text x="27" y="-24" text-anchor="middle" font-size="13">${statusBadges.join('')}</text>`
+              : ''
+          }
+          <g class="seat-inspect-btn" data-inspect-id="${escapeXml(p.playerId)}" transform="translate(-28, -28)" style="cursor: zoom-in;">
+            <circle r="11" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+            <text x="0" y="3.5" text-anchor="middle" fill="#cbd5e1" font-size="10">🔍</text>
+          </g>
+          ${guestChips || emptyTag}
+        </g>
+      `;
+    })
+    .join('');
+
+  const markerDefs = Object.entries(EDGE_COLOR)
+    .map(
+      ([cat, color]) => `
+      <marker id="arrow-${cat}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="${color}" />
+      </marker>`,
+    )
+    .join('');
+
+  container.innerHTML = `
+    <div class="circle-wrap">
+      <svg class="circle-svg" viewBox="0 0 760 640" role="img" aria-label="Stuhlkreis Sitzordnung">
+        <defs>
+          ${markerDefs}
+        </defs>
+        <ellipse cx="380" cy="320" rx="258" ry="224" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 6" />
+        <g class="circle-center">
+          <circle cx="380" cy="320" r="88" fill="#0f172a" fill-opacity="0.88" stroke="#334155" stroke-width="1.5" />
+          <text x="380" y="308" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="700">${escapeXml(centerTitle)}</text>
+          <text x="380" y="330" text-anchor="middle" fill="#94a3b8" font-size="11.5">${escapeXml(centerSub)}</text>
+          ${
+            activeSwaps.length > 0
+              ? `<text x="380" y="352" text-anchor="middle" fill="#fb923c" font-size="11">🎩 Tausch: ${activeSwaps.map((s) => `${escapeXml(s.a)}⇄${escapeXml(s.b)}`).join(', ')}</text>`
+              : ''
+          }
+        </g>
+        ${swapLinesMarkup}
+        ${edgesMarkup}
+        ${nodesMarkup}
+      </svg>
+      <div class="circle-legend">
+        <span><i class="dot" style="background:#f472b6"></i>Besuch</span>
+        <span><i class="dot" style="background:#fb923c"></i>Haustausch</span>
+        <span><i class="dot" style="background:#ef4444"></i>Angriff</span>
+        <span><i class="dot" style="background:#22c55e"></i>Schutz/Heilung</span>
+        <span><i class="dot" style="background:#818cf8"></i>Prüfung</span>
+        <span><i class="dot" style="background:#ec4899"></i>Verliebt</span>
+      </div>
+    </div>
+  `;
+
+  const svg = container.querySelector('svg');
+  if (!svg) return;
+
+  // Wire inspect buttons first (stop propagation so tap doesn't trigger target selection)
+  svg.querySelectorAll<SVGGElement>('[data-inspect-id]').forEach((btn) => {
+    btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.inspectId;
+      if (id) cb.onInspectPlayer(id);
+    });
+  });
+
+  // Wire Drag & Drop Role Drop onto seat nodes + Pointer Drag-to-Swap seats
+  let draggingId: string | null = null;
+  let dragStart: Point | null = null;
+  let movedEnough = false;
+
+  svg.querySelectorAll<SVGGElement>('.seat-node').forEach((node) => {
+    const playerId = node.dataset.playerId;
+    if (!playerId) return;
+
+    node.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      node.classList.add('is-drop-hover');
+    });
+    node.addEventListener('dragleave', () => {
+      node.classList.remove('is-drop-hover');
+    });
+    node.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      node.classList.remove('is-drop-hover');
+      const roleId = ev.dataTransfer?.getData('text/stuhlkreis-role');
+      if (roleId) {
+        cb.onDropRoleOnPlayer(playerId, roleId);
+      }
+    });
+
+    node.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      draggingId = playerId;
+      dragStart = { x: ev.clientX, y: ev.clientY };
+      movedEnough = false;
+    });
+  });
+
+  const handlePointerMove = (ev: PointerEvent): void => {
+    if (!draggingId || !dragStart) return;
+    if (Math.hypot(ev.clientX - dragStart.x, ev.clientY - dragStart.y) > 10) {
+      movedEnough = true;
+    }
+  };
+
+  const handlePointerUp = (ev: PointerEvent): void => {
+    if (!draggingId) return;
+    const sourceId = draggingId;
+    const wasDrag = movedEnough;
+    draggingId = null;
+    dragStart = null;
+    movedEnough = false;
+
+    const el = document.elementFromPoint(ev.clientX, ev.clientY);
+    const targetNode = el?.closest<SVGGElement>('.seat-node');
+    const targetId = targetNode?.dataset.playerId ?? null;
+
+    if (wasDrag && targetId && targetId !== sourceId) {
+      cb.onSwapSeats(sourceId, targetId);
+    } else if (!wasDrag) {
+      cb.onSelectPlayer(sourceId);
+    }
+  };
+
+  svg.addEventListener('pointermove', handlePointerMove);
+  window.addEventListener('pointerup', handlePointerUp, { once: true });
+}

@@ -1,0 +1,9 @@
+pack houserules layer houserule
+
+// Lokaler Hausregel-Layer (Type Piracy & TargetMode-Überschreibungen)
+// Beispiele (einkommentieren zum Aktivieren):
+//
+// @layer(houserule)
+// rule resolve(VampireBite, WitchHeal) => Pierced("Hausregel: Heiltrank hilft nicht gegen Vampirbiss")
+//
+// bind TargetMode(SeerLens) = ByHouse

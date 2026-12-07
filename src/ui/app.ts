@@ -1,0 +1,184 @@
+import { loadPersistedState, persistHouseRules, persistLog } from '../storage/idb.ts';
+import {
+  addPlayer,
+  advancePhase,
+  applyDMOverride,
+  assignRole,
+  commitCurrentPrompt,
+  createInitialStore,
+  deleteFactById,
+  getActivePrompt,
+  loadFreiburgExamplePreset,
+  logLynchVote,
+  removePlayer,
+  removeRole,
+  resetGame,
+  selectPrompt,
+  skipCurrentPrompt,
+  startGame,
+  swapTwoSeats,
+  toggleTargetSelection,
+  undoLastFact,
+  updateHouseRules,
+  type AppTab,
+  type StoreState,
+} from '../store/gameStore.ts';
+import { renderActionBar } from './actionBar.ts';
+import { renderCircleSvg } from './circleSvg.ts';
+import { renderDslView } from './dslView.ts';
+import { renderLogView } from './logView.ts';
+import { renderProvenanceDrawer } from './provenanceDrawer.ts';
+
+function esc(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function mountApp(root: HTMLElement): void {
+  let state: StoreState = createInitialStore();
+
+  const update = (next: StoreState, options?: { saveLog?: boolean; saveRules?: boolean }): void => {
+    state = next;
+    render();
+    if (options?.saveLog !== false) {
+      void persistLog(state.log);
+    }
+    if (options?.saveRules) {
+      void persistHouseRules(state.customHouseRules);
+    }
+  };
+
+  const render = (): void => {
+    const activePrompt = getActivePrompt(state);
+    const { currentPhase } = state.evaluation;
+    const isSetup = currentPhase.day === 0;
+
+    root.innerHTML = `
+      <div class="app-shell">
+        <header class="topbar">
+          <div class="brand">
+            <img src="./icon.svg" alt="" class="brand-icon" width="28" height="28" />
+            <div>
+              <h1>Stuhlkreis</h1>
+              <span class="brand-sub">DM-Assistent · Social Deduction</span>
+            </div>
+          </div>
+          <nav class="tab-nav" aria-label="Bereiche">
+            <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Stuhlkreis</button>
+            <button type="button" class="tab-btn ${state.activeTab === 'log' ? 'is-active' : ''}" data-tab="log">Protokoll (${state.log.length})</button>
+            <button type="button" class="tab-btn ${state.activeTab === 'dsl' ? 'is-active' : ''}" data-tab="dsl">Rollen &amp; DSL</button>
+          </nav>
+        </header>
+
+        ${
+          state.lastNotice
+            ? `<div class="notice-bar" role="status">${esc(state.lastNotice)}</div>`
+            : ''
+        }
+
+        <main class="main-area" id="main-area"></main>
+        <div class="drawer-root" id="drawer-root"></div>
+      </div>
+    `;
+
+    root.querySelectorAll<HTMLElement>('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab as AppTab;
+        update({ ...state, activeTab: tab }, { saveLog: false });
+      });
+    });
+
+    const mainEl = root.querySelector<HTMLElement>('#main-area')!;
+    const drawerEl = root.querySelector<HTMLElement>('#drawer-root')!;
+
+    if (state.activeTab === 'circle') {
+      mainEl.innerHTML = `
+        <div class="circle-layout">
+          <div class="circle-pane" id="circle-pane"></div>
+          <aside class="sidebar-pane" id="sidebar-pane"></aside>
+        </div>
+      `;
+
+      const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
+      const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
+
+      renderCircleSvg(circlePane, state, activePrompt, {
+        onSelectPlayer: (playerId) => {
+          if (isSetup) {
+            update({ ...state, selectedSetupPlayerId: playerId }, { saveLog: false });
+            return;
+          }
+          if (activePrompt) {
+            if (activePrompt.allowedTargetIds.includes(playerId)) {
+              update(
+                toggleTargetSelection(state, playerId, activePrompt.prompt.select.max),
+                { saveLog: false },
+              );
+            }
+            return;
+          }
+          update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
+        },
+        onInspectPlayer: (playerId) => {
+          update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
+        },
+        onSwapSeats: (a, b) => {
+          update(swapTwoSeats(state, a, b));
+        },
+        onDropRoleOnPlayer: (playerId, roleId) => {
+          update(assignRole(state, playerId, roleId));
+        },
+      });
+
+      renderActionBar(sidebarPane, state, activePrompt, {
+        onAddPlayer: (name) => update(addPlayer(state, name)),
+        onRemovePlayer: (id) => update(removePlayer(state, id)),
+        onSelectSetupPlayer: (id) =>
+          update({ ...state, selectedSetupPlayerId: id }, { saveLog: false }),
+        onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
+        onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
+        onLoadPreset: () => update(loadFreiburgExamplePreset(state)),
+        onResetGame: () => update(resetGame(state)),
+        onStartGame: () => update(startGame(state)),
+        onAdvancePhase: () => update(advancePhase(state)),
+        onUndo: () => update(undoLastFact(state)),
+        onSelectPrompt: (key) => update(selectPrompt(state, key), { saveLog: false }),
+        onToggleTarget: (tId, max) =>
+          update(toggleTargetSelection(state, tId, max), { saveLog: false }),
+        onCommitPrompt: () => update(commitCurrentPrompt(state)),
+        onSkipPrompt: () => update(skipCurrentPrompt(state)),
+        onLogLynch: (tId) => update(logLynchVote(state, tId)),
+        onInspectPlayer: (pId) => update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
+      });
+    } else if (state.activeTab === 'log') {
+      renderLogView(mainEl, state, {
+        onDeleteFact: (factId) => update(deleteFactById(state, factId)),
+        onImportLog: (facts) => update(createInitialStore(facts, state.customHouseRules)),
+      });
+    } else {
+      renderDslView(mainEl, state, {
+        onApplyHouseRules: (src) => update(updateHouseRules(state, src), { saveLog: false, saveRules: true }),
+      });
+    }
+
+    renderProvenanceDrawer(drawerEl, state, {
+      onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
+      onDMOverride: (action, targetId, reason, tag) =>
+        update(applyDMOverride(state, action, targetId, reason, tag)),
+      onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
+      onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
+    });
+  };
+
+  render();
+
+  void loadPersistedState().then((persisted) => {
+    if ((persisted.log && persisted.log.length > 0) || persisted.houseRules) {
+      state = createInitialStore(persisted.log ?? [], persisted.houseRules ?? '');
+      render();
+    }
+  });
+}
