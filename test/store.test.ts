@@ -11,69 +11,97 @@ import {
   decrementDeckSlot,
   incrementDeckSlot,
   loadFreiburgDeckPreset,
-  mergeCatalogRoleIntoSlot,
+  mergeDeckSlots,
   reorderDeckSlot,
   selectPrompt,
   startGame,
   toggleCallDeadRoles,
   toggleLynchTarget,
+  toggleSinkInactive,
   toggleTargetSelection,
 } from '../src/store/gameStore.ts';
 
-describe('Setup DeckSlots, Merge, Unified WakeOrder & Ephemeral Settings', () => {
-  it('supports Katalog-Tap (+slot), Deck-Tap (+1), Deck-Slide-Away (-1), and Katalog-Drag Merge', () => {
+describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () => {
+  it('pre-populates all 15 roles at 0x in canonical order, supports swipe +1/-1 and 0x-on-0x Kombi-merge', () => {
     let s = createInitialStore();
     expect(s.callDeadRoles).toBe(true);
-    expect(s.setupDeck).toEqual([]);
+    expect(s.sinkInactiveRoles).toBe(true);
+    expect(s.setupDeck.length).toBe(15);
+    expect(s.setupDeck.every((slot) => slot.count === 0)).toBe(true);
+    expect(s.setupDeck[0]?.roles).toEqual(['Drogendealer']);
+    expect(s.setupDeck[13]?.roles).toEqual(['Prinz']);
+    expect(s.setupDeck[14]?.roles).toEqual(['Dorfbewohner']);
 
-    // Katalog-Tap adds Werwolf
+    // Tap / Swipe right adds Werwolf (single role stays at same canonical slot, count = 1 -> 2 -> 1 -> 0)
     s = addRoleFromCatalog(s, 'Werwolf');
-    expect(s.setupDeck.length).toBe(1);
-    const wolfSlotId = s.setupDeck[0]!.id;
-    expect(s.setupDeck[0]?.roles).toEqual(['Werwolf']);
-    expect(s.setupDeck[0]?.count).toBe(1);
+    const wolfSlot = s.setupDeck.find((sl) => sl.roles.length === 1 && sl.roles[0] === 'Werwolf')!;
+    expect(wolfSlot.count).toBe(1);
+    expect(s.wakeOrder).toContain('Werwolf');
 
-    // Deck-Tap increments to 2
-    s = incrementDeckSlot(s, wolfSlotId);
-    expect(s.setupDeck[0]?.count).toBe(2);
+    s = incrementDeckSlot(s, wolfSlot.id);
+    expect(s.setupDeck.find((sl) => sl.id === wolfSlot.id)?.count).toBe(2);
 
-    // Deck-Slide-Away decrements back to 1, then removes slot at 0
-    s = decrementDeckSlot(s, wolfSlotId);
-    expect(s.setupDeck[0]?.count).toBe(1);
-    s = decrementDeckSlot(s, wolfSlotId);
-    expect(s.setupDeck.length).toBe(0);
+    s = decrementDeckSlot(s, wolfSlot.id);
+    expect(s.setupDeck.find((sl) => sl.id === wolfSlot.id)?.count).toBe(1);
+    s = decrementDeckSlot(s, wolfSlot.id);
+    // Base role remains in catalog at 0x and leaves wakeOrder
+    expect(s.setupDeck.find((sl) => sl.id === wolfSlot.id)?.count).toBe(0);
+    expect(s.wakeOrder).not.toContain('Werwolf');
 
-    // Katalog-Tap adds Gerber, then Katalog-Drag merges Amor into Gerber slot!
-    s = addRoleFromCatalog(s, 'Gerber');
-    const gerberSlotId = s.setupDeck[0]!.id;
-    s = mergeCatalogRoleIntoSlot(s, 'Amor', gerberSlotId);
-    expect(s.setupDeck[0]?.roles).toEqual(['Gerber', 'Amor']);
+    // Merge 0x Gerber onto 0x Amor -> creates active Amor + Gerber Kombi-Slot (1x), base slots stay at 0x!
+    const amorSlotId = s.setupDeck.find((sl) => sl.roles.length === 1 && sl.roles[0] === 'Amor')!.id;
+    const gerberSlotId = s.setupDeck.find((sl) => sl.roles.length === 1 && sl.roles[0] === 'Gerber')!.id;
+    s = mergeDeckSlots(s, gerberSlotId, amorSlotId);
 
-    // Assigning the merged slot to a player assigns BOTH roles
+    const kombi = s.setupDeck.find(
+      (sl) => sl.roles.includes('Amor') && sl.roles.includes('Gerber'),
+    )!;
+    expect(kombi).toBeDefined();
+    expect(kombi.count).toBe(1);
+    expect(s.setupDeck.find((sl) => sl.id === amorSlotId)?.count).toBe(0);
+    expect(s.setupDeck.find((sl) => sl.id === gerberSlotId)?.count).toBe(0);
+
+    // Assigning Kombi-Slot to Paulina gives BOTH roles
     s = addPlayer(s, 'Paulina');
-    s = assignSlotToPlayer(s, 'Paulina', gerberSlotId);
+    s = assignSlotToPlayer(s, 'Paulina', kombi.id);
     const paulina = s.evaluation.players.find((p) => p.playerId === 'Paulina')!;
-    expect(paulina.roles).toEqual(['Gerber', 'Amor']);
+    expect(paulina.roles).toEqual(['Amor', 'Gerber']);
+
+    // Decrementing Kombi-Slot to 0 removes the Kombi-Slot cleanly
+    s = decrementDeckSlot(s, kombi.id);
+    expect(s.setupDeck.some((sl) => sl.id === kombi.id)).toBe(false);
+    expect(s.setupDeck.length).toBe(15);
   });
 
-  it('inserts roles in .werwolf wake_order (reveal_only at end) and unifies Deck + WakeOrder via reorderDeckSlot', () => {
+  it('reorders unified Deck+Order (before/after), preserves canonical wakeOrder, and toggles sinkInactive without mutating order', () => {
     let s = createInitialStore();
-    s = addRoleFromCatalog(s, 'Inquisitor');
-    s = addRoleFromCatalog(s, 'Drogendealer');
-    expect(s.setupDeck.map((slot) => slot.roles[0])).toEqual(['Drogendealer', 'Inquisitor']);
-
     s = loadFreiburgDeckPreset(s);
-    expect(s.setupDeck.some((slot) => slot.roles.includes('Gerber') && slot.roles.includes('Amor'))).toBe(true);
-    expect(s.setupDeck.some((slot) => slot.roles.includes('Zuhälter'))).toBe(true);
-    expect(s.setupDeck.some((slot) => slot.roles.includes('WeißerWolf'))).toBe(true);
-    expect(s.setupDeck[s.setupDeck.length - 1]?.roles).toEqual(['Inquisitor']);
+    const active = s.setupDeck.filter((sl) => sl.count > 0);
+    expect(active.some((sl) => sl.roles.includes('Gerber') && sl.roles.includes('Amor'))).toBe(true);
+    expect(active.some((sl) => sl.roles.includes('Zuhälter'))).toBe(true);
+    expect(active.some((sl) => sl.roles.includes('WeißerWolf'))).toBe(true);
+    expect(active[active.length - 1]?.roles).toEqual(['Inquisitor']);
+    // Inactive roles like Prinz remain at 0x
+    expect(s.setupDeck.find((sl) => sl.roles.length === 1 && sl.roles[0] === 'Prinz')?.count).toBe(0);
 
-    // Reordering two DeckSlots directly updates unified wakeOrder!
+    // Reordering slot2 before slot0 updates wakeOrder
     const slot0 = s.setupDeck[0]!;
     const slot2 = s.setupDeck[2]!;
-    s = reorderDeckSlot(s, slot2.id, slot0.id);
+    s = reorderDeckSlot(s, slot2.id, slot0.id, 'before');
     expect(s.setupDeck[0]?.id).toBe(slot2.id);
     expect(s.wakeOrder[0]).toBe(slot2.roles[0]);
+
+    // Reordering slot2 after slot0 puts slot2 at index 1
+    s = reorderDeckSlot(s, slot2.id, slot0.id, 'after');
+    expect(s.setupDeck[0]?.id).toBe(slot0.id);
+    expect(s.setupDeck[1]?.id).toBe(slot2.id);
+
+    // View filter toggle does NOT mutate underlying setupDeck order
+    const orderBeforeToggle = s.setupDeck.map((sl) => sl.id);
+    expect(s.sinkInactiveRoles).toBe(true);
+    s = toggleSinkInactive(s);
+    expect(s.sinkInactiveRoles).toBe(false);
+    expect(s.setupDeck.map((sl) => sl.id)).toEqual(orderBeforeToggle);
 
     expect(s.callDeadRoles).toBe(true);
     s = toggleCallDeadRoles(s);

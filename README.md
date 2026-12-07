@@ -4,7 +4,10 @@ Lokale, offline-fähige **Spielleiter-PWA** für Werwolf und andere Social-Deduc
 
 ## Kernfunktionen
 
-- **Touch-Setup (Katalog + Deck & Order in einem Feld):** Katalog-Tap legt Karten nach `.werwolf`-`wake_order` ins Deck; `Swipe-Rechts` (`+1`), `Swipe-Links` (`−1`) und vertikaler `Drag` (`↑`/`↓`) steuern Anzahl und Aufwachreihenfolge in derselben vertikalen Liste; Katalog-Drag oder `⊕` merged Kombi-Rollen (z. B. `Gerber + Amor` — mit Smart-Merge-Skip für reine Nacht-1-Kennenlernrollen); inkl. Toggle für Schein-Aufrufe toter Rollen (`callDeadRoles`) und klickbarem Konflikte-Badge für die statische `.werwolf`-Prüfung.
+- **3 DM-Phasen & vereinigtes Rollen-Deck (Touch-First):**
+  - **1. Rollen (ohne Stuhlkreis):** Einheitliche Liste aus Katalog (`0×`, ausgegraut) + aktivem Deck nach `.werwolf`-`wake_order`; `Tap`/`Swipe-Rechts` (`+1`), `Swipe-Links` (`−1`), `☰`-Drag-Handle (mit Rand-Auto-Scroll: oben/unten = Sortieren, Mitte = Kombi mergen, auch `0×` auf `0×`), plus non-destruktiver `0× nach unten`-Filter, `callDeadRoles`-Toggle und klickbarem Konflikte-Badge.
+  - **2. Sitzkreis:** SVG-Stuhlkreis zum Namen-Eintragen und Verteilen der aktiven Deck-Slots.
+  - **3. Spiel:** Nacht-, Junkie-, Tag- und sequenzielle Abstimmungsrunden.
 - **Kausales Backtracking & Diagramm-Spotlight:** Antippen einer Person verfolgt exakt deren kausale Elternkette zurück, dockt den Inspektor nicht-blockierend daneben an und blendet unbeteiligte Pfeile auf ~7 % Transparenz aus.
 - **Smartphone-Stuhlkreis mit Outline-Status & Pfeil-Farben:** Kompakter `540×540`-SVG-Kreis (auf Smartphones sticky oben angedockt). Aktive Akteure, Designierte, Auswahl und Inspektor werden über **Sitz-Outlines** markiert, Interaktionspfeile über klare Farben (Gelb = Besuch/Pull, Pink = Drogen, Grün = Schutz/Heilung, Rot = Angriff, Cyan = Scan, Violett = Paar/Relation).
 - **Lineare 5-Step-Nacht-Engine & strikt UTF-8 `.werwolf`-DSL:** `Positions (Move → Pull) → Attacks → Defenses → Poison → Dawn` über generischem `GroundFact`-Log, 1D-`on_drug(Rolle)`-Dispatch, Multi-Emit (z. B. `Inquisitor`: `[InquisitorLinse, InquisitorBrand]`), generischen Relationen `rel(...)`, `ConsumeAndBlock`/`RevealAndBlock` (`GuardExtraLeben`, `PrinzSchutz`) und sequenziellen `VoteQuota`-Abstimmungen.

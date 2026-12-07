@@ -20,6 +20,7 @@ export type StoreState = {
   readonly setupDeck: readonly DeckSlot[];
   readonly wakeOrder: readonly string[];
   readonly callDeadRoles: boolean;
+  readonly sinkInactiveRoles: boolean;
   readonly setupStep: SetupStep;
   readonly ir: CompiledProgram;
   readonly cache: EvaluationCache;
@@ -69,7 +70,35 @@ function canonicalOrderRank(ir: CompiledProgram, roleId: string): number {
   const orders = roleDef.prompts
     .filter((p) => p.at.phase === 'night')
     .map((p) => p.at.order);
-  return orders.length > 0 ? 500 + Math.min(...orders) : 900;
+  return orders.length > 0 ? 500 + Math.min(...orders) : 2000;
+}
+
+function buildDefaultCatalogDeck(ir: CompiledProgram): DeckSlot[] {
+  return Object.keys(ir.roles)
+    .sort((a, b) => canonicalOrderRank(ir, a) - canonicalOrderRank(ir, b) || a.localeCompare(b))
+    .map((roleId) => ({
+      id: `slot_${roleId}`,
+      roles: [roleId],
+      count: 0,
+    }));
+}
+
+function ensureAllBaseRolesInDeck(
+  ir: CompiledProgram,
+  deck: readonly DeckSlot[],
+): DeckSlot[] {
+  const existingBase = new Set(
+    deck.filter((s) => s.roles.length === 1).map((s) => s.roles[0]!),
+  );
+  const missing = Object.keys(ir.roles)
+    .filter((rId) => !existingBase.has(rId))
+    .sort((a, b) => canonicalOrderRank(ir, a) - canonicalOrderRank(ir, b) || a.localeCompare(b))
+    .map((roleId) => ({
+      id: `slot_${roleId}`,
+      roles: [roleId],
+      count: 0,
+    }));
+  return [...deck, ...missing];
 }
 
 function slotOrderRank(ir: CompiledProgram, slot: DeckSlot): number {
@@ -140,13 +169,18 @@ export function createInitialStore(
 ): StoreState {
   const ir = loadBuiltinProgram(customHouseRules);
   const cache = createEvaluationCache();
-  const wakeOrder = deriveWakeOrderFromDeck(ir, setupDeck);
+  const fullDeck = ensureAllBaseRolesInDeck(
+    ir,
+    setupDeck.length > 0 ? setupDeck : buildDefaultCatalogDeck(ir),
+  );
+  const wakeOrder = deriveWakeOrderFromDeck(ir, fullDeck);
   const base: StoreState = {
     log: initialLog,
     customHouseRules,
-    setupDeck,
+    setupDeck: fullDeck,
     wakeOrder,
     callDeadRoles: true,
+    sinkInactiveRoles: true,
     setupStep: initialLog.length > 0 ? 'seats' : 'deck',
     ir,
     cache,
@@ -171,27 +205,16 @@ export function addRoleFromCatalog(state: StoreState, roleId: string): StoreStat
   const existing = state.setupDeck.find(
     (slot) => slot.roles.length === 1 && slot.roles[0] === roleId,
   );
-  let nextDeck: DeckSlot[];
   if (existing) {
-    nextDeck = state.setupDeck.map((s) =>
-      s.id === existing.id ? { ...s, count: s.count + 1 } : s,
-    );
-  } else {
-    const newSlot: DeckSlot = { id: makeSlotId([roleId]), roles: [roleId], count: 1 };
-    const newRank = canonicalOrderRank(state.ir, roleId);
-    const insertIdx = state.setupDeck.findIndex(
-      (s) => slotOrderRank(state.ir, s) > newRank,
-    );
-    if (insertIdx < 0) {
-      nextDeck = [...state.setupDeck, newSlot];
-    } else {
-      nextDeck = [
-        ...state.setupDeck.slice(0, insertIdx),
-        newSlot,
-        ...state.setupDeck.slice(insertIdx),
-      ];
-    }
+    return incrementDeckSlot(state, existing.id);
   }
+  const newSlot: DeckSlot = { id: `slot_${roleId}`, roles: [roleId], count: 1 };
+  const newRank = canonicalOrderRank(state.ir, roleId);
+  const insertIdx = state.setupDeck.findIndex((s) => slotOrderRank(state.ir, s) > newRank);
+  const nextDeck =
+    insertIdx < 0
+      ? [...state.setupDeck, newSlot]
+      : [...state.setupDeck.slice(0, insertIdx), newSlot, ...state.setupDeck.slice(insertIdx)];
   const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
     ...state,
@@ -205,23 +228,80 @@ export function incrementDeckSlot(state: StoreState, slotId: string): StoreState
   const nextDeck = state.setupDeck.map((s) =>
     s.id === slotId ? { ...s, count: s.count + 1 } : s,
   );
-  return {
-    ...state,
-    setupDeck: nextDeck,
-    lastNotice: 'Kartenanzahl erhöht.',
-  };
-}
-
-export function decrementDeckSlot(state: StoreState, slotId: string): StoreState {
-  const nextDeck = state.setupDeck
-    .map((s) => (s.id === slotId ? { ...s, count: s.count - 1 } : s))
-    .filter((s) => s.count > 0);
   const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
     ...state,
     setupDeck: nextDeck,
     wakeOrder,
-    lastNotice: 'Karte vom Stapel geworfen.',
+    lastNotice: 'Kartenanzahl erhöht.',
+  });
+}
+
+export function decrementDeckSlot(state: StoreState, slotId: string): StoreState {
+  const nextDeck = state.setupDeck
+    .map((s) => (s.id === slotId ? { ...s, count: Math.max(0, s.count - 1) } : s))
+    .filter((s) => s.roles.length === 1 || s.count > 0);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
+  return recomputeStore({
+    ...state,
+    setupDeck: nextDeck,
+    wakeOrder,
+    lastNotice: 'Karte reduziert.',
+  });
+}
+
+export function mergeDeckSlots(
+  state: StoreState,
+  sourceSlotId: string,
+  targetSlotId: string,
+): StoreState {
+  if (sourceSlotId === targetSlotId) return state;
+  const source = state.setupDeck.find((s) => s.id === sourceSlotId);
+  const target = state.setupDeck.find((s) => s.id === targetSlotId);
+  if (!source || !target) return state;
+
+  const extra = source.roles.filter((r) => !target.roles.includes(r));
+  if (extra.length === 0) return state;
+  const mergedRoles = [...target.roles, ...extra];
+
+  let nextDeck: DeckSlot[];
+  if (target.roles.length === 1) {
+    const comboSlot: DeckSlot = {
+      id: makeSlotId(mergedRoles),
+      roles: mergedRoles,
+      count: Math.max(1, target.count),
+    };
+    const targetIdx = state.setupDeck.findIndex((s) => s.id === targetSlotId);
+    const updated = state.setupDeck.map((s) => {
+      if (s.id === targetSlotId) return { ...s, count: 0 };
+      if (s.id === sourceSlotId && s.count > 0) return { ...s, count: s.count - 1 };
+      return s;
+    });
+    nextDeck = [
+      ...updated.slice(0, targetIdx),
+      comboSlot,
+      ...updated.slice(targetIdx),
+    ].filter((s) => s.roles.length === 1 || s.count > 0);
+  } else {
+    nextDeck = state.setupDeck
+      .map((s) => {
+        if (s.id === targetSlotId) {
+          return { ...s, roles: mergedRoles, count: Math.max(1, s.count) };
+        }
+        if (s.id === sourceSlotId && s.count > 0) {
+          return { ...s, count: s.count - 1 };
+        }
+        return s;
+      })
+      .filter((s) => s.roles.length === 1 || s.count > 0);
+  }
+
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
+  return recomputeStore({
+    ...state,
+    setupDeck: nextDeck,
+    wakeOrder,
+    lastNotice: `Kombi-Rolle: ${mergedRoles.join(' + ')}`,
   });
 }
 
@@ -230,10 +310,13 @@ export function mergeCatalogRoleIntoSlot(
   roleId: string,
   slotId: string,
 ): StoreState {
+  const source = state.setupDeck.find((s) => s.roles.length === 1 && s.roles[0] === roleId);
+  if (source) {
+    return mergeDeckSlots(state, source.id, slotId);
+  }
   const nextDeck = state.setupDeck.map((slot) => {
-    if (slot.id !== slotId) return slot;
-    if (slot.roles.includes(roleId)) return slot;
-    return { ...slot, roles: [...slot.roles, roleId] };
+    if (slot.id !== slotId || slot.roles.includes(roleId)) return slot;
+    return { ...slot, roles: [...slot.roles, roleId], count: Math.max(1, slot.count) };
   });
   const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
@@ -248,15 +331,19 @@ export function reorderDeckSlot(
   state: StoreState,
   fromSlotId: string,
   toSlotId: string,
+  position: 'before' | 'after' = 'before',
 ): StoreState {
   if (fromSlotId === toSlotId) return state;
   const fromIdx = state.setupDeck.findIndex((s) => s.id === fromSlotId);
-  const toIdx = state.setupDeck.findIndex((s) => s.id === toSlotId);
-  if (fromIdx < 0 || toIdx < 0) return state;
+  if (fromIdx < 0) return state;
 
   const nextDeck = [...state.setupDeck];
   const [moved] = nextDeck.splice(fromIdx, 1);
-  nextDeck.splice(toIdx, 0, moved!);
+  const toIdx = nextDeck.findIndex((s) => s.id === toSlotId);
+  if (toIdx < 0) return state;
+
+  const insertAt = position === 'after' ? toIdx + 1 : toIdx;
+  nextDeck.splice(insertAt, 0, moved!);
 
   const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
@@ -298,33 +385,45 @@ export function toggleCallDeadRoles(state: StoreState): StoreState {
   });
 }
 
+export function toggleSinkInactive(state: StoreState): StoreState {
+  return {
+    ...state,
+    sinkInactiveRoles: !state.sinkInactiveRoles,
+    lastNotice: !state.sinkInactiveRoles
+      ? 'Nicht gewählte Rollen (0×) werden nach unten sortiert.'
+      : 'Alle Rollen werden in ihrer festen Reihenfolge angezeigt.',
+  };
+}
+
 export function clearDeck(state: StoreState): StoreState {
+  const cleared = buildDefaultCatalogDeck(state.ir);
   return recomputeStore({
     ...state,
-    setupDeck: [],
+    setupDeck: cleared,
     wakeOrder: [],
-    lastNotice: 'Kartendeck geleert.',
+    lastNotice: 'Kartendeck geleert (alle Rollen auf 0×).',
   });
 }
 
 export function loadFreiburgDeckPreset(state: StoreState): StoreState {
-  const deck: DeckSlot[] = [
-    { id: 'slot_dealer', roles: ['Drogendealer'], count: 1 },
+  const preset: DeckSlot[] = [
+    { id: 'slot_Drogendealer', roles: ['Drogendealer'], count: 1 },
     { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
-    { id: 'slot_guard', roles: ['Guard'], count: 1 },
-    { id: 'slot_dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
-    { id: 'slot_zuhälter', roles: ['Zuhälter'], count: 1 },
-    { id: 'slot_vampir', roles: ['Vampir'], count: 2 },
-    { id: 'slot_werwolf', roles: ['Werwolf'], count: 2 },
-    { id: 'slot_weißerwolf', roles: ['WeißerWolf'], count: 1 },
-    { id: 'slot_hexe', roles: ['Hexe'], count: 1 },
-    { id: 'slot_seher', roles: ['Seher'], count: 1 },
-    { id: 'slot_inquisitor', roles: ['Inquisitor'], count: 1 },
+    { id: 'slot_Guard', roles: ['Guard'], count: 1 },
+    { id: 'slot_Dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
+    { id: 'slot_Zuhälter', roles: ['Zuhälter'], count: 1 },
+    { id: 'slot_Vampir', roles: ['Vampir'], count: 2 },
+    { id: 'slot_Werwolf', roles: ['Werwolf'], count: 2 },
+    { id: 'slot_WeißerWolf', roles: ['WeißerWolf'], count: 1 },
+    { id: 'slot_Hexe', roles: ['Hexe'], count: 1 },
+    { id: 'slot_Seher', roles: ['Seher'], count: 1 },
+    { id: 'slot_Inquisitor', roles: ['Inquisitor'], count: 1 },
   ];
-  const wakeOrder = deriveWakeOrderFromDeck(state.ir, deck);
+  const fullDeck = ensureAllBaseRolesInDeck(state.ir, preset);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, fullDeck);
   return recomputeStore({
     ...state,
-    setupDeck: deck,
+    setupDeck: fullDeck,
     wakeOrder,
     lastNotice: 'Freiburg-Kartendeck geladen (inkl. Gerber+Amor Kombi).',
   });
@@ -481,17 +580,17 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
     ['Inq', ['Inquisitor']],
   ];
 
-  const deck: DeckSlot[] = [
-    { id: 'slot_dealer', roles: ['Drogendealer'], count: 1 },
+  const presetDeck: DeckSlot[] = [
+    { id: 'slot_Drogendealer', roles: ['Drogendealer'], count: 1 },
     { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
-    { id: 'slot_guard', roles: ['Guard'], count: 1 },
-    { id: 'slot_dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
-    { id: 'slot_zuhälter', roles: ['Zuhälter'], count: 1 },
-    { id: 'slot_vampir', roles: ['Vampir'], count: 1 },
-    { id: 'slot_werwolf', roles: ['Werwolf'], count: 1 },
-    { id: 'slot_hexe', roles: ['Hexe'], count: 1 },
-    { id: 'slot_seher', roles: ['Seher'], count: 1 },
-    { id: 'slot_inquisitor', roles: ['Inquisitor'], count: 1 },
+    { id: 'slot_Guard', roles: ['Guard'], count: 1 },
+    { id: 'slot_Dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
+    { id: 'slot_Zuhälter', roles: ['Zuhälter'], count: 1 },
+    { id: 'slot_Vampir', roles: ['Vampir'], count: 1 },
+    { id: 'slot_Werwolf', roles: ['Werwolf'], count: 1 },
+    { id: 'slot_Hexe', roles: ['Hexe'], count: 1 },
+    { id: 'slot_Seher', roles: ['Seher'], count: 1 },
+    { id: 'slot_Inquisitor', roles: ['Inquisitor'], count: 1 },
   ];
 
   const facts: GroundFact[] = [];
@@ -519,11 +618,12 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
     }
   }
 
-  const wakeOrder = deriveWakeOrderFromDeck(state.ir, deck);
+  const fullDeck = ensureAllBaseRolesInDeck(state.ir, presetDeck);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, fullDeck);
   return recomputeStore({
     ...state,
     log: facts,
-    setupDeck: deck,
+    setupDeck: fullDeck,
     wakeOrder,
     setupStep: 'seats',
     selectedSetupPlayerId: 'Paulina',
@@ -539,6 +639,7 @@ export function resetGame(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     log: [],
+    setupStep: 'deck',
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,

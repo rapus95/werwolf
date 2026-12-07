@@ -844,54 +844,170 @@ select {
   transform: scale(1.03);
 }
 
+.phase-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.phase-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  padding: 9px 8px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.phase-pill.is-active {
+  background: var(--surface-2);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.phase-pill:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.phase1-wrap {
+  max-width: 680px;
+  margin: 0 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.toggle-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .deck-vertical-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
+.deck-divider {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 6px 4px 2px;
+  border-top: 1px dashed var(--border);
+  margin-top: 4px;
+}
+
 .deck-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
-  background: rgba(30, 41, 59, 0.85);
+  padding: 9px 10px;
+  background: rgba(30, 41, 59, 0.88);
   border: 1px solid var(--border);
   border-left: 4px solid var(--chip-color, var(--accent));
   border-radius: 10px;
-  cursor: grab;
   user-select: none;
   touch-action: pan-y;
-  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+}
+
+.deck-row.is-inactive {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: rgba(51, 65, 85, 0.7);
+  border-left-color: #475569;
+  color: var(--muted);
+  opacity: 0.74;
 }
 
 .deck-row.is-reveal-only {
   border-style: dashed;
-  background: rgba(15, 23, 42, 0.85);
-  opacity: 0.92;
 }
 
-.deck-row.is-merge-hover {
+.deck-row.is-dragging {
+  opacity: 0.32;
+  pointer-events: none;
+}
+
+.deck-row.drop-before {
+  box-shadow: 0 -3px 0 0 var(--accent);
+}
+
+.deck-row.drop-after {
+  box-shadow: 0 3px 0 0 var(--accent);
+}
+
+.deck-row.drop-merge {
   border-color: #38bdf8;
   background: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55);
   transform: scale(1.015);
 }
 
 .deck-row.swipe-plus {
   border-color: #22c55e;
-  background: rgba(34, 197, 94, 0.18);
-  transform: translateX(10px);
+  background: rgba(34, 197, 94, 0.2);
+  transform: translateX(12px);
 }
 
 .deck-row.swipe-minus {
   border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.18);
-  transform: translateX(-10px);
+  background: rgba(239, 68, 68, 0.2);
+  transform: translateX(-12px);
 }
 
-.deck-row.is-drag-target {
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(71, 85, 105, 0.6);
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  flex-shrink: 0;
+  font-size: 0.95rem;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+  color: var(--text);
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45);
+}
+
+.drag-ghost {
+  position: fixed;
+  transform: translate(-18px, -50%);
+  pointer-events: none;
+  z-index: 999;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: var(--text);
+  border: 1px solid var(--accent);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  font-size: 0.84rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.drag-ghost.is-merge {
+  border-color: #38bdf8;
+  background: #0c4a6e;
+  color: #e0f2fe;
 }
 
 .deck-row-idx {
@@ -905,13 +1021,18 @@ select {
 .deck-row-name {
   flex: 1;
   min-width: 0;
-  font-size: 0.83rem;
+  font-size: 0.86rem;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+}
+
+.deck-count.is-zero {
+  background: #334155;
+  color: #cbd5e1;
 }
 
 .reveal-tag {

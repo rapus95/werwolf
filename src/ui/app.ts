@@ -17,6 +17,7 @@ import {
   incrementDeckSlot,
   loadFreiburgDeckPreset,
   loadFreiburgExamplePreset,
+  mergeDeckSlots,
   mergeCatalogRoleIntoSlot,
   moveDeckSlot,
   removePlayer,
@@ -30,6 +31,7 @@ import {
   swapTwoSeats,
   toggleCallDeadRoles,
   toggleLynchTarget,
+  toggleSinkInactive,
   toggleTargetSelection,
   undoLastFact,
   updateHouseRules,
@@ -52,13 +54,9 @@ function esc(str: string): string {
 
 export function mountApp(root: HTMLElement): void {
   let state: StoreState = createInitialStore();
-  let mergeTargetSlotId: string | null = null;
 
   const update = (next: StoreState, options?: { saveLog?: boolean; saveRules?: boolean }): void => {
     state = next;
-    if (mergeTargetSlotId && !state.setupDeck.some((s) => s.id === mergeTargetSlotId)) {
-      mergeTargetSlotId = null;
-    }
     render();
     if (options?.saveLog !== false) {
       void persistLog(state.log);
@@ -70,8 +68,10 @@ export function mountApp(root: HTMLElement): void {
 
   const render = (): void => {
     const activePrompt = getActivePrompt(state);
-    const { currentPhase } = state.evaluation;
+    const { currentPhase, players } = state.evaluation;
     const isSetup = currentPhase.day === 0;
+    const dmPhase: 1 | 2 | 3 = isSetup ? (state.setupStep === 'deck' ? 1 : 2) : 3;
+    const totalDeckCards = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
 
     root.innerHTML = `
       <div class="app-shell">
@@ -110,12 +110,106 @@ export function mountApp(root: HTMLElement): void {
     const mainEl = root.querySelector<HTMLElement>('#main-area')!;
 
     if (state.activeTab === 'circle') {
+      const stepperHtml = `
+        <nav class="phase-stepper" aria-label="DM-Phasen">
+          <button type="button"
+                  class="phase-pill ${dmPhase === 1 ? 'is-active' : ''}"
+                  data-dm-phase="deck"
+                  ${!isSetup ? 'disabled' : ''}>
+            1. Rollen (${totalDeckCards})
+          </button>
+          <button type="button"
+                  class="phase-pill ${dmPhase === 2 ? 'is-active' : ''}"
+                  data-dm-phase="seats"
+                  ${!isSetup ? 'disabled' : ''}>
+            2. Sitzkreis (${players.length})
+          </button>
+          <button type="button"
+                  class="phase-pill ${dmPhase === 3 ? 'is-active' : ''}"
+                  ${isSetup ? 'disabled' : ''}>
+            3. Spiel
+          </button>
+        </nav>
+      `;
+
+      const actionBarCallbacks = {
+        onSetSetupStep: (step: 'deck' | 'seats') =>
+          update(setSetupStep(state, step), { saveLog: false }),
+        onAddRoleFromCatalog: (roleId: string) =>
+          update(addRoleFromCatalog(state, roleId), { saveLog: false }),
+        onIncrementSlot: (slotId: string) =>
+          update(incrementDeckSlot(state, slotId), { saveLog: false }),
+        onDecrementSlot: (slotId: string) =>
+          update(decrementDeckSlot(state, slotId), { saveLog: false }),
+        onMergeDeckSlots: (srcId: string, targetId: string) =>
+          update(mergeDeckSlots(state, srcId, targetId), { saveLog: false }),
+        onMergeRoleIntoSlot: (roleId: string, slotId: string) =>
+          update(mergeCatalogRoleIntoSlot(state, roleId, slotId), { saveLog: false }),
+        onReorderDeckSlot: (fromId: string, toId: string, position: 'before' | 'after' = 'before') =>
+          update(reorderDeckSlot(state, fromId, toId, position), { saveLog: false }),
+        onMoveDeckSlot: (slotId: string, delta: -1 | 1) =>
+          update(moveDeckSlot(state, slotId, delta), { saveLog: false }),
+        onToggleCallDeadRoles: () => update(toggleCallDeadRoles(state), { saveLog: false }),
+        onToggleSinkInactive: () => update(toggleSinkInactive(state), { saveLog: false }),
+        onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
+        onClearDeck: () => update(clearDeck(state), { saveLog: false }),
+        onOpenDslTab: () => update({ ...state, activeTab: 'dsl' }, { saveLog: false }),
+        onAddPlayer: (name: string) => update(addPlayer(state, name)),
+        onRemovePlayer: (id: string) => update(removePlayer(state, id)),
+        onSelectSetupPlayer: (id: string) =>
+          update({ ...state, selectedSetupPlayerId: id }, { saveLog: false }),
+        onAssignSlotToPlayer: (pId: string, slotId: string) =>
+          update(assignSlotToPlayer(state, pId, slotId)),
+        onRemoveRole: (pId: string, rId: string) => update(removeRole(state, pId, rId)),
+        onLoadPreset: () => update(loadFreiburgExamplePreset(state)),
+        onResetGame: () => update(resetGame(state)),
+        onStartGame: () => update(startGame(state)),
+        onAdvancePhase: () => update(advancePhase(state)),
+        onUndo: () => update(undoLastFact(state)),
+        onSelectPrompt: (key: string) => update(selectPrompt(state, key), { saveLog: false }),
+        onToggleTarget: (tId: string, max: number) =>
+          update(toggleTargetSelection(state, tId, max), { saveLog: false }),
+        onCommitPrompt: () => update(commitCurrentPrompt(state)),
+        onSkipPrompt: () => update(skipCurrentPrompt(state)),
+        onToggleLynch: (tId: string) => update(toggleLynchTarget(state, tId), { saveLog: false }),
+        onCommitLynch: () => update(commitLynchVotes(state)),
+        onSkipLynch: () => update(commitLynchVotes(state, [])),
+        onInspectPlayer: (pId: string) =>
+          update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
+      };
+
+      if (dmPhase === 1) {
+        // Phase 1: Pure Roles & Order deck builder WITHOUT circle pane
+        mainEl.innerHTML = `
+          ${stepperHtml}
+          <div class="phase1-wrap" id="sidebar-pane"></div>
+        `;
+        mainEl.querySelectorAll<HTMLElement>('[data-dm-phase]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const step = btn.dataset.dmPhase as 'deck' | 'seats';
+            if (step) update(setSetupStep(state, step), { saveLog: false });
+          });
+        });
+        const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
+        renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
+        return;
+      }
+
+      // Phase 2 (Sitzkreis) & Phase 3 (Spiel): Circle + ActionBar / Inspector
       mainEl.innerHTML = `
+        ${stepperHtml}
         <div class="circle-layout">
           <div class="circle-pane" id="circle-pane"></div>
           <aside class="sidebar-pane" id="sidebar-pane"></aside>
         </div>
       `;
+
+      mainEl.querySelectorAll<HTMLElement>('[data-dm-phase]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const step = btn.dataset.dmPhase as 'deck' | 'seats';
+          if (step && isSetup) update(setSetupStep(state, step), { saveLog: false });
+        });
+      });
 
       const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
       const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
@@ -183,47 +277,7 @@ export function mountApp(root: HTMLElement): void {
       });
 
       if (!showingInspector) {
-        renderActionBar(sidebarPane, state, activePrompt, mergeTargetSlotId, {
-          onSetSetupStep: (step) => update(setSetupStep(state, step), { saveLog: false }),
-          onAddRoleFromCatalog: (roleId) =>
-            update(addRoleFromCatalog(state, roleId), { saveLog: false }),
-          onIncrementSlot: (slotId) => update(incrementDeckSlot(state, slotId), { saveLog: false }),
-          onDecrementSlot: (slotId) => update(decrementDeckSlot(state, slotId), { saveLog: false }),
-          onMergeRoleIntoSlot: (roleId, slotId) =>
-            update(mergeCatalogRoleIntoSlot(state, roleId, slotId), { saveLog: false }),
-          onReorderDeckSlot: (fromId, toId) =>
-            update(reorderDeckSlot(state, fromId, toId), { saveLog: false }),
-          onMoveDeckSlot: (slotId, delta) =>
-            update(moveDeckSlot(state, slotId, delta), { saveLog: false }),
-          onToggleCallDeadRoles: () => update(toggleCallDeadRoles(state), { saveLog: false }),
-          onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
-          onClearDeck: () => update(clearDeck(state), { saveLog: false }),
-          onOpenDslTab: () => update({ ...state, activeTab: 'dsl' }, { saveLog: false }),
-          onSetMergeTargetSlot: (slotId) => {
-            mergeTargetSlotId = slotId;
-            render();
-          },
-          onAddPlayer: (name) => update(addPlayer(state, name)),
-          onRemovePlayer: (id) => update(removePlayer(state, id)),
-          onSelectSetupPlayer: (id) =>
-            update({ ...state, selectedSetupPlayerId: id }, { saveLog: false }),
-          onAssignSlotToPlayer: (pId, slotId) => update(assignSlotToPlayer(state, pId, slotId)),
-          onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
-          onLoadPreset: () => update(loadFreiburgExamplePreset(state)),
-          onResetGame: () => update(resetGame(state)),
-          onStartGame: () => update(startGame(state)),
-          onAdvancePhase: () => update(advancePhase(state)),
-          onUndo: () => update(undoLastFact(state)),
-          onSelectPrompt: (key) => update(selectPrompt(state, key), { saveLog: false }),
-          onToggleTarget: (tId, max) =>
-            update(toggleTargetSelection(state, tId, max), { saveLog: false }),
-          onCommitPrompt: () => update(commitCurrentPrompt(state)),
-          onSkipPrompt: () => update(skipCurrentPrompt(state)),
-          onToggleLynch: (tId) => update(toggleLynchTarget(state, tId), { saveLog: false }),
-          onCommitLynch: () => update(commitLynchVotes(state)),
-          onSkipLynch: () => update(commitLynchVotes(state, [])),
-          onInspectPlayer: (pId) => update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
-        });
+        renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
       }
     } else if (state.activeTab === 'log') {
       renderLogView(mainEl, state, {
