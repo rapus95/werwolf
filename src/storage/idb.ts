@@ -1,10 +1,19 @@
 import type { GroundFact } from '../engine/types.ts';
+import type { DeckSlot, SetupStep } from '../store/gameStore.ts';
+
+export type PersistedConfig = {
+  readonly setupDeck?: readonly DeckSlot[];
+  readonly callDeadRoles?: boolean;
+  readonly sinkInactiveRoles?: boolean;
+  readonly setupStep?: SetupStep;
+};
 
 const DB_NAME = 'werwolf-dm-db';
 const DB_VERSION = 1;
 const STORE_NAME = 'kv';
 const KEY_LOG = 'current-log';
 const KEY_HOUSERULES = 'custom-houserules';
+const KEY_CONFIG = 'setup-config';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -66,12 +75,14 @@ async function idbSet<T>(key: string, value: T): Promise<void> {
 export async function loadPersistedState(): Promise<{
   readonly log: readonly GroundFact[] | null;
   readonly houseRules: string | null;
+  readonly config: PersistedConfig | null;
 }> {
-  const [log, houseRules] = await Promise.all([
+  const [log, houseRules, config] = await Promise.all([
     idbGet<readonly GroundFact[]>(KEY_LOG),
     idbGet<string>(KEY_HOUSERULES),
+    idbGet<PersistedConfig>(KEY_CONFIG),
   ]);
-  return { log, houseRules };
+  return { log, houseRules, config };
 }
 
 export async function persistLog(log: readonly GroundFact[]): Promise<void> {
@@ -80,4 +91,8 @@ export async function persistLog(log: readonly GroundFact[]): Promise<void> {
 
 export async function persistHouseRules(source: string): Promise<void> {
   await idbSet(KEY_HOUSERULES, source);
+}
+
+export async function persistConfig(config: PersistedConfig): Promise<void> {
+  await idbSet(KEY_CONFIG, config);
 }

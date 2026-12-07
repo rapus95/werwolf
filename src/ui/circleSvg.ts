@@ -170,7 +170,7 @@ export function renderCircleSvg(
       const isHouseEmpty = !isSetup && p.alive && p.inHouseId !== p.playerId;
 
       const roleIcons = p.roles.map((rId) => state.ir.roles[rId]?.icon ?? '🎭').join('');
-      const roleText = p.roles.length > 0 ? p.roles.join('+') : '–';
+      const roleText = p.roles.length > 0 ? p.roles.join('+') : isSetup ? '' : '–';
 
       const statusBadges: string[] = [];
       if (!p.alive) statusBadges.push('💀');
@@ -240,22 +240,26 @@ export function renderCircleSvg(
         <g class="seat-node ${!p.alive ? 'is-dead' : ''} ${isDimmed ? 'is-dimmed' : ''}"
            data-player-id="${escapeXml(p.playerId)}"
            transform="translate(${pt.x}, ${pt.y})"
-           style="cursor: pointer;">
+           style="${isSetup ? 'cursor: grab; touch-action: none;' : 'cursor: pointer;'}">
           ${glowHalo}
           <circle r="${nodeR}" fill="#0f172a" fill-opacity="0.96" stroke="${ringStroke}" stroke-width="${ringWidth}" ${outlineDash} />
           <circle r="${innerR}" fill="${p.alive ? '#1e293b' : '#18181b'}" opacity="${p.alive ? '0.94' : '0.62'}" />
-          <text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-weight="600">#${idx + 1} ${escapeXml(roleIcons)}</text>
+          <text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
           <text x="0" y="3" text-anchor="middle" fill="${p.alive ? '#f8fafc' : '#94a3b8'}" font-size="${nameSize}" font-weight="700" ${!p.alive ? 'text-decoration="line-through"' : ''}>${escapeXml(p.name.slice(0, 10))}</text>
-          <text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="#94a3b8" font-size="${roleSize}" font-weight="500">${escapeXml(roleText.slice(0, 13))}</text>
+          ${roleText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="#94a3b8" font-size="${roleSize}" font-weight="500">${escapeXml(roleText.slice(0, 13))}</text>` : ''}
           ${
             statusBadges.length > 0
               ? `<text x="${nodeR * 0.72}" y="${-nodeR * 0.65}" text-anchor="middle" font-size="11">${statusBadges.join('')}</text>`
               : ''
           }
-          <g class="seat-inspect-btn" data-inspect-id="${escapeXml(p.playerId)}" transform="translate(${-nodeR * 0.72}, ${-nodeR * 0.72})" style="cursor: zoom-in;">
-            <circle r="9.5" fill="#1e293b" stroke="#475569" stroke-width="1"/>
-            <text x="0" y="3" text-anchor="middle" fill="#cbd5e1" font-size="8.5">🔍</text>
-          </g>
+          ${
+            !isSetup
+              ? `<g class="seat-inspect-btn" data-inspect-id="${escapeXml(p.playerId)}" transform="translate(${-nodeR * 0.72}, ${-nodeR * 0.72})" style="cursor: zoom-in;">
+                  <circle r="9.5" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+                  <text x="0" y="3" text-anchor="middle" fill="#cbd5e1" font-size="8.5">🔍</text>
+                </g>`
+              : ''
+          }
           ${guestChips || emptyTag}
         </g>
       `;
@@ -316,10 +320,6 @@ export function renderCircleSvg(
     });
   });
 
-  let draggingId: string | null = null;
-  let dragStart: Point | null = null;
-  let movedEnough = false;
-
   svg.querySelectorAll<SVGGElement>('.seat-node').forEach((node) => {
     const playerId = node.dataset.playerId;
     if (!playerId) return;
@@ -342,54 +342,78 @@ export function renderCircleSvg(
 
     node.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
-      draggingId = playerId;
-      dragStart = { x: ev.clientX, y: ev.clientY };
-      movedEnough = false;
+      if (isSetup) {
+        ev.preventDefault();
+      }
+      const startPt: Point = { x: ev.clientX, y: ev.clientY };
+      let movedEnough = false;
+      let hoveredNode: SVGGElement | null = null;
+
+      const clearHover = (): void => {
+        if (hoveredNode) {
+          hoveredNode.classList.remove('is-drop-hover');
+          hoveredNode = null;
+        }
+      };
+
+      const onMove = (moveEv: PointerEvent): void => {
+        if (Math.hypot(moveEv.clientX - startPt.x, moveEv.clientY - startPt.y) > 12) {
+          movedEnough = true;
+        }
+        clearHover();
+        if (movedEnough) {
+          const over = document.elementFromPoint(moveEv.clientX, moveEv.clientY);
+          const overNode = over?.closest<SVGGElement>('.seat-node');
+          if (overNode && overNode.dataset.playerId !== playerId) {
+            overNode.classList.add('is-drop-hover');
+            hoveredNode = overNode;
+          }
+        }
+      };
+
+      const cleanup = (): void => {
+        clearHover();
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+      };
+
+      const onUp = (upEv: PointerEvent): void => {
+        cleanup();
+        const el = document.elementFromPoint(upEv.clientX, upEv.clientY);
+        const targetNode = el?.closest<SVGGElement>('.seat-node');
+        const targetId = targetNode?.dataset.playerId ?? null;
+
+        if (movedEnough && targetId && targetId !== playerId) {
+          if (isSetup) {
+            cb.onSwapSeats(playerId, targetId);
+            return;
+          }
+          if (hasMoveEmit) {
+            const expectedSubject = activePrompt?.subjectPlayerId;
+            if (playerId === expectedSubject && allowedSet.has(targetId)) {
+              cb.onSpatialDrop(targetId, true);
+            }
+            return;
+          }
+          if (hasPullEmit) {
+            if (targetId === anchorHouseId && allowedSet.has(playerId)) {
+              cb.onSpatialDrop(playerId, false);
+            }
+            return;
+          }
+        } else if (!movedEnough) {
+          cb.onSelectPlayer(playerId);
+        }
+      };
+
+      const onCancel = (): void => {
+        cleanup();
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
     });
   });
-
-  const handlePointerMove = (ev: PointerEvent): void => {
-    if (!draggingId || !dragStart) return;
-    if (Math.hypot(ev.clientX - dragStart.x, ev.clientY - dragStart.y) > 12) {
-      movedEnough = true;
-    }
-  };
-
-  const handlePointerUp = (ev: PointerEvent): void => {
-    if (!draggingId) return;
-    const sourceId = draggingId;
-    const wasDrag = movedEnough;
-    draggingId = null;
-    dragStart = null;
-    movedEnough = false;
-
-    const el = document.elementFromPoint(ev.clientX, ev.clientY);
-    const targetNode = el?.closest<SVGGElement>('.seat-node');
-    const targetId = targetNode?.dataset.playerId ?? null;
-
-    if (wasDrag && targetId && targetId !== sourceId) {
-      if (isSetup) {
-        cb.onSwapSeats(sourceId, targetId);
-        return;
-      }
-      if (hasMoveEmit) {
-        const expectedSubject = activePrompt?.subjectPlayerId;
-        if (sourceId === expectedSubject && allowedSet.has(targetId)) {
-          cb.onSpatialDrop(targetId, true);
-        }
-        return;
-      }
-      if (hasPullEmit) {
-        if (targetId === anchorHouseId && allowedSet.has(sourceId)) {
-          cb.onSpatialDrop(sourceId, false);
-        }
-        return;
-      }
-    } else if (!wasDrag) {
-      cb.onSelectPlayer(sourceId);
-    }
-  };
-
-  svg.addEventListener('pointermove', handlePointerMove);
-  window.addEventListener('pointerup', handlePointerUp, { once: true });
 }

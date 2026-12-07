@@ -16,10 +16,26 @@ export type FilterContext = {
   readonly getPendingKills: (killSupertype: string) => readonly string[];
 };
 
+export type DeckSlotSpec = {
+  readonly id: string;
+  readonly roles: readonly string[];
+  readonly count: number;
+};
+
 export type SchedulerOptions = {
   readonly callDeadRoles?: boolean;
   readonly wakeOrder?: readonly string[];
+  readonly setupDeck?: readonly DeckSlotSpec[];
 };
+
+function isNightWakeRole(ir: CompiledProgram, roleId: string): boolean {
+  const roleDef = ir.roles[roleId];
+  if (!roleDef) return false;
+  if (ir.wakeOrder.active.includes(roleId) || ir.wakeOrder.revealOnly.includes(roleId)) {
+    return true;
+  }
+  return roleDef.prompts.some((p) => p.at.phase === 'night');
+}
 
 export function nextPhaseTime(current: PhaseTime): PhaseTime {
   if (current.day <= 0) {
@@ -232,6 +248,26 @@ export function computePhasePrompts(
     }
   }
 
+  const wakeSlots: DeckSlotSpec[] =
+    options?.setupDeck && options.setupDeck.length > 0
+      ? options.setupDeck.filter(
+          (slot) => slot.count > 0 && slot.roles.some((r) => isNightWakeRole(ir, r)),
+        )
+      : [];
+
+  const slotRankByRole = new Map<string, number>();
+  const slotRankByAssignId = new Map<string, number>();
+  const handledByNight1Assign = new Set<string>();
+
+  wakeSlots.forEach((slot, idx) => {
+    slotRankByAssignId.set(slot.id, idx);
+    for (const rId of slot.roles) {
+      if (!slotRankByRole.has(rId)) {
+        slotRankByRole.set(rId, idx);
+      }
+    }
+  });
+
   if (stage === 'Junkie') {
     // 1D Multiple Dispatch on_drug(Role) directly creates Junkie prompts for drugged living players
     for (const player of result.players) {
@@ -386,10 +422,85 @@ export function computePhasePrompts(
     });
   }
 
+  // Night 1 progressive role assignment from setupDeck
+  if (stage === 'Night' && day === 1 && wakeSlots.length > 0) {
+    wakeSlots.forEach((slot, idx) => {
+      const assignPromptId = `assign:${slot.id}`;
+      const loggedAssign = log.find(
+        (f): f is GroundFact & { kind: 'ActionLogged' } =>
+          f.kind === 'ActionLogged' &&
+          f.at.day === 1 &&
+          f.at.stage === 'Night' &&
+          f.promptId === assignPromptId &&
+          f.actorId === '__assign__',
+      );
+      const slotHolders = result.players.filter((p) =>
+        slot.roles.every((r) => p.roles.includes(r)),
+      );
+      const remaining = Math.max(0, slot.count - slotHolders.length);
+
+      if (remaining > 0 || Boolean(loggedAssign)) {
+        for (const rId of slot.roles) {
+          handledByNight1Assign.add(rId);
+        }
+
+        let allowedTargetIds: string[] = [];
+        if (!loggedAssign && remaining > 0) {
+          const unassigned = result.players
+            .filter((p) => p.alive && p.roles.length === 0)
+            .map((p) => p.playerId);
+          allowedTargetIds =
+            unassigned.length >= remaining
+              ? unassigned
+              : result.players
+                  .filter((p) => p.alive && !slot.roles.every((r) => p.roles.includes(r)))
+                  .map((p) => p.playerId);
+        }
+
+        const slotLabel = slot.roles.join(' + ');
+        const needCount = remaining > 0 ? remaining : slot.count;
+        const selectCount = Math.max(needCount, 1);
+
+        scheduled.push({
+          promptId: assignPromptId,
+          roleId: slot.roles[0]!,
+          prompt: {
+            id: assignPromptId,
+            label: `Rolle zuweisen: ${slotLabel} (${slot.count}×)`,
+            scope: { kind: 'self' },
+            at: { phase: 'night', order: idx },
+            guard: { kind: 'always' },
+            select: {
+              min: Math.min(needCount, selectCount),
+              max: selectCount,
+              pool: 'alive',
+            },
+            cadence: { kind: 'once', from: 1 },
+            emits: [],
+            hint: { kind: 'none' },
+          },
+          actorId: '__assign__',
+          actorIds: slotHolders.map((p) => p.playerId),
+          at: result.currentPhase,
+          allowedTargetIds,
+          reactive: false,
+          isRoleAssign: true,
+          assignSlotId: slot.id,
+          assignRoles: slot.roles,
+          assignCount: needCount,
+          completed: Boolean(loggedAssign),
+          loggedTargetIds: loggedAssign?.targetIds,
+          skipped: loggedAssign?.skipped,
+        });
+      }
+    });
+  }
+
   // Night 1 reveal_only roles with smart merge-skip
   if (stage === 'Night' && day === 1) {
     const revealSet = new Set(ir.wakeOrder.revealOnly);
     for (const rId of revealSet) {
+      if (handledByNight1Assign.has(rId)) continue;
       const holders = result.players.filter((p) => p.roles.includes(rId));
       if (holders.length === 0) continue;
       const roleDef = ir.roles[rId];
@@ -520,13 +631,31 @@ export function computePhasePrompts(
     }
   }
 
+  const getSlotRank = (sp: ScheduledPrompt): number => {
+    if (sp.isRoleAssign && sp.assignSlotId && slotRankByAssignId.has(sp.assignSlotId)) {
+      return slotRankByAssignId.get(sp.assignSlotId)!;
+    }
+    if (slotRankByRole.has(sp.roleId)) {
+      return slotRankByRole.get(sp.roleId)!;
+    }
+    const idx = effectiveWakeOrder.indexOf(sp.roleId);
+    if (idx >= 0) return 1000 + idx;
+    return 10_000 + sp.prompt.at.order;
+  };
+
+  const getSubRank = (sp: ScheduledPrompt): number => {
+    if (sp.isRoleAssign) return 0;
+    if (sp.isRevealOnly) return 2;
+    if (sp.isDeadBluff) return 3;
+    return 1;
+  };
+
   return scheduled.sort((a, b) => {
-    if (effectiveWakeOrder.length > 0 && (stage === 'Night' || stage === 'Junkie')) {
-      const idxA = effectiveWakeOrder.indexOf(a.roleId);
-      const idxB = effectiveWakeOrder.indexOf(b.roleId);
-      const rankA = idxA >= 0 ? idxA : 10_000 + a.prompt.at.order;
-      const rankB = idxB >= 0 ? idxB : 10_000 + b.prompt.at.order;
-      if (rankA !== rankB) return rankA - rankB;
+    if (stage === 'Night' || stage === 'Junkie') {
+      const rankDiff = getSlotRank(a) - getSlotRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      const subDiff = getSubRank(a) - getSubRank(b);
+      if (subDiff !== 0) return subDiff;
     }
     return a.prompt.at.order - b.prompt.at.order || a.actorId.localeCompare(b.actorId);
   });

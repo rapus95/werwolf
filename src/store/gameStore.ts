@@ -4,6 +4,7 @@ import { createEvaluationCache, evaluateWithCache, type EvaluationCache } from '
 import { formatEmitsSummary } from '../engine/datalog.ts';
 import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
+import type { PersistedConfig } from '../storage/idb.ts';
 
 export type AppTab = 'circle' | 'log' | 'dsl';
 export type SetupStep = 'deck' | 'seats';
@@ -143,6 +144,7 @@ export function recomputeStore(state: StoreState): StoreState {
   const scheduledPrompts = computePhasePrompts(state.log, state.ir, evaluation, {
     callDeadRoles: state.callDeadRoles,
     wakeOrder: state.wakeOrder,
+    setupDeck: state.setupDeck,
   });
 
   let activePromptKey = state.activePromptKey;
@@ -165,13 +167,21 @@ export function recomputeStore(state: StoreState): StoreState {
 export function createInitialStore(
   initialLog: readonly GroundFact[] = [],
   customHouseRules = '',
-  setupDeck: readonly DeckSlot[] = [],
+  configOrDeck?: readonly DeckSlot[] | PersistedConfig,
 ): StoreState {
   const ir = loadBuiltinProgram(customHouseRules);
   const cache = createEvaluationCache();
+  const config: PersistedConfig = Array.isArray(configOrDeck)
+    ? { setupDeck: configOrDeck }
+    : ((configOrDeck as PersistedConfig | undefined) ?? {});
+
+  const rawDeck = config.setupDeck ?? [];
+  const validDeck = rawDeck.filter(
+    (slot) => slot.roles.length > 0 && slot.roles.every((r) => Boolean(ir.roles[r])),
+  );
   const fullDeck = ensureAllBaseRolesInDeck(
     ir,
-    setupDeck.length > 0 ? setupDeck : buildDefaultCatalogDeck(ir),
+    validDeck.length > 0 ? validDeck : buildDefaultCatalogDeck(ir),
   );
   const wakeOrder = deriveWakeOrderFromDeck(ir, fullDeck);
   const base: StoreState = {
@@ -179,9 +189,9 @@ export function createInitialStore(
     customHouseRules,
     setupDeck: fullDeck,
     wakeOrder,
-    callDeadRoles: true,
-    sinkInactiveRoles: true,
-    setupStep: initialLog.length > 0 ? 'seats' : 'deck',
+    callDeadRoles: config.callDeadRoles ?? true,
+    sinkInactiveRoles: config.sinkInactiveRoles ?? false,
+    setupStep: config.setupStep ?? (initialLog.length > 0 ? 'seats' : 'deck'),
     ir,
     cache,
     evaluation: evaluateWithCache(initialLog, ir, cache),
@@ -502,6 +512,41 @@ export function swapTwoSeats(state: StoreState, idA: string, idB: string): Store
   return reorderSeats(state, next);
 }
 
+export function reorderSeatPosition(
+  state: StoreState,
+  fromPlayerId: string,
+  toPlayerId: string,
+  position: 'before' | 'after' = 'before',
+): StoreState {
+  if (fromPlayerId === toPlayerId) return state;
+  const current = state.evaluation.players.map((p) => p.playerId);
+  const fromIdx = current.indexOf(fromPlayerId);
+  if (fromIdx < 0) return state;
+
+  const next = [...current];
+  const [moved] = next.splice(fromIdx, 1);
+  const toIdx = next.indexOf(toPlayerId);
+  if (toIdx < 0) return state;
+
+  const insertAt = position === 'after' ? toIdx + 1 : toIdx;
+  next.splice(insertAt, 0, moved!);
+  return reorderSeats(state, next);
+}
+
+export function clearSeats(state: StoreState): StoreState {
+  return recomputeStore({
+    ...state,
+    log: [],
+    setupStep: 'seats',
+    selectedTargetIds: [],
+    selectedLynchIds: [],
+    inspectedPlayerId: null,
+    selectedSetupPlayerId: null,
+    activePromptKey: null,
+    lastNotice: 'Sitzplätze geleert.',
+  });
+}
+
 export function assignRole(state: StoreState, playerId: string, roleId: string): StoreState {
   const player = state.evaluation.players.find((p) => p.playerId === playerId);
   if (!player || player.roles.includes(roleId)) return state;
@@ -567,71 +612,62 @@ export function removeRole(state: StoreState, playerId: string, roleId: string):
 }
 
 export function loadFreiburgExamplePreset(state: StoreState): StoreState {
-  const preset: readonly [string, readonly string[]][] = [
-    ['Dealer', ['Drogendealer']],
-    ['Paulina', ['Gerber', 'Amor']],
-    ['Tom', ['Guard']],
-    ['Sina', ['Dorfmatratze']],
-    ['Zoe', ['Zuhälter']],
-    ['Vanessa', ['Vampir']],
-    ['Lukas', ['Werwolf']],
-    ['Sabrina', ['Hexe']],
-    ['Esther', ['Seher']],
-    ['Inq', ['Inquisitor']],
+  const names = [
+    'Dealer',
+    'Paulina',
+    'Tom',
+    'Sina',
+    'Zoe',
+    'Vanessa',
+    'Lukas',
+    'Sabrina',
+    'Esther',
+    'Inq',
   ];
 
-  const presetDeck: DeckSlot[] = [
-    { id: 'slot_Drogendealer', roles: ['Drogendealer'], count: 1 },
-    { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
-    { id: 'slot_Guard', roles: ['Guard'], count: 1 },
-    { id: 'slot_Dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
-    { id: 'slot_Zuhälter', roles: ['Zuhälter'], count: 1 },
-    { id: 'slot_Vampir', roles: ['Vampir'], count: 1 },
-    { id: 'slot_Werwolf', roles: ['Werwolf'], count: 1 },
-    { id: 'slot_Hexe', roles: ['Hexe'], count: 1 },
-    { id: 'slot_Seher', roles: ['Seher'], count: 1 },
-    { id: 'slot_Inquisitor', roles: ['Inquisitor'], count: 1 },
-  ];
+  const facts: GroundFact[] = names.map((name, idx) => ({
+    id: `preset_${idx + 1}`,
+    seq: idx + 1,
+    kind: 'PlayerAdded',
+    playerId: name,
+    name,
+    seatIndex: idx,
+  }));
 
-  const facts: GroundFact[] = [];
-  let seq = 1;
-  preset.forEach(([name], idx) => {
-    facts.push({
-      id: `preset_${seq}`,
-      seq: seq++,
-      kind: 'PlayerAdded',
-      playerId: name,
-      name,
-      seatIndex: idx,
-    });
-  });
-
-  for (const [name, roles] of preset) {
-    for (const roleId of roles) {
-      facts.push({
-        id: `preset_${seq}`,
-        seq: seq++,
-        kind: 'RoleAssigned',
-        playerId: name,
-        roleId,
-      });
-    }
+  const currentTotalCards = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
+  let nextDeck = state.setupDeck;
+  if (currentTotalCards === 0) {
+    const presetDeck: DeckSlot[] = [
+      { id: 'slot_Drogendealer', roles: ['Drogendealer'], count: 1 },
+      { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
+      { id: 'slot_Guard', roles: ['Guard'], count: 1 },
+      { id: 'slot_Dorfmatratze', roles: ['Dorfmatratze'], count: 1 },
+      { id: 'slot_Zuhälter', roles: ['Zuhälter'], count: 1 },
+      { id: 'slot_Vampir', roles: ['Vampir'], count: 1 },
+      { id: 'slot_Werwolf', roles: ['Werwolf'], count: 1 },
+      { id: 'slot_Hexe', roles: ['Hexe'], count: 1 },
+      { id: 'slot_Seher', roles: ['Seher'], count: 1 },
+      { id: 'slot_Inquisitor', roles: ['Inquisitor'], count: 1 },
+    ];
+    nextDeck = ensureAllBaseRolesInDeck(state.ir, presetDeck);
   }
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
 
-  const fullDeck = ensureAllBaseRolesInDeck(state.ir, presetDeck);
-  const wakeOrder = deriveWakeOrderFromDeck(state.ir, fullDeck);
   return recomputeStore({
     ...state,
     log: facts,
-    setupDeck: fullDeck,
+    setupDeck: nextDeck,
     wakeOrder,
     setupStep: 'seats',
-    selectedSetupPlayerId: 'Paulina',
+    selectedSetupPlayerId: null,
     inspectedPlayerId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     activePromptKey: null,
-    lastNotice: 'Freiburger Beispielrunde (10 Personen, Kombi Gerber+Amor) geladen.',
+    lastNotice:
+      currentTotalCards === 0
+        ? '10 Beispiel-Namen + 10er Freiburg-Deck geladen.'
+        : '10 Beispiel-Namen geladen (Rollen-Deck beibehalten).',
   });
 }
 
@@ -735,6 +771,62 @@ export function toggleTargetSelection(
 export function commitCurrentPrompt(state: StoreState): StoreState {
   const prompt = getActivePrompt(state);
   if (!prompt) return state;
+
+  if (prompt.isRoleAssign && prompt.assignRoles) {
+    const targets = state.selectedTargetIds;
+    if (targets.length < prompt.prompt.select.min) {
+      return {
+        ...state,
+        lastNotice: `Bitte ${prompt.prompt.select.min} Platz/Plätze für ${prompt.assignRoles.join(' + ')} wählen.`,
+      };
+    }
+
+    let seq = nextSeq(state.log);
+    const newFacts: GroundFact[] = [];
+    for (const playerId of targets) {
+      const player = state.evaluation.players.find((p) => p.playerId === playerId);
+      for (const roleId of prompt.assignRoles) {
+        if (!player || !player.roles.includes(roleId)) {
+          newFacts.push({
+            id: makeFactId(seq),
+            seq: seq++,
+            kind: 'RoleAssigned',
+            playerId,
+            roleId,
+          });
+        }
+      }
+    }
+
+    newFacts.push({
+      id: makeFactId(seq),
+      seq: seq++,
+      kind: 'ActionLogged',
+      at: state.evaluation.currentPhase,
+      promptId: prompt.promptId,
+      actorId: '__assign__',
+      emits: [],
+      effectType: 'RoleAssign',
+      targetIds: [...targets],
+      skipped: false,
+    });
+
+    const slotLabel = prompt.assignRoles.join(' + ');
+    const nextState = recomputeStore({
+      ...state,
+      log: [...state.log, ...newFacts],
+      selectedTargetIds: [],
+      lastNotice: `${slotLabel} → ${targets.join(', ')}`,
+    });
+
+    const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
+    return {
+      ...nextState,
+      activePromptKey: nextOpen
+        ? `${nextOpen.promptId}:${nextOpen.actorId}`
+        : nextState.activePromptKey,
+    };
+  }
 
   const isEphemeral = Boolean(prompt.isDeadBluff || prompt.isRevealOnly);
   const targets = isEphemeral ? [] : state.selectedTargetIds;
@@ -921,9 +1013,22 @@ export function applyDMOverride(
 
 export function undoLastFact(state: StoreState): StoreState {
   if (state.log.length === 0) return state;
+  let cutIdx = state.log.length - 1;
+  const last = state.log[cutIdx]!;
+  if (last.kind === 'ActionLogged' && last.actorId === '__assign__') {
+    const assignedTargets = new Set(last.targetIds);
+    while (cutIdx > 0) {
+      const prev = state.log[cutIdx - 1]!;
+      if (prev.kind === 'RoleAssigned' && assignedTargets.has(prev.playerId)) {
+        cutIdx -= 1;
+      } else {
+        break;
+      }
+    }
+  }
   return recomputeStore({
     ...state,
-    log: state.log.slice(0, -1),
+    log: state.log.slice(0, cutIdx),
     selectedTargetIds: [],
     selectedLynchIds: [],
     lastNotice: 'Letzte Eingabe rückgängig gemacht.',

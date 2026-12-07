@@ -1,4 +1,9 @@
-import { loadPersistedState, persistHouseRules, persistLog } from '../storage/idb.ts';
+import {
+  loadPersistedState,
+  persistConfig,
+  persistHouseRules,
+  persistLog,
+} from '../storage/idb.ts';
 import {
   addPlayer,
   addRoleFromCatalog,
@@ -7,6 +12,7 @@ import {
   assignRole,
   assignSlotToPlayer,
   clearDeck,
+  clearSeats,
   commitCurrentPrompt,
   commitLynchVotes,
   commitSpatialDrop,
@@ -23,6 +29,7 @@ import {
   removePlayer,
   removeRole,
   reorderDeckSlot,
+  reorderSeatPosition,
   resetGame,
   selectPrompt,
   setSetupStep,
@@ -54,23 +61,44 @@ function esc(str: string): string {
 
 export function mountApp(root: HTMLElement): void {
   let state: StoreState = createInitialStore();
+  let lastViewKey = '';
 
-  const update = (next: StoreState, options?: { saveLog?: boolean; saveRules?: boolean }): void => {
+  const update = (
+    next: StoreState,
+    options?: { saveLog?: boolean; saveRules?: boolean; keepNameInputFocus?: boolean },
+  ): void => {
+    const configChanged =
+      next.setupDeck !== state.setupDeck ||
+      next.callDeadRoles !== state.callDeadRoles ||
+      next.sinkInactiveRoles !== state.sinkInactiveRoles ||
+      next.setupStep !== state.setupStep;
+
     state = next;
-    render();
+    render({ keepNameInputFocus: options?.keepNameInputFocus });
+
     if (options?.saveLog !== false) {
       void persistLog(state.log);
     }
     if (options?.saveRules) {
       void persistHouseRules(state.customHouseRules);
     }
+    if (configChanged) {
+      void persistConfig({
+        setupDeck: state.setupDeck,
+        callDeadRoles: state.callDeadRoles,
+        sinkInactiveRoles: state.sinkInactiveRoles,
+        setupStep: state.setupStep,
+      });
+    }
   };
 
-  const render = (): void => {
+  const render = (renderOpts?: { keepNameInputFocus?: boolean }): void => {
     const activePrompt = getActivePrompt(state);
     const { currentPhase, players } = state.evaluation;
     const isSetup = currentPhase.day === 0;
     const dmPhase: 1 | 2 | 3 = isSetup ? (state.setupStep === 'deck' ? 1 : 2) : 3;
+    const viewKey = `${state.activeTab}:${dmPhase}`;
+    const prevScrollY = window.scrollY;
     const totalDeckCards = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
 
     root.innerHTML = `
@@ -154,8 +182,12 @@ export function mountApp(root: HTMLElement): void {
         onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
         onClearDeck: () => update(clearDeck(state), { saveLog: false }),
         onOpenDslTab: () => update({ ...state, activeTab: 'dsl' }, { saveLog: false }),
-        onAddPlayer: (name: string) => update(addPlayer(state, name)),
+        onAddPlayer: (name: string) =>
+          update(addPlayer(state, name), { keepNameInputFocus: true }),
         onRemovePlayer: (id: string) => update(removePlayer(state, id)),
+        onReorderSeat: (fromId: string, toId: string, pos: 'before' | 'after' = 'before') =>
+          update(reorderSeatPosition(state, fromId, toId, pos)),
+        onClearSeats: () => update(clearSeats(state)),
         onSelectSetupPlayer: (id: string) =>
           update({ ...state, selectedSetupPlayerId: id }, { saveLog: false }),
         onAssignSlotToPlayer: (pId: string, slotId: string) =>
@@ -192,31 +224,61 @@ export function mountApp(root: HTMLElement): void {
         });
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
         renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
-        return;
-      }
+      } else {
+        // Phase 2 (Sitzkreis) & Phase 3 (Spiel): Circle + ActionBar / Inspector
+        mainEl.innerHTML = `
+          ${stepperHtml}
+          <div class="circle-layout">
+            <div class="circle-pane" id="circle-pane"></div>
+            <aside class="sidebar-pane" id="sidebar-pane"></aside>
+          </div>
+        `;
 
-      // Phase 2 (Sitzkreis) & Phase 3 (Spiel): Circle + ActionBar / Inspector
-      mainEl.innerHTML = `
-        ${stepperHtml}
-        <div class="circle-layout">
-          <div class="circle-pane" id="circle-pane"></div>
-          <aside class="sidebar-pane" id="sidebar-pane"></aside>
-        </div>
-      `;
-
-      mainEl.querySelectorAll<HTMLElement>('[data-dm-phase]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const step = btn.dataset.dmPhase as 'deck' | 'seats';
-          if (step && isSetup) update(setSetupStep(state, step), { saveLog: false });
+        mainEl.querySelectorAll<HTMLElement>('[data-dm-phase]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const step = btn.dataset.dmPhase as 'deck' | 'seats';
+            if (step && isSetup) update(setSetupStep(state, step), { saveLog: false });
+          });
         });
-      });
 
-      const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
-      const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
+        const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
+        const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
 
-      renderCircleSvg(circlePane, state, activePrompt, {
-        onSelectPlayer: (playerId) => {
-          if (state.inspectedPlayerId) {
+        renderCircleSvg(circlePane, state, activePrompt, {
+          onSelectPlayer: (playerId) => {
+            if (state.inspectedPlayerId) {
+              update(
+                {
+                  ...state,
+                  inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
+                },
+                { saveLog: false },
+              );
+              return;
+            }
+            if (isSetup) {
+              update({ ...state, selectedSetupPlayerId: playerId }, { saveLog: false });
+              return;
+            }
+            if (activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) {
+              if (activePrompt.allowedTargetIds.includes(playerId)) {
+                update(
+                  toggleTargetSelection(state, playerId, activePrompt.prompt.select.max),
+                  { saveLog: false },
+                );
+              }
+              return;
+            }
+            if (currentPhase.stage === 'Vote') {
+              const p = state.evaluation.players.find((pl) => pl.playerId === playerId);
+              if (p?.alive) {
+                update(toggleLynchTarget(state, playerId), { saveLog: false });
+                return;
+              }
+            }
+            update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
+          },
+          onInspectPlayer: (playerId) => {
             update(
               {
                 ...state,
@@ -224,65 +286,42 @@ export function mountApp(root: HTMLElement): void {
               },
               { saveLog: false },
             );
-            return;
-          }
-          if (isSetup) {
-            update({ ...state, selectedSetupPlayerId: playerId }, { saveLog: false });
-            return;
-          }
-          if (activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) {
-            if (activePrompt.allowedTargetIds.includes(playerId)) {
-              update(
-                toggleTargetSelection(state, playerId, activePrompt.prompt.select.max),
-                { saveLog: false },
-              );
-            }
-            return;
-          }
-          if (currentPhase.stage === 'Vote') {
-            const p = state.evaluation.players.find((pl) => pl.playerId === playerId);
-            if (p?.alive) {
-              update(toggleLynchTarget(state, playerId), { saveLog: false });
-              return;
-            }
-          }
-          update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
-        },
-        onInspectPlayer: (playerId) => {
-          update(
-            {
-              ...state,
-              inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
-            },
-            { saveLog: false },
-          );
-        },
-        onSwapSeats: (a, b) => {
-          update(swapTwoSeats(state, a, b));
-        },
-        onDropSlotOnPlayer: (playerId, slotId) => {
-          update(assignSlotToPlayer(state, playerId, slotId));
-        },
-        onSpatialDrop: (targetId, commitImmediately) => {
-          update(commitSpatialDrop(state, targetId, commitImmediately));
-        },
-      });
+          },
+          onSwapSeats: (a, b) => {
+            update(swapTwoSeats(state, a, b));
+          },
+          onDropSlotOnPlayer: (playerId, slotId) => {
+            update(assignSlotToPlayer(state, playerId, slotId));
+          },
+          onSpatialDrop: (targetId, commitImmediately) => {
+            update(commitSpatialDrop(state, targetId, commitImmediately));
+          },
+        });
 
-      const showingInspector = renderProvenancePanel(sidebarPane, state, {
-        onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
-        onDMOverride: (action, targetId, reason, tag) =>
-          update(applyDMOverride(state, action, targetId, reason, tag)),
-        onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
-        onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
-      });
+        const showingInspector = renderProvenancePanel(sidebarPane, state, {
+          onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
+          onDMOverride: (action, targetId, reason, tag) =>
+            update(applyDMOverride(state, action, targetId, reason, tag)),
+          onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
+          onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
+        });
 
-      if (!showingInspector) {
-        renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
+        if (!showingInspector) {
+          renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
+        }
       }
     } else if (state.activeTab === 'log') {
       renderLogView(mainEl, state, {
         onDeleteFact: (factId) => update(deleteFactById(state, factId)),
-        onImportLog: (facts) => update(createInitialStore(facts, state.customHouseRules)),
+        onImportLog: (facts) =>
+          update(
+            createInitialStore(facts, state.customHouseRules, {
+              setupDeck: state.setupDeck,
+              callDeadRoles: state.callDeadRoles,
+              sinkInactiveRoles: state.sinkInactiveRoles,
+              setupStep: state.setupStep,
+            }),
+          ),
       });
     } else {
       renderDslView(mainEl, state, {
@@ -290,13 +329,29 @@ export function mountApp(root: HTMLElement): void {
           update(updateHouseRules(state, src), { saveLog: false, saveRules: true }),
       });
     }
+
+    if (viewKey === lastViewKey) {
+      window.scrollTo(0, prevScrollY);
+    } else {
+      window.scrollTo(0, 0);
+      lastViewKey = viewKey;
+    }
+
+    if (renderOpts?.keepNameInputFocus) {
+      const nameInput = root.querySelector<HTMLInputElement>('#player-name-input');
+      nameInput?.focus({ preventScroll: true });
+    }
   };
 
   render();
 
   void loadPersistedState().then((persisted) => {
-    if ((persisted.log && persisted.log.length > 0) || persisted.houseRules) {
-      state = createInitialStore(persisted.log ?? [], persisted.houseRules ?? '');
+    if ((persisted.log && persisted.log.length > 0) || persisted.houseRules || persisted.config) {
+      state = createInitialStore(
+        persisted.log ?? [],
+        persisted.houseRules ?? '',
+        persisted.config ?? undefined,
+      );
       render();
     }
   });

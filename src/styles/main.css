@@ -405,8 +405,23 @@ select {
   color: #86efac;
 }
 
+.queue-item.is-locked {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 .prompt-card.is-reactive {
   border-color: var(--accent);
+}
+
+.prompt-card.is-assign-card {
+  border-color: #38bdf8;
+  background: linear-gradient(180deg, rgba(12, 74, 110, 0.28), rgba(15, 23, 42, 0.92));
+}
+
+.seat-node.is-drop-hover circle:first-of-type {
+  stroke: var(--accent);
+  stroke-width: 3.4;
 }
 
 .prompt-label {
@@ -937,12 +952,60 @@ select {
   pointer-events: none;
 }
 
-.deck-row.drop-before {
+.deck-row.drop-before,
+.seat-row.drop-before {
   box-shadow: 0 -3px 0 0 var(--accent);
 }
 
-.deck-row.drop-after {
+.deck-row.drop-after,
+.seat-row.drop-after {
   box-shadow: 0 3px 0 0 var(--accent);
+}
+
+.seat-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.seat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  user-select: none;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+}
+
+.seat-row.is-active {
+  border-color: #38bdf8;
+  background: rgba(12, 74, 110, 0.45);
+}
+
+.seat-row.is-dragging {
+  opacity: 0.32;
+  pointer-events: none;
+}
+
+.seat-row-idx {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--muted);
+  min-width: 24px;
+}
+
+.seat-row-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .deck-row.drop-merge {

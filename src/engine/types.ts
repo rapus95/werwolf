@@ -158,6 +158,10 @@ export type ScheduledPrompt = {
   readonly completed: boolean;
   readonly isDeadBluff?: boolean;
   readonly isRevealOnly?: boolean;
+  readonly isRoleAssign?: boolean;
+  readonly assignSlotId?: string;
+  readonly assignRoles?: readonly string[];
+  readonly assignCount?: number;
   readonly loggedTargetIds?: readonly string[];
   readonly skipped?: boolean;
 };

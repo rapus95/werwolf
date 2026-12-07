@@ -23,6 +23,12 @@ export type ActionBarCallbacks = {
   readonly onOpenDslTab: () => void;
   readonly onAddPlayer: (name: string) => void;
   readonly onRemovePlayer: (playerId: string) => void;
+  readonly onReorderSeat: (
+    fromPlayerId: string,
+    toPlayerId: string,
+    position?: 'before' | 'after',
+  ) => void;
+  readonly onClearSeats: () => void;
   readonly onSelectSetupPlayer: (playerId: string) => void;
   readonly onAssignSlotToPlayer: (playerId: string, slotId: string) => void;
   readonly onRemoveRole: (playerId: string, roleId: string) => void;
@@ -67,13 +73,10 @@ export function renderActionBar(
     const revealSet = new Set(state.ir.wakeOrder.revealOnly);
     const activeDeckSlots = state.setupDeck.filter((s) => s.count > 0);
     const inactiveDeckSlots = state.setupDeck.filter((s) => s.count === 0);
-
-    const assignedSlotCounts: Record<string, number> = {};
-    for (const slot of activeDeckSlots) {
-      assignedSlotCounts[slot.id] = players.filter((p) =>
-        slot.roles.every((r) => p.roles.includes(r)),
-      ).length;
-    }
+    const canStartGame =
+      players.length >= 2 &&
+      diagCount === 0 &&
+      (totalDeckCards > 0 || players.some((p) => p.roles.length > 0));
 
     const renderDeckRow = (slot: StoreState['setupDeck'][number], activeNum: number | null): string => {
       const icons = slot.roles.map((rId) => state.ir.roles[rId]?.icon ?? '🎭').join('');
@@ -158,25 +161,33 @@ export function renderActionBar(
             : `
           <section class="card">
             <div class="card-head">
-              <h2>Plätze &amp; Karten</h2>
+              <h2>Sitzordnung (${players.length} Plätze)</h2>
               <button type="button" class="btn btn-ghost btn-sm" id="back-to-deck-btn">← Rollen (${totalDeckCards})</button>
             </div>
             <form class="inline-form" id="add-player-form">
-              <input type="text" id="player-name-input" placeholder="Name eingeben (z. B. Paulina)" autocomplete="off" />
+              <input type="text" id="player-name-input" placeholder="Name eingeben &amp; Enter…" autocomplete="off" />
               <button type="submit" class="btn btn-primary">+ Platz</button>
             </form>
             <div class="btn-row">
-              <button type="button" class="btn btn-secondary btn-sm" id="load-preset-btn">Freiburg-Beispiel (10)</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="reset-game-btn">Leeren</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="load-preset-btn">10 Beispiel-Namen</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="clear-seats-btn">Plätze leeren</button>
             </div>
+            <p class="muted small">
+              Deck: <strong>${totalDeckCards} Karten</strong> · Sitzkreis: <strong>${players.length} Plätze</strong><br />
+              ☰ Ziehen oder Plätze direkt im Kreis tauschen. Rollen werden erst in Nacht 1 zugewiesen.
+            </p>
             ${
               players.length > 0
-                ? `<div class="player-pills">
+                ? `<div class="seat-order-list" id="seat-order-list">
                     ${players
                       .map(
-                        (p) => `
-                      <div class="player-pill ${selectedPlayer?.playerId === p.playerId ? 'is-active' : ''}" data-setup-player="${esc(p.playerId)}">
-                        <span>${esc(p.name)}</span>
+                        (p, idx) => `
+                      <div class="seat-row ${selectedPlayer?.playerId === p.playerId ? 'is-active' : ''}"
+                           data-seat-player="${esc(p.playerId)}"
+                           data-seat-label="${esc(p.name)}">
+                        <span class="drag-handle" data-seat-drag-handle="${esc(p.playerId)}" aria-label="Sitzplatz verschieben">☰</span>
+                        <span class="seat-row-idx">#${idx + 1}</span>
+                        <span class="seat-row-name">${esc(p.name)}</span>
                         <button type="button" class="pill-x" data-remove-player="${esc(p.playerId)}" title="Entfernen">×</button>
                       </div>`,
                       )
@@ -186,56 +197,10 @@ export function renderActionBar(
             }
           </section>
 
-          <section class="card">
-            <div class="card-head">
-              <h3>Runden-Deck (${activeDeckSlots.length} aktive Slots)</h3>
-              <span class="muted">${selectedPlayer ? `Ziel: <strong>${esc(selectedPlayer.name)}</strong>` : 'Erst Spieler wählen'}</span>
-            </div>
-            ${
-              selectedPlayer && selectedPlayer.roles.length > 0
-                ? `<div class="assigned-roles">
-                    ${selectedPlayer.roles
-                      .map((rId) => {
-                        const r = state.ir.roles[rId];
-                        return `<button type="button" class="role-chip assigned" data-remove-role="${esc(rId)}">
-                          ${esc(r?.icon ?? '🎭')} ${esc(rId)} ×
-                        </button>`;
-                      })
-                      .join('')}
-                  </div>`
-                : ''
-            }
-            ${
-              activeDeckSlots.length === 0
-                ? '<p class="muted">Dein Runden-Deck ist leer. Lege unter „1. Rollen“ Karten an.</p>'
-                : `<div class="role-palette">
-                    ${activeDeckSlots
-                      .map((slot) => {
-                        const icons = slot.roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join('');
-                        const label = slot.roles.join(' + ');
-                        const used = assignedSlotCounts[slot.id] ?? 0;
-                        const isOnPlayer =
-                          selectedPlayer !== null &&
-                          slot.roles.every((r) => selectedPlayer.roles.includes(r));
-                        return `
-                          <button type="button"
-                                  class="role-chip ${isOnPlayer ? 'is-on-player' : ''}"
-                                  draggable="true"
-                                  data-slot-chip="${esc(slot.id)}">
-                            <span>${esc(icons)}</span>
-                            <span>${esc(label)}</span>
-                            <span class="chip-frac">${used}/${slot.count}</span>
-                          </button>`;
-                      })
-                      .join('')}
-                  </div>`
-            }
-          </section>
-
           <button type="button"
                   class="btn btn-accent btn-lg"
                   id="start-game-btn"
-                  ${players.length < 2 || diagCount > 0 ? 'disabled' : ''}>
+                  ${!canStartGame ? 'disabled' : ''}>
             ▶ Nacht 1 starten (${players.length} Personen)
           </button>
           `
@@ -249,7 +214,7 @@ export function renderActionBar(
     container.querySelector('#goto-seats-btn')?.addEventListener('click', () => cb.onSetSetupStep('seats'));
     container.querySelector('#back-to-deck-btn')?.addEventListener('click', () => cb.onSetSetupStep('deck'));
     container.querySelector('#load-preset-btn')?.addEventListener('click', cb.onLoadPreset);
-    container.querySelector('#reset-game-btn')?.addEventListener('click', cb.onResetGame);
+    container.querySelector('#clear-seats-btn')?.addEventListener('click', cb.onClearSeats);
     container.querySelector('#start-game-btn')?.addEventListener('click', cb.onStartGame);
     container.querySelector('#call-dead-roles-chk')?.addEventListener('change', cb.onToggleCallDeadRoles);
     container.querySelector('#sink-inactive-chk')?.addEventListener('change', cb.onToggleSinkInactive);
@@ -490,21 +455,132 @@ export function renderActionBar(
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-remove-role]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const roleId = btn.dataset.removeRole;
-        if (roleId && selectedPlayer) cb.onRemoveRole(selectedPlayer.playerId, roleId);
+    // 3. Seat list drag handle reorder (Phase 2)
+    container.querySelectorAll<HTMLElement>('[data-seat-drag-handle]').forEach((handle) => {
+      const sourceId = handle.dataset.seatDragHandle;
+      if (!sourceId) return;
+
+      handle.addEventListener('pointerdown', (downEv) => {
+        if (downEv.button !== 0) return;
+        downEv.preventDefault();
+        downEv.stopPropagation();
+
+        const sourceRow = handle.closest<HTMLElement>('[data-seat-player]');
+        const sourceLabel = sourceRow?.dataset.seatLabel ?? sourceId;
+        sourceRow?.classList.add('is-dragging');
+
+        document.querySelectorAll('.drag-ghost').forEach((el) => el.remove());
+        const ghost = document.createElement('div');
+        ghost.className = 'drag-ghost';
+        ghost.textContent = `☰ ${sourceLabel}`;
+        ghost.style.left = `${downEv.clientX}px`;
+        ghost.style.top = `${downEv.clientY}px`;
+        document.body.appendChild(ghost);
+
+        let active = true;
+        let lastX = downEv.clientX;
+        let lastY = downEv.clientY;
+        let dropTargetId: string | null = null;
+        let dropMode: 'before' | 'after' | null = null;
+        let rafId = 0;
+
+        const clearMarks = (): void => {
+          container.querySelectorAll<HTMLElement>('[data-seat-player]').forEach((r) => {
+            r.classList.remove('drop-before', 'drop-after');
+          });
+        };
+
+        const updateDropTarget = (clientX: number, clientY: number): void => {
+          clearMarks();
+          const el = document.elementFromPoint(clientX, clientY);
+          const targetRow = el?.closest<HTMLElement>('[data-seat-player]');
+          const targetId = targetRow?.dataset.seatPlayer ?? null;
+
+          if (!targetRow || !targetId || targetId === sourceId) {
+            dropTargetId = null;
+            dropMode = null;
+            ghost.textContent = `☰ ${sourceLabel}`;
+            return;
+          }
+
+          const rect = targetRow.getBoundingClientRect();
+          const relY = (clientY - rect.top) / Math.max(rect.height, 1);
+          const targetLabel = targetRow.dataset.seatLabel ?? targetId;
+          dropTargetId = targetId;
+
+          if (relY < 0.5) {
+            dropMode = 'before';
+            targetRow.classList.add('drop-before');
+            ghost.textContent = `↑ Vor ${targetLabel}`;
+          } else {
+            dropMode = 'after';
+            targetRow.classList.add('drop-after');
+            ghost.textContent = `↓ Nach ${targetLabel}`;
+          }
+        };
+
+        const tickEdgeScroll = (): void => {
+          if (!active) return;
+          const margin = 76;
+          if (lastY < margin) {
+            window.scrollBy(0, -Math.max(4, Math.round((margin - lastY) / 4)));
+            updateDropTarget(lastX, lastY);
+          } else if (lastY > window.innerHeight - margin) {
+            window.scrollBy(
+              0,
+              Math.max(4, Math.round((lastY - (window.innerHeight - margin)) / 4)),
+            );
+            updateDropTarget(lastX, lastY);
+          }
+          rafId = requestAnimationFrame(tickEdgeScroll);
+        };
+
+        const cleanup = (): void => {
+          active = false;
+          cancelAnimationFrame(rafId);
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          sourceRow?.classList.remove('is-dragging');
+          clearMarks();
+          ghost.remove();
+        };
+
+        const onMove = (moveEv: PointerEvent): void => {
+          if (!active) return;
+          lastX = moveEv.clientX;
+          lastY = moveEv.clientY;
+          ghost.style.left = `${lastX}px`;
+          ghost.style.top = `${lastY}px`;
+          updateDropTarget(lastX, lastY);
+        };
+
+        const onUp = (upEv: PointerEvent): void => {
+          if (!active) return;
+          updateDropTarget(upEv.clientX, upEv.clientY);
+          const finalTarget = dropTargetId;
+          const finalMode = dropMode;
+          cleanup();
+          if (finalTarget && finalMode) {
+            cb.onReorderSeat(sourceId, finalTarget, finalMode);
+          }
+        };
+
+        const onCancel = (): void => {
+          cleanup();
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+        rafId = requestAnimationFrame(tickEdgeScroll);
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-slot-chip]').forEach((chip) => {
-      const slotId = chip.dataset.slotChip;
-      if (!slotId) return;
-      chip.addEventListener('dragstart', (ev) => {
-        ev.dataTransfer?.setData('text/werwolf-slot', slotId);
-      });
-      chip.addEventListener('click', () => {
-        if (selectedPlayer) cb.onAssignSlotToPlayer(selectedPlayer.playerId, slotId);
+    container.querySelectorAll<HTMLElement>('[data-seat-player]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.dataset.seatPlayer;
+        if (id) cb.onSelectSetupPlayer(id);
       });
     });
     return;
@@ -538,27 +614,58 @@ export function renderActionBar(
     PostVote: `Nacht ${currentPhase.day + 1} starten →`,
   };
 
+  const firstOpenIdx = state.scheduledPrompts.findIndex((p) => !p.completed);
+  const openPromptsCount = state.scheduledPrompts.filter((p) => !p.completed).length;
+
   const promptsQueueHtml =
     state.scheduledPrompts.length > 0
       ? `<div class="queue-list">
           ${state.scheduledPrompts
-            .map((sp) => {
+            .map((sp, idx) => {
               const key = `${sp.promptId}:${sp.actorId}`;
               const isActive =
-                activePrompt && !activePrompt.reactive && `${activePrompt.promptId}:${activePrompt.actorId}` === key;
-              const actorLabel = sp.isDeadBluff
-                ? 'tot'
-                : sp.isRevealOnly
-                  ? `N1 (${sp.actorIds.join(', ')})`
-                  : sp.actorIds.length > 1
-                    ? `Rudel (${sp.actorIds.join(', ')})`
-                    : sp.actorId;
+                activePrompt &&
+                !activePrompt.reactive &&
+                `${activePrompt.promptId}:${activePrompt.actorId}` === key;
+              const isLocked =
+                currentPhase.stage === 'Night' &&
+                firstOpenIdx >= 0 &&
+                idx > firstOpenIdx &&
+                !sp.completed;
+
+              const statusIcon = sp.completed
+                ? sp.skipped
+                  ? '⏭'
+                  : '✓'
+                : sp.isRoleAssign
+                  ? '🎭'
+                  : sp.isDeadBluff
+                    ? '💀'
+                    : sp.isRevealOnly
+                      ? '👁️'
+                      : '•';
+
+              const titleText = sp.isRoleAssign
+                ? sp.completed && sp.loggedTargetIds && sp.loggedTargetIds.length > 0
+                  ? `${(sp.assignRoles ?? [sp.roleId]).join(' + ')} → ${sp.loggedTargetIds.join(', ')}`
+                  : `Zuweisen: ${(sp.assignRoles ?? [sp.roleId]).join(' + ')}`
+                : `${sp.roleId}: ${
+                    sp.isDeadBluff
+                      ? 'tot'
+                      : sp.isRevealOnly
+                        ? `N1 (${sp.actorIds.join(', ')})`
+                        : sp.actorIds.length > 1
+                          ? `Rudel (${sp.actorIds.join(', ')})`
+                          : sp.actorId
+                  }`;
+
               return `
                 <button type="button"
-                        class="queue-item ${isActive ? 'is-active' : ''} ${sp.completed ? 'is-done' : ''} ${sp.isDeadBluff || sp.isRevealOnly ? 'is-bluff' : ''}"
-                        data-prompt-key="${esc(key)}">
-                  <span class="q-status">${sp.completed ? (sp.skipped ? '⏭' : '✓') : sp.isDeadBluff ? '💀' : sp.isRevealOnly ? '👁️' : '•'}</span>
-                  <span class="q-title">${esc(sp.roleId)}: ${esc(actorLabel)}</span>
+                        class="queue-item ${isActive ? 'is-active' : ''} ${sp.completed ? 'is-done' : ''} ${sp.isDeadBluff || sp.isRevealOnly ? 'is-bluff' : ''} ${isLocked ? 'is-locked' : ''}"
+                        data-prompt-key="${esc(key)}"
+                        ${isLocked ? 'disabled' : ''}>
+                  <span class="q-status">${statusIcon}</span>
+                  <span class="q-title">${esc(titleText)}</span>
                 </button>`;
             })
             .join('')}
@@ -567,7 +674,43 @@ export function renderActionBar(
 
   let activePromptHtml = '';
   if (activePrompt) {
-    if (activePrompt.isDeadBluff || activePrompt.isRevealOnly) {
+    if (activePrompt.isRoleAssign) {
+      const roles = activePrompt.assignRoles ?? [activePrompt.roleId];
+      const icons = roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join('');
+      const slotLabel = roles.join(' + ');
+      const need = activePrompt.prompt.select.min;
+      const max = activePrompt.prompt.select.max;
+      const canCommit = state.selectedTargetIds.length >= need;
+
+      activePromptHtml = `
+        <section class="card prompt-card is-assign-card">
+          <div class="card-head">
+            <h3>🎭 Rolle zuweisen (Nacht 1)</h3>
+            <span class="badge">${esc(icons)} ${esc(slotLabel)} (${need}×)</span>
+          </div>
+          <p class="prompt-label">Wer ist als <strong>${esc(slotLabel)}</strong> aufgewacht?</p>
+          <p class="muted">Tippe ${need} Platz/Plätze im Sitzkreis oder unten an (${state.selectedTargetIds.length}/${max} gewählt).</p>
+          <div class="target-chips">
+            ${activePrompt.allowedTargetIds
+              .map((tId) => {
+                const isSel = state.selectedTargetIds.includes(tId);
+                const pIdx = players.findIndex((p) => p.playerId === tId);
+                const pObj = players[pIdx];
+                return `<button type="button" class="target-chip ${isSel ? 'is-selected' : ''}" data-target-id="${esc(tId)}">#${pIdx + 1} ${esc(pObj?.name ?? tId)}</button>`;
+              })
+              .join('')}
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>
+              ✓ Zuweisen (${state.selectedTargetIds.length}/${need})
+            </button>
+            <button type="button" class="btn btn-secondary" id="skip-prompt-btn">
+              ⏭ Nicht im Spiel
+            </button>
+          </div>
+        </section>
+      `;
+    } else if (activePrompt.isDeadBluff || activePrompt.isRevealOnly) {
       activePromptHtml = `
         <section class="card prompt-card is-bluff-card">
           <div class="card-head">
@@ -778,8 +921,17 @@ export function renderActionBar(
         <button type="button"
                 class="btn btn-accent btn-lg"
                 id="advance-phase-btn"
-                ${state.evaluation.reactivePrompts.length > 0 ? 'disabled' : ''}>
-          ${esc(nextLabelMap[currentPhase.stage] ?? 'Weiter →')}
+                ${
+                  state.evaluation.reactivePrompts.length > 0 ||
+                  (currentPhase.stage === 'Night' && openPromptsCount > 0)
+                    ? 'disabled'
+                    : ''
+                }>
+          ${
+            currentPhase.stage === 'Night' && openPromptsCount > 0
+              ? `Noch ${openPromptsCount} Schritt${openPromptsCount === 1 ? '' : 'e'} offen in Nacht ${currentPhase.day}`
+              : esc(nextLabelMap[currentPhase.stage] ?? 'Weiter →')
+          }
         </button>
       </section>
       ${activePromptHtml}
