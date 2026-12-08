@@ -12,6 +12,7 @@ import {
   applyDMOverride,
   assignRole,
   assignSlotToPlayer,
+  clearCompletedPrompt,
   clearDeck,
   clearSeats,
   commitCurrentPrompt,
@@ -42,16 +43,20 @@ import {
   selectPrompt,
   selectSeatGroup,
   setDmView,
+  setInfoRoleId,
   setSeatGroupRotation,
   setSetupStep,
   skipCurrentPrompt,
   startGame,
+  startNewRoundKeepTable,
   swapTwoSeats,
   toggleCallDeadRoles,
+  toggleInspectMode,
   toggleLynchTarget,
   toggleSinkInactive,
   toggleTargetSelection,
   undoLastFact,
+  undoLayoutChange,
   ungroupSeatGroup,
   updateHouseRules,
   type AppTab,
@@ -75,6 +80,50 @@ function esc(str: string): string {
 export function mountApp(root: HTMLElement): void {
   let state: StoreState = createInitialStore();
   let lastViewKey = '';
+  let timerTotalSec = 180;
+  let timerRemainingSec = 180;
+  let timerRunning = false;
+  let timerInterval: number | null = null;
+
+  const stopDayTimer = (): void => {
+    timerRunning = false;
+    if (timerInterval !== null) {
+      window.clearInterval(timerInterval);
+      timerInterval = null;
+    }
+  };
+
+  const syncDayTimerDom = (): void => {
+    const disp = root.querySelector<HTMLElement>('#day-timer-display');
+    if (disp) {
+      const s = Math.max(0, Math.floor(timerRemainingSec));
+      disp.textContent = `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
+    }
+    const tog = root.querySelector<HTMLElement>('#timer-toggle-btn');
+    if (tog) {
+      tog.textContent = timerRunning ? '⏸ Pause' : '▶ Start';
+    }
+  };
+
+  const toggleDayTimer = (): void => {
+    if (timerRunning) {
+      stopDayTimer();
+      syncDayTimerDom();
+      return;
+    }
+    if (timerRemainingSec <= 0) timerRemainingSec = timerTotalSec;
+    timerRunning = true;
+    timerInterval = window.setInterval(() => {
+      if (timerRemainingSec > 0) {
+        timerRemainingSec -= 1;
+        syncDayTimerDom();
+      } else {
+        stopDayTimer();
+        syncDayTimerDom();
+      }
+    }, 1000);
+    syncDayTimerDom();
+  };
 
   const update = (
     next: StoreState,
@@ -136,7 +185,7 @@ export function mountApp(root: HTMLElement): void {
             </div>
           </div>
           <nav class="tab-nav" aria-label="Bereiche">
-            <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Kreis</button>
+            <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Tisch</button>
             <button type="button" class="tab-btn ${state.activeTab === 'log' ? 'is-active' : ''}" data-tab="log">Log (${state.log.length})</button>
             <button type="button" class="tab-btn ${state.activeTab === 'dsl' ? 'is-active' : ''}" data-tab="dsl">DSL</button>
           </nav>
@@ -161,6 +210,10 @@ export function mountApp(root: HTMLElement): void {
 
     const mainEl = root.querySelector<HTMLElement>('#main-area')!;
 
+    if (currentPhase.stage !== 'Day' && timerRunning) {
+      stopDayTimer();
+    }
+
     if (state.activeTab === 'circle') {
       const stepperHtml = `
         <nav class="phase-stepper" aria-label="DM-Phasen">
@@ -181,6 +234,40 @@ export function mountApp(root: HTMLElement): void {
             3. Spiel
           </button>
         </nav>
+      `;
+
+      const syncBtnConfig =
+        state.activeView === 'seats'
+          ? {
+              label: hasStarted
+                ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
+                : `Deck bauen → (${players.length} Plätze)`,
+              cls: 'btn-accent',
+              disabled: false,
+            }
+          : state.activeView === 'deck'
+            ? {
+                label: hasStarted
+                  ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
+                  : `▶ Runde starten (${players.length} Plätze · ${totalDeckCards} Karten)`,
+                cls: 'btn-accent',
+                disabled: !hasStarted && !canStartOrEnterPlay,
+              }
+            : {
+                label: '🔁 Neue Runde (Sitzplan & Deck behalten)',
+                cls: 'btn-secondary',
+                disabled: false,
+              };
+
+      const syncBarHtml = `
+        <div class="view-sync-bar">
+          <button type="button"
+                  class="btn ${syncBtnConfig.cls} view-sync-btn"
+                  id="sync-primary-btn"
+                  ${syncBtnConfig.disabled ? 'disabled' : ''}>
+            ${esc(syncBtnConfig.label)}
+          </button>
+        </div>
       `;
 
       const actionBarCallbacks = {
@@ -214,15 +301,17 @@ export function mountApp(root: HTMLElement): void {
         onResetSeatsToCircle: () => update(resetSeatsToCircle(state), { saveLog: false }),
         onUngroupSeatGroup: (groupId: string) =>
           update(ungroupSeatGroup(state, groupId), { saveLog: false }),
+        onUndoLayout: () => update(undoLayoutChange(state), { saveLog: false }),
         onAddPlayer: (name: string) =>
           update(addPlayer(state, name), { keepNameInputFocus: true }),
         onRemovePlayer: (id: string) => update(removePlayer(state, id)),
         onReorderSeat: (fromId: string, toId: string, pos: 'before' | 'after' = 'before') =>
           update(reorderSeatPosition(state, fromId, toId, pos)),
         onClearSeats: () => update(clearSeats(state)),
+        onClearAllTable: () => update(resetGame(state)),
         onSelectSetupPlayer: (id: string) =>
           update(
-            { ...state, selectedSetupPlayerId: id, selectedGroupId: null },
+            { ...state, selectedSetupPlayerId: id || null, selectedGroupId: null },
             { saveLog: false },
           ),
         onAssignSlotToPlayer: (pId: string, slotId: string) =>
@@ -232,8 +321,10 @@ export function mountApp(root: HTMLElement): void {
         onResetGame: () => update(resetGame(state)),
         onStartGame: () => update(startGame(state)),
         onAdvancePhase: () => update(advancePhase(state)),
+        onAdvanceToVote: () => update(advancePhase(state, { skipToVote: true })),
         onUndo: () => update(undoLastFact(state)),
         onSelectPrompt: (key: string) => update(selectPrompt(state, key), { saveLog: false }),
+        onClearCompletedPrompt: (key: string) => update(clearCompletedPrompt(state, key)),
         onToggleTarget: (tId: string, max: number) =>
           update(toggleTargetSelection(state, tId, max), { saveLog: false }),
         onCommitPrompt: () => update(commitCurrentPrompt(state)),
@@ -243,38 +334,69 @@ export function mountApp(root: HTMLElement): void {
         onSkipLynch: () => update(commitLynchVotes(state, [])),
         onInspectPlayer: (pId: string) =>
           update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
+        onSetInfoRole: (rId: string | null) =>
+          update(setInfoRoleId(state, rId), { saveLog: false }),
+        dayTimer: {
+          remainingSec: timerRemainingSec,
+          running: timerRunning,
+          onSet: (sec: number) => {
+            stopDayTimer();
+            timerTotalSec = sec;
+            timerRemainingSec = sec;
+            syncDayTimerDom();
+          },
+          onToggle: toggleDayTimer,
+          onReset: () => {
+            stopDayTimer();
+            timerRemainingSec = timerTotalSec;
+            syncDayTimerDom();
+          },
+        },
+      };
+
+      const wireTopSyncControls = (): void => {
+        mainEl.querySelectorAll<HTMLElement>('[data-dm-view]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const view = btn.dataset.dmView as DmView;
+            if (view) update(setDmView(state, view), { saveLog: false });
+          });
+        });
+        mainEl.querySelector('#sync-primary-btn')?.addEventListener('click', () => {
+          if (state.activeView === 'seats') {
+            update(setDmView(state, hasStarted ? 'play' : 'deck'), { saveLog: false });
+          } else if (state.activeView === 'deck') {
+            update(hasStarted ? setDmView(state, 'play') : startGame(state), {
+              saveLog: !hasStarted,
+            });
+          } else {
+            stopDayTimer();
+            update(startNewRoundKeepTable(state));
+          }
+        });
       };
 
       if (state.activeView === 'deck') {
         // Phase 2: Pure Roles & Order deck builder WITHOUT circle pane
         mainEl.innerHTML = `
           ${stepperHtml}
+          ${syncBarHtml}
           <div class="phase1-wrap" id="sidebar-pane"></div>
         `;
-        mainEl.querySelectorAll<HTMLElement>('[data-dm-view]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const view = btn.dataset.dmView as DmView;
-            if (view) update(setDmView(state, view), { saveLog: false });
-          });
-        });
+        wireTopSyncControls();
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
         renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
       } else {
         // Phase 1 (Sitzplan) & Phase 3 (Spiel): Room/Circle + ActionBar / Inspector
         mainEl.innerHTML = `
           ${stepperHtml}
+          ${syncBarHtml}
           <div class="circle-layout">
             <div class="circle-pane" id="circle-pane"></div>
             <aside class="sidebar-pane" id="sidebar-pane"></aside>
           </div>
         `;
 
-        mainEl.querySelectorAll<HTMLElement>('[data-dm-view]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const view = btn.dataset.dmView as DmView;
-            if (view) update(setDmView(state, view), { saveLog: false });
-          });
-        });
+        wireTopSyncControls();
 
         const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
@@ -289,7 +411,7 @@ export function mountApp(root: HTMLElement): void {
               );
               return;
             }
-            if (state.inspectedPlayerId) {
+            if (state.inspectMode || state.inspectedPlayerId) {
               update(
                 {
                   ...state,
@@ -326,6 +448,7 @@ export function mountApp(root: HTMLElement): void {
               { saveLog: false },
             );
           },
+          onToggleInspectMode: () => update(toggleInspectMode(state), { saveLog: false }),
           onSwapSeats: (a, b) => {
             update(swapTwoSeats(state, a, b));
           },

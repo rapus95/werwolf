@@ -14,6 +14,7 @@ import {
 export type CircleCallbacks = {
   readonly onSelectPlayer: (playerId: string) => void;
   readonly onInspectPlayer: (playerId: string) => void;
+  readonly onToggleInspectMode: () => void;
   readonly onSwapSeats: (playerA: string, playerB: string) => void;
   readonly onJoinSeatGroup: (
     playerId: string,
@@ -323,14 +324,6 @@ export function renderCircleSvg(
               ? `<text x="${nodeR * 0.72}" y="${-nodeR * 0.65}" text-anchor="middle" font-size="11">${statusBadges.join('')}</text>`
               : ''
           }
-          ${
-            !isSeatEdit
-              ? `<g class="seat-inspect-btn" data-inspect-id="${escapeXml(p.playerId)}" transform="translate(${-nodeR * 0.72}, ${-nodeR * 0.72})" style="cursor: zoom-in;">
-                  <circle r="9.5" fill="#1e293b" stroke="#475569" stroke-width="1"/>
-                  <text x="0" y="3" text-anchor="middle" fill="#cbd5e1" font-size="8.5">🔍</text>
-                </g>`
-              : ''
-          }
           ${guestChips || emptyTag}
         </g>
       `;
@@ -347,6 +340,14 @@ export function renderCircleSvg(
     .join('');
 
   const showCircleGuide = !state.roomLayout.customPositioned;
+  const showInspectToggle =
+    !isSeatEdit && (Boolean(activePrompt) || currentPhase.stage === 'Vote');
+  const inspectToggleMarkup = showInspectToggle
+    ? `<g class="room-mode-toggle" data-toggle-inspect-mode="true" transform="translate(414, 20)" style="cursor: pointer;">
+         <rect x="0" y="0" width="106" height="32" rx="9" fill="${state.inspectMode ? '#0c4a6e' : '#0f172a'}" fill-opacity="0.94" stroke="${state.inspectMode ? '#38bdf8' : '#475569'}" stroke-width="1.3" />
+         <text x="53" y="20" text-anchor="middle" fill="${state.inspectMode ? '#e0f2fe' : '#cbd5e1'}" font-size="11" font-weight="700">${state.inspectMode ? '🔍 Prüfen' : '🎯 Wählen'}</text>
+       </g>`
+    : '';
   const backdropMarkup = `
     <rect x="10" y="10" width="520" height="520" rx="18" fill="rgba(15, 23, 42, 0.35)" stroke="#334155" stroke-width="1.1" stroke-dasharray="5 5" />
     ${
@@ -355,16 +356,19 @@ export function renderCircleSvg(
         : ''
     }
     <g class="room-hud" transform="translate(20, 20)" style="pointer-events: none;">
-      <rect x="0" y="0" width="218" height="34" rx="9" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
+      <rect x="0" y="0" width="164" height="34" rx="9" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
       <text x="10" y="14" id="room-hud-title" fill="#f8fafc" font-size="11" font-weight="700">${escapeXml(centerTitle)}</text>
       <text x="10" y="27" id="room-hud-sub" fill="#94a3b8" font-size="9.5">${escapeXml(
-        (hasMoveEmit || hasPullEmit) && !spotlight
-          ? hasMoveEmit
-            ? '✋ Auf Ziel ziehen'
-            : '✋ Zur Party ziehen'
-          : centerSub,
+        state.inspectMode
+          ? '🔍 Platz tippen = Details & Rollen'
+          : (hasMoveEmit || hasPullEmit) && !spotlight
+            ? hasMoveEmit
+              ? '✋ Auf Ziel ziehen'
+              : '✋ Zur Party ziehen'
+            : centerSub,
       )}</text>
-    </g>`;
+    </g>
+    ${inspectToggleMarkup}`;
 
   container.innerHTML = `
     <div class="circle-wrap">
@@ -404,13 +408,12 @@ export function renderCircleSvg(
     });
   }
 
-  svg.querySelectorAll<SVGGElement>('[data-inspect-id]').forEach((btn) => {
-    btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const id = btn.dataset.inspectId;
-      if (id) cb.onInspectPlayer(id);
-    });
+  svg.querySelector('[data-toggle-inspect-mode]')?.addEventListener('pointerdown', (ev) => {
+    ev.stopPropagation();
+  });
+  svg.querySelector('[data-toggle-inspect-mode]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    cb.onToggleInspectMode();
   });
 
   // Direct SVG rotate drag handle (Phase 1 Sitzplan)
@@ -644,6 +647,16 @@ export function renderCircleSvg(
       let freeX = origX;
       let freeY = origY;
       let movedEnough = false;
+      let longPressTriggered = false;
+      let longPressTimer: number | null = !isSeatEdit
+        ? window.setTimeout(() => {
+            longPressTimer = null;
+            if (!movedEnough) {
+              longPressTriggered = true;
+              cb.onInspectPlayer(playerId);
+            }
+          }, 380)
+        : null;
       let activeCandidate: DropCandidate | null = null;
       let hoveredNode: SVGGElement | null = null;
 
@@ -691,6 +704,10 @@ export function renderCircleSvg(
       const onMove = (moveEv: PointerEvent): void => {
         if (Math.hypot(moveEv.clientX - startPt.x, moveEv.clientY - startPt.y) > 8) {
           movedEnough = true;
+          if (longPressTimer !== null) {
+            window.clearTimeout(longPressTimer);
+            longPressTimer = null;
+          }
         }
         if (isSeatEdit) {
           if (!movedEnough) return;
@@ -716,6 +733,10 @@ export function renderCircleSvg(
       };
 
       const cleanup = (): void => {
+        if (longPressTimer !== null) {
+          window.clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
         clearHover();
         clearPreview();
         node.classList.remove('is-dragging-seat');
@@ -727,6 +748,9 @@ export function renderCircleSvg(
       const onUp = (upEv: PointerEvent): void => {
         const finalCand = activeCandidate;
         cleanup();
+        if (longPressTriggered) {
+          return;
+        }
         if (isSeatEdit) {
           if (!movedEnough) {
             cb.onSelectPlayer(playerId);

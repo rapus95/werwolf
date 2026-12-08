@@ -6,6 +6,8 @@ import {
   advancePhase,
   assignRole,
   assignSlotToPlayer,
+  canRemoveSeatInGame,
+  clearCompletedPrompt,
   clearSeats,
   commitCurrentPrompt,
   commitLynchVotes,
@@ -24,6 +26,7 @@ import {
   moveSeatGroup,
   moveSeatToFreeSpace,
   removeLastSeat,
+  removePlayer,
   renamePlayer,
   reorderDeckSlot,
   reorderSeatPosition,
@@ -33,12 +36,15 @@ import {
   setDmView,
   setSeatGroupRotation,
   startGame,
+  startNewRoundKeepTable,
   toggleCallDeadRoles,
   toggleLynchTarget,
   toggleSinkInactive,
   toggleTargetSelection,
   undoLastFact,
+  undoLayoutChange,
   ungroupSeatGroup,
+  willJunkieHavePrompts,
 } from '../src/store/gameStore.ts';
 
 describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () => {
@@ -144,10 +150,16 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = toggleTargetSelection(s, 'Inq', 1);
     s = commitCurrentPrompt(s);
 
-    // Advance Night -> Junkie -> Dawn -> Day -> Vote
+    // Smart-skip empty Junkie (passive Inquisitor GrantPhaseMod still fires!), Dawn -> Day -> Vote
+    expect(willJunkieHavePrompts(s)).toBe(false);
     s = advancePhase(s);
+    expect(s.evaluation.currentPhase.stage).toBe('Dawn');
+    // Atomic Undo of skipped Night -> Dawn goes straight back to Night 1
+    const backToNight = undoLastFact(s);
+    expect(backToNight.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+
     s = advancePhase(s);
-    s = advancePhase(s);
+    expect(s.evaluation.currentPhase.stage).toBe('Day');
     s = advancePhase(s);
 
     expect(s.evaluation.currentPhase.stage).toBe('Vote');
@@ -263,10 +275,11 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = toggleTargetSelection(s, 'E', 2);
     s = commitCurrentPrompt(s);
 
-    // 3. Assign 2 Werwolf seats -> C, D -> unlocks pack_hunt
+    // 3. Assign 2 Werwolf seats -> C, D -> unlocks pack_hunt (partial 1..2 allowed!)
     active = getActivePrompt(s)!;
     expect(active.promptId).toBe('assign:slot_Werwolf');
-    expect(active.prompt.select.min).toBe(2);
+    expect(active.prompt.select.min).toBe(1);
+    expect(active.prompt.select.max).toBe(2);
     s = toggleTargetSelection(s, 'C', 2);
     s = toggleTargetSelection(s, 'D', 2);
     s = commitCurrentPrompt(s);
@@ -491,5 +504,100 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(afterDelAssign.log.some((f) => f.id === assignAction.id)).toBe(false);
     expect(afterDelAssign.evaluation.players.find((p) => p.playerId === 'seat_1')?.roles).toEqual([]);
     expect(getActivePrompt(afterDelAssign)?.promptId).toBe('assign:slot_Drogendealer');
+  });
+
+  it('supports keep-table new round, separate layout undo, inline edit/replace, partial assign, and unused latecomer deletion', () => {
+    let s = createInitialStore();
+    s = addSeat(s);
+    s = addSeat(s);
+    s = addSeat(s);
+    s = addSeat(s);
+    s = renamePlayer(s, 'seat_1', 'Lena');
+    s = renamePlayer(s, 'seat_2', 'Max');
+
+    // Separate layout undo works without touching player log
+    const grp1 = s.roomLayout.groups.find((g) => g.seatIds.includes('seat_1'))!.id;
+    s = joinSeatGroup(s, 'seat_2', grp1, 1);
+    s = setSeatGroupRotation(s, grp1, 45);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1)?.rotation).toBe(45);
+    expect(s.layoutUndoStack.length).toBe(2);
+
+    s = undoLayoutChange(s);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1)?.rotation).toBe(0);
+    s = undoLayoutChange(s);
+    expect(s.roomLayout.groups.every((g) => g.seatIds.length === 1)).toBe(true);
+    // Rebuild 2er sofa so we verify keep-table preserves it!
+    s = joinSeatGroup(s, 'seat_2', grp1, 1);
+    s = setSeatGroupRotation(s, grp1, 30);
+
+    // Build 2x Werwolf + 1x Seher deck -> assign ONLY 1 of 2 Werwolf cards (partial assign)
+    s = setDmView(s, 'deck');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Seher');
+    s = startGame(s);
+
+    expect(getActivePrompt(s)?.promptId).toBe('assign:slot_Werwolf');
+    s = toggleTargetSelection(s, 'seat_1', 2);
+    s = commitCurrentPrompt(s);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_1')?.roles).toEqual(['Werwolf']);
+
+    // Inline replace Night-1 Assign (Werwolf -> seat_2 instead of seat_1) without duplicating facts!
+    s = selectPrompt(s, 'assign:slot_Werwolf:__assign__');
+    expect(s.selectedTargetIds).toEqual(['seat_1']);
+    s = toggleTargetSelection(s, 'seat_1', 2);
+    s = toggleTargetSelection(s, 'seat_2', 2);
+    s = commitCurrentPrompt(s);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_1')?.roles).toEqual([]);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_2')?.roles).toEqual(['Werwolf']);
+    expect(
+      s.log.filter((f) => f.kind === 'ActionLogged' && f.promptId === 'assign:slot_Werwolf').length,
+    ).toBe(1);
+
+    // Inline replace regular Night action (pack_hunt) & clearCompletedPrompt
+    s = selectPrompt(s, 'pack_hunt:seat_2');
+    s = toggleTargetSelection(s, 'seat_3', 1);
+    s = commitCurrentPrompt(s);
+    s = selectPrompt(s, 'pack_hunt:seat_2');
+    expect(s.selectedTargetIds).toEqual(['seat_3']);
+    s = toggleTargetSelection(s, 'seat_4', 1);
+    s = commitCurrentPrompt(s);
+    expect(
+      s.log.filter((f) => f.kind === 'ActionLogged' && f.promptId === 'pack_hunt').length,
+    ).toBe(1);
+    const huntFact = s.log.find(
+      (f): f is Extract<typeof f, { kind: 'ActionLogged' }> =>
+        f.kind === 'ActionLogged' && f.promptId === 'pack_hunt',
+    )!;
+    expect(huntFact.targetIds).toEqual(['seat_4']);
+
+    s = clearCompletedPrompt(s, 'pack_hunt:seat_2');
+    expect(s.log.some((f) => f.kind === 'ActionLogged' && f.promptId === 'pack_hunt')).toBe(false);
+
+    // Latecomer seat can be removed while unused, used seats cannot
+    s = addSeat(s);
+    expect(canRemoveSeatInGame(s, 'seat_5')).toBe(true);
+    expect(canRemoveSeatInGame(s, 'seat_2')).toBe(false);
+    s = removePlayer(s, 'seat_5');
+    expect(s.evaluation.players.length).toBe(4);
+
+    // Start new round keeping table (names, seats, sofas, and deck preserved; game state cleared!)
+    const nextRound = startNewRoundKeepTable(s);
+    expect(nextRound.activeView).toBe('deck');
+    expect(nextRound.evaluation.currentPhase.day).toBe(0);
+    expect(nextRound.evaluation.players.map((p) => p.playerId)).toEqual([
+      'seat_1',
+      'seat_2',
+      'seat_3',
+      'seat_4',
+    ]);
+    expect(nextRound.evaluation.players[0]?.name).toBe('Lena');
+    expect(nextRound.evaluation.players.every((p) => p.roles.length === 0)).toBe(true);
+    expect(nextRound.setupDeck.find((sl) => sl.roles[0] === 'Werwolf')?.count).toBe(2);
+    expect(nextRound.roomLayout.groups.find((g) => g.id === grp1)?.rotation).toBe(30);
+    expect(nextRound.roomLayout.groups.find((g) => g.id === grp1)?.seatIds).toEqual([
+      'seat_1',
+      'seat_2',
+    ]);
   });
 });

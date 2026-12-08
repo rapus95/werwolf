@@ -456,22 +456,26 @@ export function computePhasePrompts(
           handledByNight1Assign.add(rId);
         }
 
-        let allowedTargetIds: string[] = [];
-        if (!loggedAssign && remaining > 0) {
-          const unassigned = result.players
-            .filter((p) => p.alive && p.roles.length === 0)
-            .map((p) => p.playerId);
-          allowedTargetIds =
-            unassigned.length >= remaining
-              ? unassigned
-              : result.players
-                  .filter((p) => p.alive && !slot.roles.every((r) => p.roles.includes(r)))
-                  .map((p) => p.playerId);
-        }
+        const loggedTargets = new Set(loggedAssign?.targetIds ?? []);
+        const eligible = result.players
+          .filter((p) => p.alive && (p.roles.length === 0 || loggedTargets.has(p.playerId)))
+          .map((p) => p.playerId);
+        const totalCards = Math.max(slot.count, 1);
+        const allowedTargetIds =
+          eligible.length >= totalCards
+            ? eligible
+            : result.players
+                .filter(
+                  (p) =>
+                    p.alive &&
+                    (!slot.roles.every((r) => p.roles.includes(r)) ||
+                      loggedTargets.has(p.playerId)),
+                )
+                .map((p) => p.playerId);
 
         const slotLabel = slot.roles.join(' + ');
         const needCount = remaining > 0 ? remaining : slot.count;
-        const selectCount = Math.max(needCount, 1);
+        const selectCount = Math.max(loggedAssign ? totalCards : needCount, 1);
 
         scheduled.push({
           promptId: assignPromptId,
@@ -483,7 +487,7 @@ export function computePhasePrompts(
             at: { phase: 'night', order: idx },
             guard: { kind: 'always' },
             select: {
-              min: Math.min(needCount, selectCount),
+              min: 1,
               max: selectCount,
               pool: 'alive',
             },
@@ -499,7 +503,7 @@ export function computePhasePrompts(
           isRoleAssign: true,
           assignSlotId: slot.id,
           assignRoles: slot.roles,
-          assignCount: needCount,
+          assignCount: loggedAssign ? selectCount : needCount,
           completed: Boolean(loggedAssign),
           loggedTargetIds: loggedAssign?.targetIds,
           skipped: loggedAssign?.skipped,

@@ -2,6 +2,7 @@ import { loadBuiltinProgram } from '../dsl/compiler.ts';
 import type { CompiledProgram, PhaseTime } from '../dsl/ir.ts';
 import { createEvaluationCache, evaluateWithCache, type EvaluationCache } from '../engine/cache.ts';
 import { formatEmitsSummary } from '../engine/datalog.ts';
+import { evaluateLog } from '../engine/evaluator.ts';
 import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
 import type { PersistedConfig } from '../storage/idb.ts';
@@ -39,6 +40,7 @@ export type StoreState = {
   readonly setupStep: SetupStep;
   readonly activeView: DmView;
   readonly roomLayout: RoomLayout;
+  readonly layoutUndoStack: readonly RoomLayout[];
   readonly selectedGroupId: string | null;
   readonly ir: CompiledProgram;
   readonly cache: EvaluationCache;
@@ -48,6 +50,8 @@ export type StoreState = {
   readonly selectedTargetIds: readonly string[];
   readonly selectedLynchIds: readonly string[];
   readonly inspectedPlayerId: string | null;
+  readonly inspectMode: boolean;
+  readonly infoRoleId: string | null;
   readonly selectedSetupPlayerId: string | null;
   readonly activeTab: AppTab;
   readonly lastNotice: string | null;
@@ -391,6 +395,7 @@ export function createInitialStore(
     setupStep: restoredView === 'deck' ? 'deck' : 'seats',
     activeView: restoredView,
     roomLayout: restoredRoomLayout,
+    layoutUndoStack: [],
     selectedGroupId: null,
     ir,
     cache,
@@ -400,6 +405,8 @@ export function createInitialStore(
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,
+    inspectMode: false,
+    infoRoleId: null,
     selectedSetupPlayerId: null,
     activeTab: 'circle',
     lastNotice: null,
@@ -417,6 +424,26 @@ export function setDmView(state: StoreState, view: DmView): StoreState {
     setupStep: view === 'deck' ? 'deck' : view === 'seats' ? 'seats' : state.setupStep,
     selectedGroupId: view === 'seats' ? state.selectedGroupId : null,
     inspectedPlayerId: view === 'play' ? state.inspectedPlayerId : null,
+    inspectMode: view === 'play' ? state.inspectMode : false,
+    infoRoleId: null,
+  };
+}
+
+export function toggleInspectMode(state: StoreState): StoreState {
+  const next = !state.inspectMode;
+  return {
+    ...state,
+    inspectMode: next,
+    lastNotice: next
+      ? 'Prüf-Modus: Tippen auf einen Platz öffnet Details & Rollen.'
+      : 'Auswahl-Modus aktiv.',
+  };
+}
+
+export function setInfoRoleId(state: StoreState, roleId: string | null): StoreState {
+  return {
+    ...state,
+    infoRoleId: state.infoRoleId === roleId ? null : roleId,
   };
 }
 
@@ -681,22 +708,43 @@ export function addPlayer(state: StoreState, rawName: string): StoreState {
   });
 }
 
+export function canRemoveSeatInGame(state: StoreState, playerId: string): boolean {
+  if (state.evaluation.currentPhase.day === 0) return true;
+  const player = state.evaluation.players.find((p) => p.playerId === playerId);
+  if (!player || player.roles.length > 0) return false;
+  return !state.log.some((f) => {
+    if (f.kind === 'RoleAssigned' || f.kind === 'RoleRemoved') return f.playerId === playerId;
+    if (f.kind === 'ActionLogged') {
+      return f.actorId === playerId || f.targetIds.includes(playerId);
+    }
+    if (f.kind === 'Lynched' || f.kind === 'DMOverride') return f.targetId === playerId;
+    return false;
+  });
+}
+
 export function removePlayer(state: StoreState, playerId: string): StoreState {
-  const filtered = state.log.filter((f) => {
+  if (!canRemoveSeatInGame(state, playerId)) return state;
+  const filtered: GroundFact[] = [];
+  for (const f of state.log) {
     if ((f.kind === 'PlayerAdded' || f.kind === 'PlayerRenamed') && f.playerId === playerId) {
-      return false;
+      continue;
     }
     if ((f.kind === 'RoleAssigned' || f.kind === 'RoleRemoved') && f.playerId === playerId) {
-      return false;
+      continue;
     }
-    return true;
-  });
+    if (f.kind === 'SeatsReordered') {
+      filtered.push({ ...f, order: f.order.filter((id) => id !== playerId) });
+      continue;
+    }
+    filtered.push(f);
+  }
   return recomputeStore({
     ...state,
     log: filtered,
     selectedSetupPlayerId:
       state.selectedSetupPlayerId === playerId ? null : state.selectedSetupPlayerId,
     inspectedPlayerId: state.inspectedPlayerId === playerId ? null : state.inspectedPlayerId,
+    lastNotice: 'Platz entfernt.',
   });
 }
 
@@ -792,6 +840,23 @@ function clampCoord(val: number, min: number, max: number): number {
   return Math.round(Math.max(min, Math.min(max, val)));
 }
 
+function pushLayoutHistory(state: StoreState): readonly RoomLayout[] {
+  return [...state.layoutUndoStack, state.roomLayout].slice(-25);
+}
+
+export function undoLayoutChange(state: StoreState): StoreState {
+  if (state.layoutUndoStack.length === 0) return state;
+  const prev = state.layoutUndoStack[state.layoutUndoStack.length - 1]!;
+  const synced = syncRoomLayout(prev, state.evaluation.players);
+  return {
+    ...state,
+    roomLayout: synced,
+    layoutUndoStack: state.layoutUndoStack.slice(0, -1),
+    selectedGroupId: null,
+    lastNotice: 'Sitzplan-Änderung rückgängig gemacht.',
+  };
+}
+
 export function joinSeatGroup(
   state: StoreState,
   playerId: string,
@@ -840,6 +905,7 @@ export function joinSeatGroup(
   const pLabel = getPlayerDisplayName(players, playerId);
   return {
     ...state,
+    layoutUndoStack: pushLayoutHistory(state),
     roomLayout: {
       groups: nextGroups,
       customPositioned: true,
@@ -869,6 +935,7 @@ export function moveSeatToFreeSpace(
     );
     return {
       ...state,
+      layoutUndoStack: pushLayoutHistory(state),
       roomLayout: { groups: nextGroups, customPositioned: true },
       selectedGroupId: null,
       selectedSetupPlayerId: playerId,
@@ -910,6 +977,7 @@ export function moveSeatToFreeSpace(
 
   return {
     ...state,
+    layoutUndoStack: pushLayoutHistory(state),
     roomLayout: { groups: nextGroups, customPositioned: true },
     selectedGroupId: selStillMulti ? state.selectedGroupId : null,
     selectedSetupPlayerId: playerId,
@@ -927,6 +995,7 @@ export function moveSeatGroup(
   const cy = clampCoord(y, 44, 496);
   return {
     ...state,
+    layoutUndoStack: pushLayoutHistory(state),
     roomLayout: {
       groups: state.roomLayout.groups.map((g) =>
         g.id === groupId ? { ...g, x: cx, y: cy } : g,
@@ -944,6 +1013,7 @@ export function setSeatGroupRotation(
   const norm = ((Math.round(degrees) % 360) + 360) % 360;
   return {
     ...state,
+    layoutUndoStack: pushLayoutHistory(state),
     roomLayout: {
       groups: state.roomLayout.groups.map((g) =>
         g.id === groupId ? { ...g, rotation: norm } : g,
@@ -989,6 +1059,7 @@ export function ungroupSeatGroup(state: StoreState, groupId: string): StoreState
 
   return {
     ...state,
+    layoutUndoStack: pushLayoutHistory(state),
     roomLayout: { groups: nextGroups, customPositioned: true },
     selectedGroupId: null,
     lastNotice: 'Sofa in einzelne Stühle aufgelöst.',
@@ -1013,6 +1084,7 @@ export function resetSeatsToCircle(state: StoreState): StoreState {
   }));
   return {
     ...state,
+    layoutUndoStack: pushLayoutHistory(state),
     roomLayout: { groups, customPositioned: false },
     selectedGroupId: null,
     lastNotice: 'Plätze wieder als Kreis angeordnet.',
@@ -1075,10 +1147,13 @@ export function clearSeats(state: StoreState): StoreState {
     setupStep: 'seats',
     activeView: 'seats',
     roomLayout: { groups: [], customPositioned: false },
+    layoutUndoStack: [],
     selectedGroupId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,
+    inspectMode: false,
+    infoRoleId: null,
     selectedSetupPlayerId: null,
     activePromptKey: null,
     lastNotice: 'Sitzplätze geleert.',
@@ -1209,6 +1284,33 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
   });
 }
 
+export function startNewRoundKeepTable(state: StoreState): StoreState {
+  const seatFacts: GroundFact[] = state.evaluation.players.map((p, idx) => ({
+    id: `f_${idx + 1}`,
+    seq: idx + 1,
+    kind: 'PlayerAdded',
+    playerId: p.playerId,
+    name: p.name,
+    seatIndex: idx,
+  }));
+
+  return recomputeStore({
+    ...state,
+    log: seatFacts,
+    setupStep: 'deck',
+    activeView: 'deck',
+    selectedGroupId: null,
+    selectedTargetIds: [],
+    selectedLynchIds: [],
+    inspectedPlayerId: null,
+    inspectMode: false,
+    infoRoleId: null,
+    selectedSetupPlayerId: null,
+    activePromptKey: null,
+    lastNotice: 'Neue Runde vorbereitet — Sitzplan & Deck behalten.',
+  });
+}
+
 export function resetGame(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
@@ -1216,14 +1318,39 @@ export function resetGame(state: StoreState): StoreState {
     setupStep: 'seats',
     activeView: 'seats',
     roomLayout: { groups: [], customPositioned: false },
+    layoutUndoStack: [],
     selectedGroupId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,
+    inspectMode: false,
+    infoRoleId: null,
     selectedSetupPlayerId: null,
     activePromptKey: null,
     lastNotice: 'Runde zurückgesetzt.',
   });
+}
+
+export function willJunkieHavePrompts(state: StoreState): boolean {
+  if (state.evaluation.currentPhase.stage !== 'Night') return false;
+  const day = state.evaluation.currentPhase.day;
+  const seq = nextSeq(state.log);
+  const probeLog: GroundFact[] = [
+    ...state.log,
+    {
+      id: '__probe_junkie__',
+      seq,
+      kind: 'PhaseReached',
+      at: { day, stage: 'Junkie' },
+    },
+  ];
+  const probeEval = evaluateLog(probeLog, state.ir);
+  const junkiePrompts = computePhasePrompts(probeLog, state.ir, probeEval, {
+    callDeadRoles: state.callDeadRoles,
+    wakeOrder: state.wakeOrder,
+    setupDeck: state.setupDeck,
+  });
+  return junkiePrompts.length > 0;
 }
 
 export function startGame(state: StoreState): StoreState {
@@ -1250,14 +1377,68 @@ export function startGame(state: StoreState): StoreState {
   });
 }
 
-export function advancePhase(state: StoreState): StoreState {
+export function advancePhase(
+  state: StoreState,
+  options?: { readonly skipToVote?: boolean },
+): StoreState {
   if (state.evaluation.reactivePrompts.length > 0) {
     return {
       ...state,
       lastNotice: 'Bitte zuerst den reaktiven Prompt auflösen oder überspringen.',
     };
   }
-  const next: PhaseTime = nextPhaseTime(state.evaluation.currentPhase);
+  const current = state.evaluation.currentPhase;
+  if (current.stage === 'Night' && !willJunkieHavePrompts(state)) {
+    const seq1 = nextSeq(state.log);
+    const junkieFact: GroundFact = {
+      id: makeFactId(seq1),
+      seq: seq1,
+      kind: 'PhaseReached',
+      at: { day: current.day, stage: 'Junkie' },
+    };
+    const dawnFact: GroundFact = {
+      id: makeFactId(seq1 + 1),
+      seq: seq1 + 1,
+      kind: 'PhaseReached',
+      at: { day: current.day, stage: 'Dawn' },
+    };
+    return recomputeStore({
+      ...state,
+      log: [...state.log, junkieFact, dawnFact],
+      selectedTargetIds: [],
+      selectedLynchIds: [],
+      activePromptKey: null,
+      infoRoleId: null,
+      lastNotice: `Morgengrauen ${current.day} ausgewertet (keine Junkie-Aktionen).`,
+    });
+  }
+
+  if (current.stage === 'Dawn' && options?.skipToVote) {
+    const seq1 = nextSeq(state.log);
+    const dayFact: GroundFact = {
+      id: makeFactId(seq1),
+      seq: seq1,
+      kind: 'PhaseReached',
+      at: { day: current.day, stage: 'Day' },
+    };
+    const voteFact: GroundFact = {
+      id: makeFactId(seq1 + 1),
+      seq: seq1 + 1,
+      kind: 'PhaseReached',
+      at: { day: current.day, stage: 'Vote' },
+    };
+    return recomputeStore({
+      ...state,
+      log: [...state.log, dayFact, voteFact],
+      selectedTargetIds: [],
+      selectedLynchIds: [],
+      activePromptKey: null,
+      infoRoleId: null,
+      lastNotice: `Direkt zur Abstimmung ${current.day}.`,
+    });
+  }
+
+  const next: PhaseTime = nextPhaseTime(current);
   const seq = nextSeq(state.log);
   const fact: GroundFact = {
     id: makeFactId(seq),
@@ -1271,15 +1452,21 @@ export function advancePhase(state: StoreState): StoreState {
     selectedTargetIds: [],
     selectedLynchIds: [],
     activePromptKey: null,
+    infoRoleId: null,
     lastNotice: `Phase gewechselt: ${next.stage} ${next.day}`,
   });
 }
 
 export function selectPrompt(state: StoreState, promptKey: string): StoreState {
+  const prompt = state.scheduledPrompts.find(
+    (p) => `${p.promptId}:${p.actorId}` === promptKey,
+  );
   return {
     ...state,
     activePromptKey: promptKey,
-    selectedTargetIds: [],
+    selectedTargetIds:
+      prompt?.completed && prompt.loggedTargetIds ? [...prompt.loggedTargetIds] : [],
+    infoRoleId: null,
   };
 }
 
@@ -1318,21 +1505,37 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
   const prompt = getActivePrompt(state);
   if (!prompt) return state;
 
+  const { day, stage } = state.evaluation.currentPhase;
+
   if (prompt.isRoleAssign && prompt.assignRoles) {
     const targets = state.selectedTargetIds;
     if (targets.length < prompt.prompt.select.min) {
       return {
         ...state,
-        lastNotice: `Bitte ${prompt.prompt.select.min} Platz/Plätze für ${prompt.assignRoles.join(' + ')} wählen.`,
+        lastNotice: `Bitte mindestens ${prompt.prompt.select.min} Platz für ${prompt.assignRoles.join(' + ')} wählen.`,
       };
     }
+
+    const existingAssignIdx = state.log.findIndex(
+      (f) =>
+        f.kind === 'ActionLogged' &&
+        f.at.day === day &&
+        f.at.stage === stage &&
+        f.promptId === prompt.promptId &&
+        f.actorId === '__assign__',
+    );
 
     let seq = nextSeq(state.log);
     const newFacts: GroundFact[] = [];
     for (const playerId of targets) {
       const player = state.evaluation.players.find((p) => p.playerId === playerId);
+      const willAlreadyHaveOldRole =
+        existingAssignIdx >= 0 &&
+        (state.log[existingAssignIdx] as GroundFact & { kind: 'ActionLogged' }).targetIds.includes(
+          playerId,
+        );
       for (const roleId of prompt.assignRoles) {
-        if (!player || !player.roles.includes(roleId)) {
+        if (!player || !player.roles.includes(roleId) || willAlreadyHaveOldRole) {
           newFacts.push({
             id: makeFactId(seq),
             seq: seq++,
@@ -1357,13 +1560,44 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
       skipped: false,
     });
 
+    let nextLog: GroundFact[];
+    if (existingAssignIdx >= 0) {
+      const oldFact = state.log[existingAssignIdx] as GroundFact & { kind: 'ActionLogged' };
+      const oldTargets = new Set(oldFact.targetIds);
+      const roleSet = new Set(prompt.assignRoles);
+      let startIdx = existingAssignIdx;
+      while (startIdx > 0) {
+        const prev = state.log[startIdx - 1]!;
+        if (
+          prev.kind === 'RoleAssigned' &&
+          oldTargets.has(prev.playerId) &&
+          roleSet.has(prev.roleId)
+        ) {
+          startIdx -= 1;
+        } else {
+          break;
+        }
+      }
+      nextLog = [
+        ...state.log.slice(0, startIdx),
+        ...newFacts,
+        ...state.log.slice(existingAssignIdx + 1),
+      ];
+    } else {
+      nextLog = [...state.log, ...newFacts];
+    }
+
     const slotLabel = prompt.assignRoles.join(' + ');
     const targetLabels = targets.map((id) => getPlayerDisplayName(state.evaluation.players, id));
     const nextState = recomputeStore({
       ...state,
-      log: [...state.log, ...newFacts],
+      log: nextLog,
       selectedTargetIds: [],
-      lastNotice: `${slotLabel} → ${targetLabels.join(', ')}`,
+      infoRoleId: null,
+      lastNotice:
+        existingAssignIdx >= 0
+          ? `${slotLabel} korrigiert → ${targetLabels.join(', ')}`
+          : `${slotLabel} → ${targetLabels.join(', ')}`,
     });
 
     const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
@@ -1384,8 +1618,18 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     };
   }
 
-  const seq = nextSeq(state.log);
+  const isGroupPrompt = prompt.prompt.scope.kind === 'group';
+  const existingActionIdx = state.log.findIndex(
+    (f) =>
+      f.kind === 'ActionLogged' &&
+      f.at.day === day &&
+      f.at.stage === stage &&
+      f.promptId === prompt.promptId &&
+      (isGroupPrompt || f.actorId === prompt.actorId),
+  );
+
   const effectLabel = formatEmitsSummary(prompt.prompt.emits);
+  const seq = nextSeq(state.log);
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
@@ -1399,15 +1643,24 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     skipped: isEphemeral || targets.length === 0,
   };
 
+  const nextLog =
+    existingActionIdx >= 0
+      ? [...state.log.slice(0, existingActionIdx), fact, ...state.log.slice(existingActionIdx + 1)]
+      : [...state.log, fact];
+
   const nextState = recomputeStore({
     ...state,
-    log: [...state.log, fact],
+    log: nextLog,
     selectedTargetIds: [],
-    lastNotice: prompt.isDeadBluff
-      ? `${prompt.roleId} (Schein-Aufruf) weiter.`
-      : prompt.isRevealOnly
-        ? `${prompt.roleId} gemerkt.`
-        : `${effectLabel} geloggt.`,
+    infoRoleId: null,
+    lastNotice:
+      existingActionIdx >= 0
+        ? `${effectLabel} aktualisiert.`
+        : prompt.isDeadBluff
+          ? `${prompt.roleId} (Schein-Aufruf) weiter.`
+          : prompt.isRevealOnly
+            ? `${prompt.roleId} gemerkt.`
+            : `${effectLabel} geloggt.`,
   });
 
   const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
@@ -1416,6 +1669,32 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     activePromptKey: nextOpen
       ? `${nextOpen.promptId}:${nextOpen.actorId}`
       : nextState.activePromptKey,
+  };
+}
+
+export function clearCompletedPrompt(state: StoreState, promptKey: string): StoreState {
+  const prompt = state.scheduledPrompts.find(
+    (p) => `${p.promptId}:${p.actorId}` === promptKey,
+  );
+  if (!prompt || !prompt.completed) return state;
+  const { day, stage } = state.evaluation.currentPhase;
+  const isGroupPrompt = prompt.prompt.scope.kind === 'group';
+  const match = state.log.find(
+    (f) =>
+      f.kind === 'ActionLogged' &&
+      f.at.day === day &&
+      f.at.stage === stage &&
+      f.promptId === prompt.promptId &&
+      (prompt.isRoleAssign
+        ? f.actorId === '__assign__'
+        : isGroupPrompt || f.actorId === prompt.actorId),
+  );
+  if (!match) return state;
+  const deleted = deleteFactById(state, match.id);
+  return {
+    ...deleted,
+    activePromptKey: promptKey,
+    selectedTargetIds: [],
   };
 }
 
@@ -1572,6 +1851,19 @@ export function undoLastFact(state: StoreState): StoreState {
         break;
       }
     }
+  } else if (
+    last.kind === 'PhaseReached' &&
+    last.at.stage === 'Dawn' &&
+    cutIdx > 0
+  ) {
+    const prev = state.log[cutIdx - 1]!;
+    if (
+      prev.kind === 'PhaseReached' &&
+      prev.at.stage === 'Junkie' &&
+      prev.at.day === last.at.day
+    ) {
+      cutIdx -= 1;
+    }
   }
   return recomputeStore({
     ...state,
@@ -1579,6 +1871,7 @@ export function undoLastFact(state: StoreState): StoreState {
     activePromptKey: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
+    infoRoleId: null,
     lastNotice: 'Letzte Eingabe rückgängig gemacht.',
   });
 }

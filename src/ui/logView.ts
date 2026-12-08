@@ -73,6 +73,8 @@ export function renderLogView(
                 : ''
             }
             <button type="button" class="btn btn-secondary btn-sm" id="export-log-btn">⬇ JSON Export</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="import-log-btn">⬆ JSON Import</button>
+            <input type="file" id="import-log-file" accept=".json,application/json" style="display:none" />
           </div>
         </div>
         <p class="muted">Jede Zeile ist ein unveränderlicher Ground-Fact. Spielaktionen lassen sich einzeln korrigieren (re-evaluiert sofort neu); Plätze &amp; Phasen werden über „1. Sitzplan“ bzw. „↩ Undo“ verwaltet.</p>
@@ -120,5 +122,34 @@ export function renderLogView(
     URL.revokeObjectURL(url);
   });
 
-  void cb.onImportLog;
+  const importFile = container.querySelector<HTMLInputElement>('#import-log-file');
+  container.querySelector('#import-log-btn')?.addEventListener('click', () => {
+    importFile?.click();
+  });
+  importFile?.addEventListener('change', async () => {
+    const file = importFile.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (
+        !Array.isArray(parsed) ||
+        !parsed.every(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            typeof (item as GroundFact).id === 'string' &&
+            typeof (item as GroundFact).kind === 'string',
+        )
+      ) {
+        window.alert('Ungültiges Werwolf-DM JSON-Log.');
+        return;
+      }
+      cb.onImportLog(parsed as readonly GroundFact[]);
+    } catch {
+      window.alert('JSON-Datei konnte nicht gelesen werden.');
+    } finally {
+      importFile.value = '';
+    }
+  });
 }

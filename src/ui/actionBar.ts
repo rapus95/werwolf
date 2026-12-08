@@ -2,11 +2,14 @@ import { formatEmitsSummary, getAuraStructForPlayer } from '../engine/datalog.ts
 import { dispatchMethod } from '../engine/dispatch.ts';
 import type { ScheduledPrompt } from '../engine/types.ts';
 import {
+  canRemoveSeatInGame,
   getPlayerDisplayName,
+  willJunkieHavePrompts,
   type DmView,
   type SetupStep,
   type StoreState,
 } from '../store/gameStore.ts';
+import { computeAliveFactionSummary, renderRoleInfoBox } from './roleInfo.ts';
 
 export type ActionBarCallbacks = {
   readonly onSetDmView: (view: DmView) => void;
@@ -46,10 +49,14 @@ export type ActionBarCallbacks = {
   readonly onRemoveRole: (playerId: string, roleId: string) => void;
   readonly onLoadPreset: () => void;
   readonly onResetGame: () => void;
+  readonly onClearAllTable: () => void;
+  readonly onUndoLayout: () => void;
   readonly onStartGame: () => void;
   readonly onAdvancePhase: () => void;
+  readonly onAdvanceToVote: () => void;
   readonly onUndo: () => void;
   readonly onSelectPrompt: (promptKey: string) => void;
+  readonly onClearCompletedPrompt: (promptKey: string) => void;
   readonly onToggleTarget: (targetId: string, maxTargets: number) => void;
   readonly onCommitPrompt: () => void;
   readonly onSkipPrompt: () => void;
@@ -57,7 +64,22 @@ export type ActionBarCallbacks = {
   readonly onCommitLynch: () => void;
   readonly onSkipLynch: () => void;
   readonly onInspectPlayer: (playerId: string) => void;
+  readonly onSetInfoRole: (roleId: string | null) => void;
+  readonly dayTimer: {
+    readonly remainingSec: number;
+    readonly running: boolean;
+    readonly onSet: (sec: number) => void;
+    readonly onToggle: () => void;
+    readonly onReset: () => void;
+  };
 };
+
+function formatTimerClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${rem.toString().padStart(2, '0')}`;
+}
 
 function esc(str: string): string {
   return str
@@ -103,9 +125,11 @@ export function renderActionBar(
     const renderDeckRow = (slot: StoreState['setupDeck'][number], activeNum: number | null): string => {
       const icons = slot.roles.map((rId) => state.ir.roles[rId]?.icon ?? '🎭').join('');
       const label = slot.roles.join(' + ');
-      const firstColor = state.ir.roles[slot.roles[0] ?? '']?.color ?? '#64748b';
+      const firstRole = slot.roles[0] ?? '';
+      const firstColor = state.ir.roles[firstRole]?.color ?? '#64748b';
       const isPureReveal = slot.roles.every((r) => revealSet.has(r));
       const isInactive = slot.count === 0;
+      const isInfoOpen = state.infoRoleId === firstRole;
       return `
         <div class="deck-row ${isInactive ? 'is-inactive' : 'is-active'} ${isPureReveal ? 'is-reveal-only' : ''}"
              style="--chip-color:${esc(firstColor)}"
@@ -119,7 +143,12 @@ export function renderActionBar(
             ${isPureReveal ? '<small class="reveal-tag">👁️ N1</small>' : ''}
           </span>
           <span class="deck-count ${isInactive ? 'is-zero' : ''}">${slot.count}×</span>
-        </div>`;
+          <button type="button"
+                  class="btn-mini deck-info-btn ${isInfoOpen ? 'is-active' : ''}"
+                  data-role-info="${esc(firstRole)}"
+                  title="Rollen-Info &amp; Drogen-Regel">?</button>
+        </div>
+        ${isInfoOpen ? renderRoleInfoBox(state.ir, firstRole) : ''}`;
     };
 
     const orderedListHtml = state.sinkInactiveRoles
@@ -167,9 +196,7 @@ export function renderActionBar(
                 : ''
             }
             <div class="btn-row">
-              <button type="button" class="btn btn-secondary btn-sm" id="back-to-seats-btn">← 1. Sitzplan (${players.length})</button>
               <button type="button" class="btn btn-secondary btn-sm" id="load-freiburg-deck-btn">Freiburg-Deck</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="clear-deck-btn">Leeren</button>
             </div>
             <div class="toggle-group">
               <label class="toggle-row">
@@ -181,28 +208,21 @@ export function renderActionBar(
                 <span>Inaktive Rollen (0×) nach unten schieben</span>
               </label>
             </div>
-            <p class="muted small">Tippen / → <strong>+1</strong> · ← <strong>−1</strong> · <strong>☰ Ziehen</strong>: Rand = Sortieren, Mitte = Kombi mergen</p>
+            <p class="muted small">Tippen / → <strong>+1</strong> · ← <strong>−1</strong> · <strong>☰ Ziehen</strong>: Rand = Sortieren, Mitte = Kombi mergen · <strong>?</strong> = Regeln</p>
             <div class="deck-vertical-list" id="deck-vertical-list">
               ${orderedListHtml}
             </div>
           </section>
 
-          <button type="button"
-                  class="btn btn-accent btn-lg"
-                  id="start-game-btn"
-                  ${!hasStarted && !canStartGame ? 'disabled' : ''}>
-            ${
-              hasStarted
-                ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
-                : `▶ Nacht 1 starten (${players.length} Plätze · ${totalDeckCards} Karten)`
-            }
-          </button>
+          <div class="danger-footer">
+            <button type="button" class="btn btn-ghost btn-sm danger-link-btn" id="clear-deck-btn" ${totalDeckCards === 0 ? 'disabled' : ''}>🗑️ Deck leeren (alle auf 0×)</button>
+          </div>
           `
             : `
           <section class="card">
             <div class="card-head">
               <h2>Sitzplan (${players.length} Plätze)</h2>
-              <button type="button" class="btn btn-ghost btn-sm" id="goto-deck-top-btn">2. Rollen (${totalDeckCards}) →</button>
+              <span class="muted small">${totalDeckCards} Karten im Deck</span>
             </div>
 
             <div class="seat-counter-bar">
@@ -224,6 +244,10 @@ export function renderActionBar(
             <div class="seat-util-row">
               <button type="button"
                       class="btn btn-secondary btn-sm"
+                      id="layout-undo-btn"
+                      ${state.layoutUndoStack.length === 0 ? 'disabled' : ''}>↩ Layout Undo</button>
+              <button type="button"
+                      class="btn btn-secondary btn-sm"
                       id="reset-seats-circle-btn"
                       ${players.length === 0 ? 'disabled' : ''}>↺ Als Kreis</button>
               ${
@@ -234,10 +258,6 @@ export function renderActionBar(
                              ${players.length === totalDeckCards ? 'disabled' : ''}>= Deck (${totalDeckCards})</button>`
                   : ''
               }
-              <button type="button"
-                      class="btn btn-ghost btn-sm"
-                      id="clear-seats-btn"
-                      ${players.length === 0 || hasStarted ? 'disabled' : ''}>Leeren</button>
             </div>
 
             ${
@@ -248,11 +268,23 @@ export function renderActionBar(
                       <button type="button" class="btn btn-danger btn-sm" id="ungroup-btn">↺ Auflösen</button>
                     </div>
                   </div>`
-                : ''
+                : selectedPlayer
+                  ? `<form class="seat-quick-name-bar" id="quick-name-form">
+                      <span class="seat-row-idx">#${players.findIndex((pl) => pl.playerId === selectedPlayer.playerId) + 1}</span>
+                      <input type="text"
+                             id="quick-seat-name-input"
+                             class="seat-name-input"
+                             value="${esc(selectedPlayer.name)}"
+                             placeholder="Name für Platz #${players.findIndex((pl) => pl.playerId === selectedPlayer.playerId) + 1}…"
+                             autocomplete="off" />
+                      <button type="submit" class="btn btn-primary btn-sm">✓</button>
+                      <button type="button" class="btn btn-ghost btn-sm" id="quick-name-close-btn">✕</button>
+                    </form>`
+                  : ''
             }
 
             <p class="muted small">
-              Sitz auf Sitz ziehen = <strong>Sofa</strong> · Aus Sofa rausziehen = schrumpft · Rahmen ziehen = verschieben · <strong>↻-Griff ziehen</strong> = drehen.
+              Sitz auf Sitz ziehen = <strong>Sofa</strong> · Aus Sofa rausziehen = schrumpft · Rahmen ziehen = verschieben · <strong>↻-Griff</strong> = drehen.
             </p>
             ${
               players.length > 0
@@ -260,6 +292,7 @@ export function renderActionBar(
                     ${players
                       .map((p, idx) => {
                         const sofaNum = sofaNumberByPlayer.get(p.playerId);
+                        const removable = canRemoveSeatInGame(state, p.playerId);
                         return `
                       <div class="seat-row ${selectedPlayer?.playerId === p.playerId ? 'is-active' : ''}"
                            data-seat-player="${esc(p.playerId)}"
@@ -276,8 +309,8 @@ export function renderActionBar(
                         <button type="button"
                                 class="pill-x"
                                 data-remove-player="${esc(p.playerId)}"
-                                title="Entfernen"
-                                ${hasStarted ? 'disabled' : ''}>×</button>
+                                title="${removable ? 'Platz entfernen' : 'Bereits im Spiel verwendet'}"
+                                ${removable ? '' : 'disabled'}>×</button>
                       </div>`;
                       })
                       .join('')}
@@ -286,39 +319,54 @@ export function renderActionBar(
             }
           </section>
 
-          <button type="button"
-                  class="btn btn-accent btn-lg"
-                  id="goto-deck-btn">
-            ${
-              hasStarted
-                ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
-                : `Weiter zu 2. Rollen (${players.length} Plätze) →`
-            }
-          </button>
+          <div class="danger-footer">
+            <button type="button"
+                    class="btn btn-ghost btn-sm danger-link-btn"
+                    id="clear-all-btn"
+                    ${players.length === 0 && state.log.length === 0 ? 'disabled' : ''}>
+              🗑️ Alles löschen (Sitzplan &amp; Runde)
+            </button>
+          </div>
           `
         }
       </div>
     `;
 
+    void canStartGame;
     container.querySelector('#conflicts-pill-btn')?.addEventListener('click', cb.onOpenDslTab);
-    container.querySelector('#back-to-seats-btn')?.addEventListener('click', () => cb.onSetDmView('seats'));
-    container.querySelector('#goto-deck-top-btn')?.addEventListener('click', () => cb.onSetDmView('deck'));
-    container.querySelector('#goto-deck-btn')?.addEventListener('click', () =>
-      hasStarted ? cb.onSetDmView('play') : cb.onSetDmView('deck'),
-    );
     container.querySelector('#load-freiburg-deck-btn')?.addEventListener('click', cb.onLoadFreiburgDeck);
     container.querySelector('#clear-deck-btn')?.addEventListener('click', cb.onClearDeck);
     container.querySelector('#inc-seat-btn')?.addEventListener('click', cb.onAddSeat);
     container.querySelector('#dec-seat-btn')?.addEventListener('click', cb.onRemoveLastSeat);
     container.querySelector('#match-deck-seats-btn')?.addEventListener('click', cb.onMatchSeatsToDeck);
-    container.querySelector('#clear-seats-btn')?.addEventListener('click', cb.onClearSeats);
+    container.querySelector('#layout-undo-btn')?.addEventListener('click', cb.onUndoLayout);
+    container.querySelector('#clear-all-btn')?.addEventListener('click', cb.onClearAllTable);
     container.querySelector('#reset-seats-circle-btn')?.addEventListener('click', cb.onResetSeatsToCircle);
     container.querySelector('#ungroup-btn')?.addEventListener('click', () => {
       if (selectedGroup) cb.onUngroupSeatGroup(selectedGroup.id);
     });
-    container.querySelector('#start-game-btn')?.addEventListener('click', () =>
-      hasStarted ? cb.onSetDmView('play') : cb.onStartGame(),
-    );
+    const quickForm = container.querySelector<HTMLFormElement>('#quick-name-form');
+    const quickInput = container.querySelector<HTMLInputElement>('#quick-seat-name-input');
+    quickForm?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (selectedPlayer && quickInput) {
+        cb.onRenamePlayer(selectedPlayer.playerId, quickInput.value);
+      }
+    });
+    container.querySelector('#quick-name-close-btn')?.addEventListener('click', () => {
+      cb.onSelectSetupPlayer('');
+    });
+    container.querySelectorAll<HTMLElement>('[data-role-info]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const rId = btn.dataset.roleInfo;
+        if (rId) cb.onSetInfoRole(rId);
+      });
+    });
+    container.querySelector('[data-close-role-info]')?.addEventListener('click', () => {
+      cb.onSetInfoRole(null);
+    });
     container.querySelector('#call-dead-roles-chk')?.addEventListener('change', cb.onToggleCallDeadRoles);
     container.querySelector('#sink-inactive-chk')?.addEventListener('change', cb.onToggleSinkInactive);
 
@@ -467,7 +515,7 @@ export function renderActionBar(
 
       row.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0) return;
-        if ((ev.target as HTMLElement)?.closest('[data-drag-handle]')) return;
+        if ((ev.target as HTMLElement)?.closest('[data-drag-handle], [data-role-info]')) return;
         active = true;
         swiping = false;
         abortedForScroll = false;
@@ -713,14 +761,22 @@ export function renderActionBar(
     PostVote: 'Nach Abstimmung',
   };
 
+  const junkieHasPrompts = willJunkieHavePrompts(state);
   const nextLabelMap: Record<string, string> = {
-    Night: `Junkie-Phase ${currentPhase.day} starten →`,
+    Night: junkieHasPrompts
+      ? `Junkie-Phase ${currentPhase.day} starten →`
+      : `Morgengrauen ${currentPhase.day} auswerten →`,
     Junkie: `Morgengrauen ${currentPhase.day} auswerten →`,
     Dawn: `Tag ${currentPhase.day} starten →`,
     Day: `Zur Abstimmung ${currentPhase.day} →`,
     Vote: `Ohne Hinrichtung weiter →`,
     PostVote: `Nacht ${currentPhase.day + 1} starten →`,
   };
+  const hasDayPrompts = players.some(
+    (p) =>
+      p.alive &&
+      p.roles.some((rId) => state.ir.roles[rId]?.prompts.some((pr) => pr.at.phase === 'day')),
+  );
 
   const firstOpenIdx = state.scheduledPrompts.findIndex((p) => !p.completed);
   const openPromptsCount = state.scheduledPrompts.filter((p) => !p.completed).length;
@@ -784,20 +840,30 @@ export function renderActionBar(
   if (activePrompt) {
     if (activePrompt.isRoleAssign) {
       const roles = activePrompt.assignRoles ?? [activePrompt.roleId];
+      const primaryRole = roles[0] ?? activePrompt.roleId;
       const icons = roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join('');
       const slotLabel = roles.join(' + ');
-      const need = activePrompt.prompt.select.min;
+      const minNeed = activePrompt.prompt.select.min;
       const max = activePrompt.prompt.select.max;
-      const canCommit = state.selectedTargetIds.length >= need;
+      const selectedCount = state.selectedTargetIds.length;
+      const canCommit = selectedCount >= minNeed;
+      const promptKey = `${activePrompt.promptId}:${activePrompt.actorId}`;
+      const isEditingDone = activePrompt.completed;
+      const missingCount = Math.max(0, max - selectedCount);
 
       activePromptHtml = `
         <section class="card prompt-card is-assign-card">
           <div class="card-head">
             <h3>🎭 Rolle zuweisen (Nacht 1)</h3>
-            <span class="badge">${esc(icons)} ${esc(slotLabel)} (${need}×)</span>
+            <div class="btn-row-compact">
+              ${isEditingDone ? '<span class="badge">Bearbeitung</span>' : ''}
+              <span class="badge">${esc(icons)} ${esc(slotLabel)} (${max}×)</span>
+              <button type="button" class="btn-mini ${state.infoRoleId === primaryRole ? 'is-active' : ''}" data-role-info="${esc(primaryRole)}" title="Rollen-Info">?</button>
+            </div>
           </div>
+          ${state.infoRoleId === primaryRole ? renderRoleInfoBox(state.ir, primaryRole) : ''}
           <p class="prompt-label">Wer ist als <strong>${esc(slotLabel)}</strong> aufgewacht?</p>
-          <p class="muted">Tippe ${need} Platz/Plätze im Sitzplan oder unten an (${state.selectedTargetIds.length}/${max} gewählt).</p>
+          <p class="muted">Tippe ${max > 1 ? `1–${max}` : '1'} Platz/Plätze im Sitzplan oder unten an (${selectedCount}/${max} gewählt).</p>
           <div class="target-chips">
             ${activePrompt.allowedTargetIds
               .map((tId) => {
@@ -812,11 +878,19 @@ export function renderActionBar(
           </div>
           <div class="btn-row">
             <button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>
-              ✓ Zuweisen (${state.selectedTargetIds.length}/${need})
+              ${
+                isEditingDone
+                  ? `✓ Ändern (${selectedCount}/${max})`
+                  : max > 1 && selectedCount > 0 && missingCount > 0
+                    ? `✓ Zuweisen (${selectedCount}/${max} · ${missingCount} nicht im Spiel)`
+                    : `✓ Zuweisen (${selectedCount}/${max})`
+              }
             </button>
-            <button type="button" class="btn btn-secondary" id="skip-prompt-btn">
-              ⏭ Nicht im Spiel
-            </button>
+            ${
+              isEditingDone
+                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Zurücksetzen</button>`
+                : `<button type="button" class="btn btn-secondary" id="skip-prompt-btn">⏭ Nicht im Spiel</button>`
+            }
           </div>
         </section>
       `;
@@ -825,8 +899,12 @@ export function renderActionBar(
         <section class="card prompt-card is-bluff-card">
           <div class="card-head">
             <h3>${activePrompt.isRevealOnly ? '👁️ Kennenlern-Aufruf (nur Nacht 1)' : '💀 Schein-Aufruf (Rolle tot)'}</h3>
-            <span class="badge">${esc(activePrompt.roleId)}</span>
+            <div class="btn-row-compact">
+              <span class="badge">${esc(activePrompt.roleId)}</span>
+              <button type="button" class="btn-mini ${state.infoRoleId === activePrompt.roleId ? 'is-active' : ''}" data-role-info="${esc(activePrompt.roleId)}" title="Rollen-Info">?</button>
+            </div>
           </div>
+          ${state.infoRoleId === activePrompt.roleId ? renderRoleInfoBox(state.ir, activePrompt.roleId) : ''}
           <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
           ${activePrompt.dmHintText ? `<div class="dm-hint">💡 ${esc(activePrompt.dmHintText)}</div>` : ''}
           <button type="button" class="btn btn-secondary" id="commit-prompt-btn">
@@ -846,6 +924,8 @@ export function renderActionBar(
       const min = activePrompt.prompt.select.min;
       const max = activePrompt.prompt.select.max;
       const canCommit = state.selectedTargetIds.length >= min;
+      const promptKey = `${activePrompt.promptId}:${activePrompt.actorId}`;
+      const isEditingDone = activePrompt.completed && !activePrompt.reactive;
 
       let liveHint = activePrompt.dmHintText;
       if (activePrompt.prompt.hint.kind === 'aura_inspect' && state.selectedTargetIds.length > 0) {
@@ -879,8 +959,13 @@ export function renderActionBar(
         <section class="card prompt-card ${activePrompt.reactive ? 'is-reactive' : ''}">
           <div class="card-head">
             <h3>${activePrompt.reactive ? '⚡ Reaktive Aktion' : currentPhase.stage === 'Junkie' ? '💊 Junkie-Aktion' : 'Aktiver Schritt'}</h3>
-            <span class="badge">${esc(emitBadge)} · ${esc(mode)}</span>
+            <div class="btn-row-compact">
+              ${isEditingDone ? '<span class="badge">Bearbeitung</span>' : ''}
+              <span class="badge">${esc(emitBadge)} · ${esc(mode)}</span>
+              <button type="button" class="btn-mini ${state.infoRoleId === activePrompt.roleId ? 'is-active' : ''}" data-role-info="${esc(activePrompt.roleId)}" title="Rollen-Info &amp; Drogen-Regel">?</button>
+            </div>
           </div>
+          ${state.infoRoleId === activePrompt.roleId ? renderRoleInfoBox(state.ir, activePrompt.roleId) : ''}
           <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
           <p class="muted">
             Akteur: <strong>${esc(actorNames)}</strong>
@@ -902,11 +987,13 @@ export function renderActionBar(
           </div>
           <div class="btn-row">
             <button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>
-              ✓ Bestätigen (${state.selectedTargetIds.length}/${max})
+              ${isEditingDone ? `✓ Ändern (${state.selectedTargetIds.length}/${max})` : `✓ Bestätigen (${state.selectedTargetIds.length}/${max})`}
             </button>
-            <button type="button" class="btn btn-secondary" id="skip-prompt-btn">
-              ⏭ Überspringen
-            </button>
+            ${
+              isEditingDone
+                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Zurücksetzen</button>`
+                : `<button type="button" class="btn btn-secondary" id="skip-prompt-btn">⏭ Überspringen</button>`
+            }
           </div>
         </section>
       `;
@@ -942,22 +1029,41 @@ export function renderActionBar(
     `;
   }
 
+  const displayReport = (() => {
+    const rep = latestReport;
+    if (
+      rep &&
+      rep.at.stage === 'PostVote' &&
+      rep.deaths.length === 0 &&
+      rep.saved.length === 0 &&
+      rep.emptyMisses.length === 0 &&
+      rep.announcements.length === 0 &&
+      rep.winAlerts.length === 0
+    ) {
+      const voteRep = [...state.evaluation.phaseReports]
+        .reverse()
+        .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Vote');
+      return voteRep ?? rep;
+    }
+    return rep;
+  })();
+
   let reportHtml = '';
   const hasAnnouncements = morningAnnouncements.length > 0 && (currentPhase.stage === 'Dawn' || currentPhase.stage === 'Day');
-  const repAnnouncements = latestReport?.announcements.map((a) => a.text) ?? [];
+  const repAnnouncements = displayReport?.announcements.map((a) => a.text) ?? [];
   const mergedAnnouncements = Array.from(
     new Set([...(hasAnnouncements ? morningAnnouncements : []), ...repAnnouncements]),
   );
   if (
     hasAnnouncements ||
-    (latestReport &&
-      (latestReport.deaths.length > 0 ||
-        latestReport.saved.length > 0 ||
-        latestReport.emptyMisses.length > 0 ||
-        latestReport.announcements.length > 0 ||
-        latestReport.winAlerts.length > 0))
+    (displayReport &&
+      (displayReport.deaths.length > 0 ||
+        displayReport.saved.length > 0 ||
+        displayReport.emptyMisses.length > 0 ||
+        displayReport.announcements.length > 0 ||
+        displayReport.winAlerts.length > 0))
   ) {
-    const rep = latestReport;
+    const rep = displayReport;
     reportHtml = `
       <section class="card report-card">
         <div class="card-head">
@@ -1020,41 +1126,99 @@ export function renderActionBar(
     `;
   }
 
+  const factions = computeAliveFactionSummary(state.ir, players);
+  const doneCount = state.scheduledPrompts.filter((p) => p.completed).length;
+  const totalCount = state.scheduledPrompts.length;
+  const advanceBlocked =
+    state.evaluation.reactivePrompts.length > 0 ||
+    (currentPhase.stage === 'Night' && openPromptsCount > 0);
+  const showDirectVoteBtn = currentPhase.stage === 'Dawn' && !hasDayPrompts && !advanceBlocked;
+  const dayTimerHtml =
+    currentPhase.stage === 'Day'
+      ? `<section class="card day-timer-card">
+           <div class="card-head">
+             <h3>⏱️ Diskussions-Timer</h3>
+             <span class="day-timer-clock" id="day-timer-display">${formatTimerClock(cb.dayTimer.remainingSec)}</span>
+           </div>
+           <div class="btn-row-compact">
+             <button type="button" class="btn btn-secondary btn-sm" id="timer-3m-btn">3:00</button>
+             <button type="button" class="btn btn-secondary btn-sm" id="timer-5m-btn">5:00</button>
+             <button type="button" class="btn btn-primary btn-sm" id="timer-toggle-btn">${cb.dayTimer.running ? '⏸ Pause' : '▶ Start'}</button>
+             <button type="button" class="btn btn-ghost btn-sm" id="timer-reset-btn">↺</button>
+           </div>
+         </section>`
+      : '';
+
   container.innerHTML = `
     <div class="panel-stack">
-      <section class="card phase-controls">
+      <section class="card phase-header-card">
         <div class="card-head">
-          <h2>${esc(stageTextMap[currentPhase.stage] ?? currentPhase.stage)}</h2>
-          <div class="btn-row-compact">
-            <button type="button" class="btn btn-ghost btn-sm" id="undo-btn">↩ Undo</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="reset-game-btn">↺ Neu</button>
+          <div>
+            <h2>${esc(stageTextMap[currentPhase.stage] ?? currentPhase.stage)}</h2>
+            ${
+              factions.length > 0
+                ? `<div class="faction-hud">${factions.map((f) => `<span class="faction-pill" title="${esc(f.label)}">${f.icon} ${f.count}</span>`).join('')}</div>`
+                : ''
+            }
           </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="undo-btn" ${state.log.length === 0 ? 'disabled' : ''}>↩ Undo</button>
         </div>
-        ${promptsQueueHtml}
+      </section>
+
+      ${activePromptHtml}
+
+      <div class="phase-advance-wrap">
         <button type="button"
                 class="btn btn-accent btn-lg"
                 id="advance-phase-btn"
-                ${
-                  state.evaluation.reactivePrompts.length > 0 ||
-                  (currentPhase.stage === 'Night' && openPromptsCount > 0)
-                    ? 'disabled'
-                    : ''
-                }>
+                ${advanceBlocked ? 'disabled' : ''}>
           ${
             currentPhase.stage === 'Night' && openPromptsCount > 0
               ? `Noch ${openPromptsCount} Schritt${openPromptsCount === 1 ? '' : 'e'} offen in Nacht ${currentPhase.day}`
               : esc(nextLabelMap[currentPhase.stage] ?? 'Weiter →')
           }
         </button>
-      </section>
-      ${activePromptHtml}
+        ${
+          showDirectVoteBtn
+            ? `<button type="button" class="btn btn-secondary" id="skip-to-vote-btn">⚖️ Direkt zur Abstimmung ${currentPhase.day} →</button>`
+            : ''
+        }
+      </div>
+
+      ${dayTimerHtml}
       ${reportHtml}
+
+      ${
+        promptsQueueHtml
+          ? `<section class="card queue-card">
+               <div class="card-head">
+                 <h3>Schritte (${doneCount}/${totalCount})</h3>
+                 <span class="muted small">Tippen zum Prüfen / Ändern</span>
+               </div>
+               ${promptsQueueHtml}
+             </section>`
+          : ''
+      }
     </div>
   `;
 
   container.querySelector('#undo-btn')?.addEventListener('click', cb.onUndo);
-  container.querySelector('#reset-game-btn')?.addEventListener('click', cb.onResetGame);
   container.querySelector('#advance-phase-btn')?.addEventListener('click', cb.onAdvancePhase);
+  container.querySelector('#skip-to-vote-btn')?.addEventListener('click', cb.onAdvanceToVote);
+  container.querySelector('#timer-3m-btn')?.addEventListener('click', () => cb.dayTimer.onSet(180));
+  container.querySelector('#timer-5m-btn')?.addEventListener('click', () => cb.dayTimer.onSet(300));
+  container.querySelector('#timer-toggle-btn')?.addEventListener('click', cb.dayTimer.onToggle);
+  container.querySelector('#timer-reset-btn')?.addEventListener('click', cb.dayTimer.onReset);
+
+  container.querySelectorAll<HTMLElement>('[data-role-info]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rId = btn.dataset.roleInfo;
+      if (rId) cb.onSetInfoRole(rId);
+    });
+  });
+  container.querySelector('[data-close-role-info]')?.addEventListener('click', () => {
+    cb.onSetInfoRole(null);
+  });
 
   container.querySelectorAll<HTMLElement>('[data-prompt-key]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1072,6 +1236,10 @@ export function renderActionBar(
     });
     container.querySelector('#commit-prompt-btn')?.addEventListener('click', cb.onCommitPrompt);
     container.querySelector('#skip-prompt-btn')?.addEventListener('click', cb.onSkipPrompt);
+    container.querySelector('#clear-prompt-btn')?.addEventListener('click', (ev) => {
+      const k = (ev.currentTarget as HTMLElement).dataset.clearPrompt;
+      if (k) cb.onClearCompletedPrompt(k);
+    });
   }
 
   container.querySelectorAll<HTMLElement>('[data-lynch-id]').forEach((btn) => {

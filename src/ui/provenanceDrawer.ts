@@ -122,6 +122,21 @@ export function renderProvenancePanel(
               )
               .join('')}
           </div>
+          <form class="inline-form" id="dm-tag-form">
+            <input type="text" id="dm-tag-input" placeholder="Tag / Notiz (z. B. Heiltrank weg, geht um 22 Uhr)…" autocomplete="off" />
+            <button type="submit" class="btn btn-secondary btn-sm">+ Notiz</button>
+          </form>
+          ${
+            player.tags.length > 0
+              ? `<div class="dm-tags-row">
+                  ${player.tags
+                    .map(
+                      (t) => `<button type="button" class="btn btn-ghost btn-sm" data-dm-rem-tag="${esc(t)}" title="Tag entfernen">🏷️ ${esc(t)} ×</button>`,
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
         </div>
       </section>
     </div>
@@ -153,6 +168,22 @@ export function renderProvenancePanel(
     btn.addEventListener('click', () => {
       const rId = btn.dataset.dmRemRole;
       if (rId) cb.onRemoveRole(playerId, rId);
+    });
+  });
+
+  const tagForm = container.querySelector<HTMLFormElement>('#dm-tag-form');
+  const tagInput = container.querySelector<HTMLInputElement>('#dm-tag-input');
+  tagForm?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const tag = tagInput?.value.trim() ?? '';
+    if (!tag) return;
+    cb.onDMOverride('add_tag', playerId, getReason(), tag);
+  });
+
+  container.querySelectorAll<HTMLElement>('[data-dm-rem-tag]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tag = btn.dataset.dmRemTag;
+      if (tag) cb.onDMOverride('remove_tag', playerId, getReason(), tag);
     });
   });
 
