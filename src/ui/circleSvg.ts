@@ -1,11 +1,19 @@
 import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
 import type { NightEdge, PlayerRuntimeState, ScheduledPrompt } from '../engine/types.ts';
-import type { StoreState } from '../store/gameStore.ts';
+import {
+  computeCircleSeatPos,
+  getPlayerDisplayName,
+  type RoomFurniture,
+  type StoreState,
+} from '../store/gameStore.ts';
 
 export type CircleCallbacks = {
   readonly onSelectPlayer: (playerId: string) => void;
   readonly onInspectPlayer: (playerId: string) => void;
   readonly onSwapSeats: (playerA: string, playerB: string) => void;
+  readonly onSetSeatPosition: (playerId: string, x: number, y: number) => void;
+  readonly onSelectFurniture: (furnitureId: string | null) => void;
+  readonly onMoveFurniture: (furnitureId: string, x: number, y: number) => void;
   readonly onDropSlotOnPlayer: (playerId: string, slotId: string) => void;
   readonly onSpatialDrop: (targetId: string, commitImmediately: boolean) => void;
 };
@@ -53,6 +61,61 @@ function escapeXml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function clientToSvg(svg: SVGSVGElement, clientX: number, clientY: number): Point {
+  const ctm = svg.getScreenCTM();
+  if (ctm) {
+    const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+    return { x: pt.x, y: pt.y };
+  }
+  const rect = svg.getBoundingClientRect();
+  const size = Math.min(Math.max(rect.width, 1), Math.max(rect.height, 1));
+  const ox = rect.left + (rect.width - size) / 2;
+  const oy = rect.top + (rect.height - size) / 2;
+  return {
+    x: ((clientX - ox) / size) * 540,
+    y: ((clientY - oy) / size) * 540,
+  };
+}
+
+function renderFurnitureShape(f: RoomFurniture, isSelected: boolean): string {
+  const stroke = isSelected ? '#38bdf8' : '#475569';
+  const strokeWidth = isSelected ? 2.4 : 1.4;
+  switch (f.kind) {
+    case 'sofa3':
+      return `
+        <rect x="-78" y="-27" width="156" height="54" rx="12" fill="#1e293b" stroke="${stroke}" stroke-width="${strokeWidth}" />
+        <rect x="-74" y="-23" width="148" height="14" rx="6" fill="#334155" />
+        <rect x="-74" y="-12" width="14" height="35" rx="6" fill="#334155" />
+        <rect x="60" y="-12" width="14" height="35" rx="6" fill="#334155" />
+        <line x1="-21" y1="-9" x2="-21" y2="23" stroke="#0f172a" stroke-width="1.5" />
+        <line x1="21" y1="-9" x2="21" y2="23" stroke="#0f172a" stroke-width="1.5" />
+        <text x="0" y="13" text-anchor="middle" fill="#94a3b8" font-size="9" font-weight="600">3er-Sofa</text>
+      `;
+    case 'sofa2':
+      return `
+        <rect x="-56" y="-26" width="112" height="52" rx="11" fill="#1e293b" stroke="${stroke}" stroke-width="${strokeWidth}" />
+        <rect x="-52" y="-22" width="104" height="13" rx="6" fill="#334155" />
+        <rect x="-52" y="-11" width="13" height="33" rx="5" fill="#334155" />
+        <rect x="39" y="-11" width="13" height="33" rx="5" fill="#334155" />
+        <line x1="0" y1="-9" x2="0" y2="22" stroke="#0f172a" stroke-width="1.5" />
+        <text x="0" y="12" text-anchor="middle" fill="#94a3b8" font-size="8.5" font-weight="600">2er-Sofa</text>
+      `;
+    case 'chair':
+      return `
+        <rect x="-23" y="-23" width="46" height="46" rx="11" fill="#1e293b" stroke="${stroke}" stroke-width="${strokeWidth}" />
+        <rect x="-19" y="-19" width="38" height="11" rx="5" fill="#334155" />
+        <rect x="-19" y="-9" width="8" height="28" rx="4" fill="#334155" />
+        <rect x="11" y="-9" width="8" height="28" rx="4" fill="#334155" />
+        <text x="0" y="12" text-anchor="middle" fill="#94a3b8" font-size="8" font-weight="600">Stuhl</text>
+      `;
+    case 'table':
+      return `
+        <rect x="-48" y="-25" width="96" height="50" rx="10" fill="#1c1917" fill-opacity="0.92" stroke="${isSelected ? '#38bdf8' : '#78716c'}" stroke-width="${strokeWidth}" />
+        <text x="0" y="4" text-anchor="middle" fill="#a8a29e" font-size="9" font-weight="600">Tisch</text>
+      `;
+  }
+}
+
 function curvedEdgePath(from: Point, to: Point, curveOffset: number, nodeRadius: number): string {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -80,14 +143,19 @@ export function renderCircleSvg(
   cb: CircleCallbacks,
 ): void {
   const { players, currentPhase, edges } = state.evaluation;
-  const isSetup = currentPhase.day === 0;
+  const isSeatEdit = state.activeView === 'seats';
+  const isFreeMode = state.roomLayout.mode === 'free';
+  const isSetupView = isSeatEdit || currentPhase.day === 0;
   const count = players.length;
   const nodeR = count <= 8 ? 35 : count <= 12 ? 30 : 26;
   const innerR = nodeR - 4;
   const posBySeat = computeSeatPositions(count);
   const posById = new Map<string, Point>();
   players.forEach((p, idx) => {
-    posById.set(p.playerId, posBySeat.get(idx)!);
+    const pos = isFreeMode
+      ? (state.roomLayout.seatPositions[p.playerId] ?? computeCircleSeatPos(idx, count))
+      : posBySeat.get(idx)!;
+    posById.set(p.playerId, pos);
   });
 
   const spotlight = state.inspectedPlayerId
@@ -105,15 +173,18 @@ export function renderCircleSvg(
   const hasMoveEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'move') ?? false;
   const hasPullEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'pull') ?? false;
 
-  const centerTitle = isSetup
-    ? 'Setup'
-    : `${STAGE_LABEL[currentPhase.stage] ?? currentPhase.stage} ${currentPhase.day}`;
+  const centerTitle =
+    currentPhase.day === 0
+      ? isFreeMode
+        ? 'Raum-Layout'
+        : 'Sitzkreis'
+      : `${STAGE_LABEL[currentPhase.stage] ?? currentPhase.stage} ${currentPhase.day}`;
   const aliveCount = players.filter((p) => p.alive).length;
   const centerSub = spotlight
-    ? `Fokus: ${state.inspectedPlayerId}`
+    ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
     : count === 0
-      ? 'Deck wählen'
-      : isSetup
+      ? '+ drücken für Plätze'
+      : currentPhase.day === 0
         ? `${count} Plätze`
         : `${aliveCount}/${count} lebend`;
 
@@ -145,16 +216,37 @@ export function renderCircleSvg(
     })
     .join('');
 
+  const furnitureMarkup = isFreeMode
+    ? `<g class="room-furniture-layer">
+        ${state.roomLayout.furniture
+          .map((f) => {
+            const isSel = isSeatEdit && state.selectedFurnitureId === f.id;
+            return `
+              <g class="furniture-item ${isSel ? 'is-selected' : ''}"
+                 data-furniture-id="${escapeXml(f.id)}"
+                 data-orig-x="${f.x}"
+                 data-orig-y="${f.y}"
+                 data-rot="${f.rotation}"
+                 transform="translate(${f.x}, ${f.y}) rotate(${f.rotation})"
+                 style="${isSeatEdit ? 'cursor: grab; touch-action: none;' : 'pointer-events: none; opacity: 0.72;'}">
+                ${renderFurnitureShape(f, isSel)}
+              </g>
+            `;
+          })
+          .join('')}
+      </g>`
+    : '';
+
   const nodesMarkup = players
     .map((p: PlayerRuntimeState, idx: number) => {
       const pt = posById.get(p.playerId)!;
-      const isSetupSelected = isSetup && state.selectedSetupPlayerId === p.playerId;
+      const isSetupSelected = isSeatEdit && state.selectedSetupPlayerId === p.playerId;
       const isTargetSelected = selectedSet.has(p.playerId);
       const isTargetAllowed = activePrompt ? allowedSet.has(p.playerId) : true;
       const isActiveActor = activeActorSet.has(p.playerId);
       const isDelegated = delegatedSubjectId === p.playerId;
       const isAnchor = anchorHouseId === p.playerId;
-      const isInspected = state.inspectedPlayerId === p.playerId;
+      const isInspected = !isSeatEdit && state.inspectedPlayerId === p.playerId;
       const isSpotlightRelevant = spotlight ? spotlight.playerIds.has(p.playerId) : true;
       const isDimmed =
         (spotlight && !isSpotlightRelevant) ||
@@ -167,10 +259,16 @@ export function renderCircleSvg(
           !isActiveActor &&
           !isDelegated &&
           !isAnchor);
-      const isHouseEmpty = !isSetup && p.alive && p.inHouseId !== p.playerId;
+      const isHouseEmpty = !isSetupView && p.alive && p.inHouseId !== p.playerId;
 
-      const roleIcons = p.roles.map((rId) => state.ir.roles[rId]?.icon ?? '🎭').join('');
-      const roleText = p.roles.length > 0 ? p.roles.join('+') : isSetup ? '' : '–';
+      const trimmedName = p.name.trim();
+      const hasName = trimmedName.length > 0;
+      const showRolesOnSeat = !isSeatEdit || currentPhase.day > 0;
+      const roleIcons = showRolesOnSeat
+        ? p.roles.map((rId) => state.ir.roles[rId]?.icon ?? '🎭').join('')
+        : '';
+      const roleText =
+        showRolesOnSeat && p.roles.length > 0 ? p.roles.join('+') : isSetupView ? '' : '–';
 
       const statusBadges: string[] = [];
       if (!p.alive) statusBadges.push('💀');
@@ -181,7 +279,6 @@ export function renderCircleSvg(
       if (p.protectedBy) statusBadges.push('🛡️');
       if (p.loversWith.length > 0) statusBadges.push('💘');
 
-      // Neutral slate outline normally; outline-only highlights for Active / Designated / Target / Inspected
       const ringStroke = isInspected
         ? '#38bdf8'
         : isTargetSelected
@@ -220,10 +317,11 @@ export function renderCircleSvg(
         .map((guestId, gIdx) => {
           const gx = -30 + gIdx * 60;
           const gy = nodeR + 10;
+          const guestLabel = getPlayerDisplayName(players, guestId);
           return `
             <g transform="translate(${gx}, ${gy})">
               <rect x="-28" y="-8" width="56" height="16" rx="8" fill="#422006" stroke="#facc15" stroke-width="1.1"/>
-              <text x="0" y="3" text-anchor="middle" fill="#fef08a" font-size="9" font-weight="600">🏠 ${escapeXml(guestId.slice(0, 7))}</text>
+              <text x="0" y="3" text-anchor="middle" fill="#fef08a" font-size="9" font-weight="600">🏠 ${escapeXml(guestLabel.slice(0, 7))}</text>
             </g>
           `;
         })
@@ -239,13 +337,20 @@ export function renderCircleSvg(
       return `
         <g class="seat-node ${!p.alive ? 'is-dead' : ''} ${isDimmed ? 'is-dimmed' : ''}"
            data-player-id="${escapeXml(p.playerId)}"
+           data-orig-x="${pt.x}"
+           data-orig-y="${pt.y}"
            transform="translate(${pt.x}, ${pt.y})"
-           style="${isSetup ? 'cursor: grab; touch-action: none;' : 'cursor: pointer;'}">
+           style="${isSeatEdit ? 'cursor: grab; touch-action: none;' : 'cursor: pointer;'}">
           ${glowHalo}
           <circle r="${nodeR}" fill="#0f172a" fill-opacity="0.96" stroke="${ringStroke}" stroke-width="${ringWidth}" ${outlineDash} />
           <circle r="${innerR}" fill="${p.alive ? '#1e293b' : '#18181b'}" opacity="${p.alive ? '0.94' : '0.62'}" />
-          <text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
-          <text x="0" y="3" text-anchor="middle" fill="${p.alive ? '#f8fafc' : '#94a3b8'}" font-size="${nameSize}" font-weight="700" ${!p.alive ? 'text-decoration="line-through"' : ''}>${escapeXml(p.name.slice(0, 10))}</text>
+          ${
+            hasName
+              ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
+                 <text x="0" y="3" text-anchor="middle" fill="${p.alive ? '#f8fafc' : '#94a3b8'}" font-size="${nameSize}" font-weight="700" ${!p.alive ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
+              : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="#cbd5e1" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
+                 <text x="0" y="${roleIcons ? 4 : 4}" text-anchor="middle" fill="${p.alive ? '#f8fafc' : '#94a3b8'}" font-size="${nameSize + 1.5}" font-weight="700" ${!p.alive ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
+          }
           ${roleText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="#94a3b8" font-size="${roleSize}" font-weight="500">${escapeXml(roleText.slice(0, 13))}</text>` : ''}
           ${
             statusBadges.length > 0
@@ -253,7 +358,7 @@ export function renderCircleSvg(
               : ''
           }
           ${
-            !isSetup
+            !isSeatEdit
               ? `<g class="seat-inspect-btn" data-inspect-id="${escapeXml(p.playerId)}" transform="translate(${-nodeR * 0.72}, ${-nodeR * 0.72})" style="cursor: zoom-in;">
                   <circle r="9.5" fill="#1e293b" stroke="#475569" stroke-width="1"/>
                   <text x="0" y="3" text-anchor="middle" fill="#cbd5e1" font-size="8.5">🔍</text>
@@ -275,25 +380,35 @@ export function renderCircleSvg(
     )
     .join('');
 
+  const backdropMarkup = isFreeMode
+    ? `<rect x="12" y="12" width="516" height="516" rx="18" fill="rgba(15, 23, 42, 0.35)" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 5" />
+       <g class="room-hud" transform="translate(22, 22)" style="pointer-events: none;">
+         <rect x="0" y="0" width="166" height="32" rx="9" fill="#0f172a" fill-opacity="0.88" stroke="#334155" stroke-width="1" />
+         <text x="10" y="14" fill="#f8fafc" font-size="11" font-weight="700">${escapeXml(centerTitle)}</text>
+         <text x="10" y="26" fill="#94a3b8" font-size="9.5">${escapeXml(centerSub)}</text>
+       </g>`
+    : `<circle cx="270" cy="270" r="200" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 6" />
+       <g class="circle-center">
+         <circle cx="270" cy="270" r="64" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="1.2" />
+         <text x="270" y="262" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="700">${escapeXml(centerTitle)}</text>
+         <text x="270" y="281" text-anchor="middle" fill="#94a3b8" font-size="10.5">${escapeXml(centerSub)}</text>
+         ${
+           (hasMoveEmit || hasPullEmit) && !spotlight
+             ? `<text x="270" y="299" text-anchor="middle" fill="#facc15" font-size="9">${
+                 hasMoveEmit ? '✋ Auf Ziel ziehen' : '✋ Zur Party ziehen'
+               }</text>`
+             : ''
+         }
+       </g>`;
+
   container.innerHTML = `
     <div class="circle-wrap">
       <svg class="circle-svg" viewBox="0 0 540 540" role="img" aria-label="Werwolf DM Sitzordnung">
         <defs>
           ${markerDefs}
         </defs>
-        <circle cx="270" cy="270" r="200" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 6" />
-        <g class="circle-center">
-          <circle cx="270" cy="270" r="64" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="1.2" />
-          <text x="270" y="262" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="700">${escapeXml(centerTitle)}</text>
-          <text x="270" y="281" text-anchor="middle" fill="#94a3b8" font-size="10.5">${escapeXml(centerSub)}</text>
-          ${
-            (hasMoveEmit || hasPullEmit) && !spotlight
-              ? `<text x="270" y="299" text-anchor="middle" fill="#facc15" font-size="9">${
-                  hasMoveEmit ? '✋ Auf Ziel ziehen' : '✋ Zur Party ziehen'
-                }</text>`
-              : ''
-          }
-        </g>
+        ${backdropMarkup}
+        ${furnitureMarkup}
         ${edgesMarkup}
         ${nodesMarkup}
       </svg>
@@ -320,6 +435,62 @@ export function renderCircleSvg(
     });
   });
 
+  // Free room furniture drag & select (Phase 2 only)
+  if (isSeatEdit && isFreeMode) {
+    svg.querySelectorAll<SVGGElement>('[data-furniture-id]').forEach((el) => {
+      const furnId = el.dataset.furnitureId;
+      if (!furnId) return;
+
+      el.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const startClient: Point = { x: ev.clientX, y: ev.clientY };
+        const startSvg = clientToSvg(svg, ev.clientX, ev.clientY);
+        const origX = Number(el.dataset.origX ?? '270');
+        const origY = Number(el.dataset.origY ?? '270');
+        const rot = Number(el.dataset.rot ?? '0');
+        let curX = origX;
+        let curY = origY;
+        let moved = false;
+
+        const onMove = (moveEv: PointerEvent): void => {
+          if (Math.hypot(moveEv.clientX - startClient.x, moveEv.clientY - startClient.y) > 5) {
+            moved = true;
+          }
+          const curSvg = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
+          curX = Math.round(Math.max(40, Math.min(500, origX + (curSvg.x - startSvg.x))));
+          curY = Math.round(Math.max(40, Math.min(500, origY + (curSvg.y - startSvg.y))));
+          el.setAttribute('transform', `translate(${curX}, ${curY}) rotate(${rot})`);
+        };
+
+        const cleanup = (): void => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+        };
+
+        const onUp = (): void => {
+          cleanup();
+          if (moved) {
+            cb.onMoveFurniture(furnId, curX, curY);
+          } else {
+            cb.onSelectFurniture(furnId);
+          }
+        };
+
+        const onCancel = (): void => {
+          cleanup();
+          el.setAttribute('transform', `translate(${origX}, ${origY}) rotate(${rot})`);
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+      });
+    });
+  }
+
   svg.querySelectorAll<SVGGElement>('.seat-node').forEach((node) => {
     const playerId = node.dataset.playerId;
     if (!playerId) return;
@@ -342,10 +513,15 @@ export function renderCircleSvg(
 
     node.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
-      if (isSetup) {
+      if (isSeatEdit) {
         ev.preventDefault();
       }
       const startPt: Point = { x: ev.clientX, y: ev.clientY };
+      const startSvg = clientToSvg(svg, ev.clientX, ev.clientY);
+      const origX = Number(node.dataset.origX ?? '270');
+      const origY = Number(node.dataset.origY ?? '270');
+      let freeX = origX;
+      let freeY = origY;
       let movedEnough = false;
       let hoveredNode: SVGGElement | null = null;
 
@@ -357,9 +533,17 @@ export function renderCircleSvg(
       };
 
       const onMove = (moveEv: PointerEvent): void => {
-        if (Math.hypot(moveEv.clientX - startPt.x, moveEv.clientY - startPt.y) > 12) {
+        if (Math.hypot(moveEv.clientX - startPt.x, moveEv.clientY - startPt.y) > 8) {
           movedEnough = true;
         }
+        if (isSeatEdit && isFreeMode) {
+          const curSvg = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
+          freeX = Math.round(Math.max(36, Math.min(504, origX + (curSvg.x - startSvg.x))));
+          freeY = Math.round(Math.max(36, Math.min(504, origY + (curSvg.y - startSvg.y))));
+          node.setAttribute('transform', `translate(${freeX}, ${freeY})`);
+          return;
+        }
+
         clearHover();
         if (movedEnough) {
           const over = document.elementFromPoint(moveEv.clientX, moveEv.clientY);
@@ -380,12 +564,21 @@ export function renderCircleSvg(
 
       const onUp = (upEv: PointerEvent): void => {
         cleanup();
+        if (isSeatEdit && isFreeMode) {
+          if (movedEnough) {
+            cb.onSetSeatPosition(playerId, freeX, freeY);
+          } else {
+            cb.onSelectPlayer(playerId);
+          }
+          return;
+        }
+
         const el = document.elementFromPoint(upEv.clientX, upEv.clientY);
         const targetNode = el?.closest<SVGGElement>('.seat-node');
         const targetId = targetNode?.dataset.playerId ?? null;
 
         if (movedEnough && targetId && targetId !== playerId) {
-          if (isSetup) {
+          if (isSeatEdit) {
             cb.onSwapSeats(playerId, targetId);
             return;
           }
@@ -409,6 +602,9 @@ export function renderCircleSvg(
 
       const onCancel = (): void => {
         cleanup();
+        if (isSeatEdit && isFreeMode) {
+          node.setAttribute('transform', `translate(${origX}, ${origY})`);
+        }
       };
 
       window.addEventListener('pointermove', onMove);

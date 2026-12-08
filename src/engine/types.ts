@@ -22,6 +22,13 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly kind: 'PlayerRenamed';
+      readonly playerId: string;
+      readonly name: string;
+    }
+  | {
+      readonly id: string;
+      readonly seq: number;
       readonly kind: 'SeatsReordered';
       readonly order: readonly string[];
     }

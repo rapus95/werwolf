@@ -8,6 +8,28 @@ import type { PersistedConfig } from '../storage/idb.ts';
 
 export type AppTab = 'circle' | 'log' | 'dsl';
 export type SetupStep = 'deck' | 'seats';
+export type DmView = 'deck' | 'seats' | 'play';
+export type LayoutMode = 'circle' | 'free';
+export type FurnitureKind = 'sofa3' | 'sofa2' | 'chair' | 'table';
+
+export type SeatPosition = {
+  readonly x: number;
+  readonly y: number;
+};
+
+export type RoomFurniture = {
+  readonly id: string;
+  readonly kind: FurnitureKind;
+  readonly x: number;
+  readonly y: number;
+  readonly rotation: number;
+};
+
+export type RoomLayout = {
+  readonly mode: LayoutMode;
+  readonly seatPositions: Readonly<Record<string, SeatPosition>>;
+  readonly furniture: readonly RoomFurniture[];
+};
 
 export type DeckSlot = {
   readonly id: string;
@@ -23,6 +45,9 @@ export type StoreState = {
   readonly callDeadRoles: boolean;
   readonly sinkInactiveRoles: boolean;
   readonly setupStep: SetupStep;
+  readonly activeView: DmView;
+  readonly roomLayout: RoomLayout;
+  readonly selectedFurnitureId: string | null;
   readonly ir: CompiledProgram;
   readonly cache: EvaluationCache;
   readonly evaluation: EvaluationResult;
@@ -35,6 +60,27 @@ export type StoreState = {
   readonly activeTab: AppTab;
   readonly lastNotice: string | null;
 };
+
+export function computeCircleSeatPos(index: number, count: number): SeatPosition {
+  const cx = 270;
+  const cy = 270;
+  const r = 200;
+  const angle = -Math.PI / 2 + (2 * Math.PI * index) / Math.max(count, 1);
+  return {
+    x: Math.round(cx + r * Math.cos(angle)),
+    y: Math.round(cy + r * Math.sin(angle)),
+  };
+}
+
+export function getPlayerDisplayName(
+  players: readonly { readonly playerId: string; readonly name: string }[],
+  playerId: string,
+): string {
+  const idx = players.findIndex((p) => p.playerId === playerId);
+  if (idx < 0) return playerId;
+  const trimmed = players[idx]!.name.trim();
+  return trimmed.length > 0 ? trimmed : `#${idx + 1}`;
+}
 
 function nextSeq(log: readonly GroundFact[]): number {
   let max = 0;
@@ -184,6 +230,17 @@ export function createInitialStore(
     validDeck.length > 0 ? validDeck : buildDefaultCatalogDeck(ir),
   );
   const wakeOrder = deriveWakeOrderFromDeck(ir, fullDeck);
+  const evaluation = evaluateWithCache(initialLog, ir, cache);
+  const hasStarted = evaluation.currentPhase.day > 0;
+  const restoredView: DmView =
+    config.activeView ??
+    (hasStarted ? 'play' : (config.setupStep ?? (initialLog.length > 0 ? 'seats' : 'deck')));
+  const restoredRoomLayout: RoomLayout = config.roomLayout ?? {
+    mode: 'circle',
+    seatPositions: {},
+    furniture: [],
+  };
+
   const base: StoreState = {
     log: initialLog,
     customHouseRules,
@@ -191,10 +248,13 @@ export function createInitialStore(
     wakeOrder,
     callDeadRoles: config.callDeadRoles ?? true,
     sinkInactiveRoles: config.sinkInactiveRoles ?? false,
-    setupStep: config.setupStep ?? (initialLog.length > 0 ? 'seats' : 'deck'),
+    setupStep: restoredView === 'deck' ? 'deck' : 'seats',
+    activeView: restoredView,
+    roomLayout: restoredRoomLayout,
+    selectedFurnitureId: null,
     ir,
     cache,
-    evaluation: evaluateWithCache(initialLog, ir, cache),
+    evaluation,
     scheduledPrompts: [],
     activePromptKey: null,
     selectedTargetIds: [],
@@ -207,8 +267,21 @@ export function createInitialStore(
   return recomputeStore(base);
 }
 
+export function setDmView(state: StoreState, view: DmView): StoreState {
+  if (view === 'play' && state.evaluation.currentPhase.day === 0) {
+    return startGame(state);
+  }
+  return {
+    ...state,
+    activeView: view,
+    setupStep: view === 'deck' ? 'deck' : view === 'seats' ? 'seats' : state.setupStep,
+    selectedFurnitureId: view === 'seats' ? state.selectedFurnitureId : null,
+    inspectedPlayerId: view === 'play' ? state.inspectedPlayerId : null,
+  };
+}
+
 export function setSetupStep(state: StoreState, step: SetupStep): StoreState {
-  return { ...state, setupStep: step };
+  return setDmView(state, step);
 }
 
 export function addRoleFromCatalog(state: StoreState, roleId: string): StoreState {
@@ -470,19 +543,277 @@ export function addPlayer(state: StoreState, rawName: string): StoreState {
 
 export function removePlayer(state: StoreState, playerId: string): StoreState {
   const filtered = state.log.filter((f) => {
-    if (f.kind === 'PlayerAdded' && f.playerId === playerId) return false;
+    if ((f.kind === 'PlayerAdded' || f.kind === 'PlayerRenamed') && f.playerId === playerId) {
+      return false;
+    }
     if ((f.kind === 'RoleAssigned' || f.kind === 'RoleRemoved') && f.playerId === playerId) {
       return false;
     }
     return true;
   });
+  const restPositions = { ...state.roomLayout.seatPositions };
+  delete restPositions[playerId];
   return recomputeStore({
     ...state,
     log: filtered,
+    roomLayout: { ...state.roomLayout, seatPositions: restPositions },
     selectedSetupPlayerId:
       state.selectedSetupPlayerId === playerId ? null : state.selectedSetupPlayerId,
     inspectedPlayerId: state.inspectedPlayerId === playerId ? null : state.inspectedPlayerId,
   });
+}
+
+export function addSeat(state: StoreState): StoreState {
+  let idx = 1;
+  while (state.evaluation.players.some((p) => p.playerId === `seat_${idx}`)) {
+    idx += 1;
+  }
+  const playerId = `seat_${idx}`;
+  const seatCountBefore = state.evaluation.players.length;
+  const seq = nextSeq(state.log);
+  const fact: GroundFact = {
+    id: makeFactId(seq),
+    seq,
+    kind: 'PlayerAdded',
+    playerId,
+    name: '',
+    seatIndex: seatCountBefore,
+  };
+
+  let nextSeatPositions = state.roomLayout.seatPositions;
+  if (state.roomLayout.mode === 'free') {
+    const pos = computeCircleSeatPos(seatCountBefore, Math.max(seatCountBefore + 1, 6));
+    nextSeatPositions = { ...nextSeatPositions, [playerId]: pos };
+  }
+
+  return recomputeStore({
+    ...state,
+    log: [...state.log, fact],
+    roomLayout: { ...state.roomLayout, seatPositions: nextSeatPositions },
+    selectedSetupPlayerId: playerId,
+    lastNotice: `Platz #${seatCountBefore + 1} hinzugefügt.`,
+  });
+}
+
+export function removeLastSeat(state: StoreState): StoreState {
+  if (state.evaluation.currentPhase.day > 0) return state;
+  const players = state.evaluation.players;
+  if (players.length === 0) return state;
+  const last = players[players.length - 1]!;
+  return {
+    ...removePlayer(state, last.playerId),
+    lastNotice: `Platz #${players.length} entfernt.`,
+  };
+}
+
+export function matchSeatsToDeckCount(state: StoreState): StoreState {
+  if (state.evaluation.currentPhase.day > 0) return state;
+  const target = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
+  if (target <= 0) return state;
+  let cur = state;
+  while (cur.evaluation.players.length < target) {
+    cur = addSeat(cur);
+  }
+  while (cur.evaluation.players.length > target) {
+    cur = removeLastSeat(cur);
+  }
+  return {
+    ...cur,
+    lastNotice: `${target} Plätze an Deckgröße angepasst.`,
+  };
+}
+
+export function renamePlayer(state: StoreState, playerId: string, rawName: string): StoreState {
+  const player = state.evaluation.players.find((p) => p.playerId === playerId);
+  if (!player) return state;
+  const name = rawName.trim();
+  if (player.name === name) return state;
+
+  const last = state.log[state.log.length - 1];
+  let nextLog: GroundFact[];
+  if (last && last.kind === 'PlayerRenamed' && last.playerId === playerId) {
+    nextLog = [...state.log.slice(0, -1), { ...last, name }];
+  } else {
+    const seq = nextSeq(state.log);
+    nextLog = [
+      ...state.log,
+      {
+        id: makeFactId(seq),
+        seq,
+        kind: 'PlayerRenamed',
+        playerId,
+        name,
+      },
+    ];
+  }
+
+  const nextState = recomputeStore({
+    ...state,
+    log: nextLog,
+  });
+  const display = getPlayerDisplayName(nextState.evaluation.players, playerId);
+  return {
+    ...nextState,
+    lastNotice: name ? `Platz umbenannt in "${display}".` : `Name von ${display} entfernt.`,
+  };
+}
+
+function seedMissingSeatPositions(state: StoreState): Readonly<Record<string, SeatPosition>> {
+  const players = state.evaluation.players;
+  const next: Record<string, SeatPosition> = { ...state.roomLayout.seatPositions };
+  players.forEach((p, idx) => {
+    if (!next[p.playerId]) {
+      next[p.playerId] = computeCircleSeatPos(idx, players.length);
+    }
+  });
+  return next;
+}
+
+export function setLayoutMode(state: StoreState, mode: LayoutMode): StoreState {
+  if (state.roomLayout.mode === mode) return state;
+  const nextPositions =
+    mode === 'free' ? seedMissingSeatPositions(state) : state.roomLayout.seatPositions;
+  return {
+    ...state,
+    roomLayout: {
+      ...state.roomLayout,
+      mode,
+      seatPositions: nextPositions,
+    },
+    selectedFurnitureId: null,
+    lastNotice:
+      mode === 'free'
+        ? 'Freie Raum-Anordnung aktiv (Sitze & Möbel frei platzieren).'
+        : 'Kreis-Anordnung aktiv.',
+  };
+}
+
+function clampCoord(val: number, min: number, max: number): number {
+  return Math.round(Math.max(min, Math.min(max, val)));
+}
+
+export function setSeatPosition(
+  state: StoreState,
+  playerId: string,
+  x: number,
+  y: number,
+): StoreState {
+  const nextPositions = {
+    ...(state.roomLayout.mode === 'free'
+      ? seedMissingSeatPositions(state)
+      : state.roomLayout.seatPositions),
+    [playerId]: { x: clampCoord(x, 36, 504), y: clampCoord(y, 36, 504) },
+  };
+  return {
+    ...state,
+    roomLayout: {
+      ...state.roomLayout,
+      mode: 'free',
+      seatPositions: nextPositions,
+    },
+  };
+}
+
+export function resetSeatsToCircle(state: StoreState): StoreState {
+  const players = state.evaluation.players;
+  const seatPositions: Record<string, SeatPosition> = {};
+  players.forEach((p, idx) => {
+    seatPositions[p.playerId] = computeCircleSeatPos(idx, players.length);
+  });
+  return {
+    ...state,
+    roomLayout: {
+      ...state.roomLayout,
+      seatPositions,
+    },
+    lastNotice: 'Sitze wieder kreisförmig ausgerichtet.',
+  };
+}
+
+export function addFurniture(state: StoreState, kind: FurnitureKind): StoreState {
+  const existingCount = state.roomLayout.furniture.length;
+  const offset = (existingCount % 5) * 18 - 36;
+  const item: RoomFurniture = {
+    id: `furn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    kind,
+    x: clampCoord(270 + offset, 60, 480),
+    y: clampCoord(270 + (existingCount % 3) * 16 - 16, 60, 480),
+    rotation: 0,
+  };
+  const nextPositions = seedMissingSeatPositions(state);
+  const labelMap: Record<FurnitureKind, string> = {
+    sofa3: '3er-Sofa',
+    sofa2: '2er-Sofa',
+    chair: 'Stuhl',
+    table: 'Tisch',
+  };
+  return {
+    ...state,
+    roomLayout: {
+      mode: 'free',
+      seatPositions: nextPositions,
+      furniture: [...state.roomLayout.furniture, item],
+    },
+    selectedFurnitureId: item.id,
+    lastNotice: `${labelMap[kind]} hinzugefügt — ziehen zum Platzieren.`,
+  };
+}
+
+export function moveFurniture(
+  state: StoreState,
+  furnitureId: string,
+  x: number,
+  y: number,
+): StoreState {
+  return {
+    ...state,
+    roomLayout: {
+      ...state.roomLayout,
+      furniture: state.roomLayout.furniture.map((f) =>
+        f.id === furnitureId
+          ? { ...f, x: clampCoord(x, 40, 500), y: clampCoord(y, 40, 500) }
+          : f,
+      ),
+    },
+  };
+}
+
+export function rotateFurniture(
+  state: StoreState,
+  furnitureId: string,
+  deltaDeg = 45,
+): StoreState {
+  return {
+    ...state,
+    roomLayout: {
+      ...state.roomLayout,
+      furniture: state.roomLayout.furniture.map((f) =>
+        f.id === furnitureId
+          ? { ...f, rotation: (f.rotation + deltaDeg + 360) % 360 }
+          : f,
+      ),
+    },
+  };
+}
+
+export function removeFurniture(state: StoreState, furnitureId: string): StoreState {
+  return {
+    ...state,
+    roomLayout: {
+      ...state.roomLayout,
+      furniture: state.roomLayout.furniture.filter((f) => f.id !== furnitureId),
+    },
+    selectedFurnitureId:
+      state.selectedFurnitureId === furnitureId ? null : state.selectedFurnitureId,
+  };
+}
+
+export function selectFurniture(state: StoreState, furnitureId: string | null): StoreState {
+  return {
+    ...state,
+    selectedFurnitureId: furnitureId,
+    selectedSetupPlayerId: furnitureId ? null : state.selectedSetupPlayerId,
+  };
 }
 
 export function reorderSeats(state: StoreState, orderedIds: readonly string[]): StoreState {
@@ -534,10 +865,14 @@ export function reorderSeatPosition(
 }
 
 export function clearSeats(state: StoreState): StoreState {
+  if (state.evaluation.currentPhase.day > 0) return state;
   return recomputeStore({
     ...state,
     log: [],
     setupStep: 'seats',
+    activeView: 'seats',
+    roomLayout: { ...state.roomLayout, seatPositions: {} },
+    selectedFurnitureId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,
@@ -676,6 +1011,9 @@ export function resetGame(state: StoreState): StoreState {
     ...state,
     log: [],
     setupStep: 'deck',
+    activeView: 'deck',
+    roomLayout: { ...state.roomLayout, seatPositions: {} },
+    selectedFurnitureId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,
@@ -686,6 +1024,9 @@ export function resetGame(state: StoreState): StoreState {
 }
 
 export function startGame(state: StoreState): StoreState {
+  if (state.evaluation.currentPhase.day > 0) {
+    return setDmView(state, 'play');
+  }
   if (state.evaluation.players.length < 2) return state;
   const seq = nextSeq(state.log);
   const fact: GroundFact = {
@@ -697,6 +1038,8 @@ export function startGame(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     log: [...state.log, fact],
+    activeView: 'play',
+    selectedFurnitureId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     activePromptKey: null,
@@ -812,11 +1155,12 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     });
 
     const slotLabel = prompt.assignRoles.join(' + ');
+    const targetLabels = targets.map((id) => getPlayerDisplayName(state.evaluation.players, id));
     const nextState = recomputeStore({
       ...state,
       log: [...state.log, ...newFacts],
       selectedTargetIds: [],
-      lastNotice: `${slotLabel} → ${targets.join(', ')}`,
+      lastNotice: `${slotLabel} → ${targetLabels.join(', ')}`,
     });
 
     const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);

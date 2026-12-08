@@ -17,7 +17,9 @@ function esc(str: string): string {
 function formatFact(f: GroundFact): string {
   switch (f.kind) {
     case 'PlayerAdded':
-      return `Platz #${f.seatIndex + 1}: ${f.name}`;
+      return `Platz #${f.seatIndex + 1}${f.name ? `: ${f.name}` : ' (ohne Name)'}`;
+    case 'PlayerRenamed':
+      return `${f.playerId} → ${f.name ? `Name "${f.name}"` : 'Name entfernt'}`;
     case 'SeatsReordered':
       return `Sitzordnung: ${f.order.join(' → ')}`;
     case 'RoleAssigned':

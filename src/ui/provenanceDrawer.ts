@@ -1,5 +1,5 @@
 import { sliceProvenanceForPlayer } from '../engine/evaluator.ts';
-import type { StoreState } from '../store/gameStore.ts';
+import { getPlayerDisplayName, type StoreState } from '../store/gameStore.ts';
 
 export type ProvenanceDrawerCallbacks = {
   readonly onClose: () => void;
@@ -11,6 +11,7 @@ export type ProvenanceDrawerCallbacks = {
   ) => void;
   readonly onAssignRole: (playerId: string, roleId: string) => void;
   readonly onRemoveRole: (playerId: string, roleId: string) => void;
+  readonly onRenamePlayer: (playerId: string, name: string) => void;
 };
 
 function esc(str: string): string {
@@ -34,25 +35,39 @@ export function renderProvenancePanel(
 
   const chain = sliceProvenanceForPlayer(state.evaluation, playerId);
   const allRoles = Object.values(state.ir.roles);
+  const players = state.evaluation.players;
+  const displayName = getPlayerDisplayName(players, playerId);
+  const houseLabel = getPlayerDisplayName(players, player.inHouseId);
+  const loversLabel = player.loversWith
+    .map((id) => getPlayerDisplayName(players, id))
+    .join(', ');
+  const workerLabel = player.designatedWorkerId
+    ? getPlayerDisplayName(players, player.designatedWorkerId)
+    : '';
 
   container.innerHTML = `
     <div class="panel-stack">
       <section class="card inspector-card" role="region" aria-label="Chain of Interactions">
         <header class="drawer-header">
           <div>
-            <h2>${esc(player.name)} ${player.alive ? '🟢 Lebt' : '💀 Tot'}</h2>
+            <h2>${esc(displayName)} ${player.alive ? '🟢 Lebt' : '💀 Tot'}</h2>
             <p class="muted">
               Rollen: ${esc(player.roles.join(', ') || 'Keine')} ·
-              Haus: ${esc(player.inHouseId)}
-              ${player.loversWith.length > 0 ? ` · 💘 ${esc(player.loversWith.join(', '))}` : ''}
+              Haus: ${esc(houseLabel)}
+              ${loversLabel ? ` · 💘 ${esc(loversLabel)}` : ''}
               ${player.druggedDay === state.evaluation.currentPhase.day ? ' · 💊 Auf Drogen' : ''}
               ${player.buffs.length > 0 ? ` · ✨ ${esc(player.buffs.join(', '))}` : ''}
-              ${player.designatedWorkerId ? ` · ⛓️ Designierte: ${esc(player.designatedWorkerId)}` : ''}
+              ${workerLabel ? ` · ⛓️ Designierte: ${esc(workerLabel)}` : ''}
               ${player.bittenPending ? ' · 🩸 Gebissen' : ''}
             </p>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" id="inspector-close-btn">✕ Schließen</button>
         </header>
+
+        <form class="inline-form" id="inspector-rename-form">
+          <input type="text" id="inspector-rename-input" value="${esc(player.name)}" placeholder="Name vergeben oder ändern…" autocomplete="off" />
+          <button type="submit" class="btn btn-secondary btn-sm">✓ Name</button>
+        </form>
 
         <div class="drawer-section">
           <h3>Kausale Kette (Backtracking + Diagramm-Fokus)</h3>
@@ -113,6 +128,13 @@ export function renderProvenancePanel(
   `;
 
   container.querySelector('#inspector-close-btn')?.addEventListener('click', cb.onClose);
+
+  const renameForm = container.querySelector<HTMLFormElement>('#inspector-rename-form');
+  const renameInput = container.querySelector<HTMLInputElement>('#inspector-rename-input');
+  renameForm?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    if (renameInput) cb.onRenamePlayer(playerId, renameInput.value);
+  });
 
   const reasonEl = container.querySelector<HTMLInputElement>('#dm-reason-input');
   const getReason = () => reasonEl?.value.trim() || 'Manueller Spielleiter-Eingriff';

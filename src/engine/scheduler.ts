@@ -37,6 +37,14 @@ function isNightWakeRole(ir: CompiledProgram, roleId: string): boolean {
   return roleDef.prompts.some((p) => p.at.phase === 'night');
 }
 
+function playerLabel(p: {
+  readonly name: string;
+  readonly seatIndex: number;
+  readonly playerId: string;
+}): string {
+  return p.name.trim() || `#${p.seatIndex + 1}`;
+}
+
 export function nextPhaseTime(current: PhaseTime): PhaseTime {
   if (current.day <= 0) {
     return { day: 1, stage: 'Night' };
@@ -385,14 +393,18 @@ export function computePhasePrompts(
 
     let dmHintText: string | undefined;
     if (b.prompt.hint.kind === 'speculative_wolf_victims') {
+      const victimLabels = specVictims.map((id) => {
+        const pl = playersById.get(id);
+        return pl ? playerLabel(pl) : id;
+      });
       dmHintText =
-        specVictims.length > 0
-          ? `Vorläufiges Wolfsopfer: ${specVictims.join(', ')}`
+        victimLabels.length > 0
+          ? `Vorläufiges Wolfsopfer: ${victimLabels.join(', ')}`
           : 'Aktuell kein ungeschütztes Wolfsopfer.';
     } else if (b.prompt.hint.kind === 'aura_inspect' && logged && logged.targetIds.length > 0) {
       const inspected = result.players.find((p) => p.playerId === logged.targetIds[0]);
       if (inspected?.lastInspection) {
-        dmHintText = `Ergebnis für ${inspected.name}: ${inspected.lastInspection.label}`;
+        dmHintText = `Ergebnis für ${playerLabel(inspected)}: ${inspected.lastInspection.label}`;
       }
     }
 
@@ -514,9 +526,10 @@ export function computePhasePrompts(
           (sp) => !sp.isDeadBluff && !sp.isRevealOnly && sp.actorIds.includes(h.playerId),
         );
         if (pairedPromptIdx >= 0) {
-          pairedNotes.push(`${h.name} ist auch ${rId}`);
+          const hLabel = playerLabel(h);
+          pairedNotes.push(`${hLabel} ist auch ${rId}`);
           const targetSp = scheduled[pairedPromptIdx]!;
-          const mergeHint = `Kombi-Rolle: ${h.name} ist auch ${rId} (Aufwecken entfällt)`;
+          const mergeHint = `Kombi-Rolle: ${hLabel} ist auch ${rId} (Aufwecken entfällt)`;
           scheduled = scheduled.map((sp, i) =>
             i === pairedPromptIdx
               ? {
@@ -566,7 +579,7 @@ export function computePhasePrompts(
         allowedTargetIds: [],
         reactive: false,
         isRevealOnly: true,
-        dmHintText: `Einmaliges Kennen in Nacht 1: ${holders.map((h) => h.name).join(', ')}`,
+        dmHintText: `Einmaliges Kennen in Nacht 1: ${holders.map((h) => playerLabel(h)).join(', ')}`,
         completed: Boolean(loggedReveal),
         skipped: loggedReveal?.skipped,
       });

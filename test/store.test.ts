@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addFurniture,
   addPlayer,
   addRoleFromCatalog,
+  addSeat,
   advancePhase,
   assignRole,
   assignSlotToPlayer,
@@ -11,12 +13,22 @@ import {
   createInitialStore,
   decrementDeckSlot,
   getActivePrompt,
+  getPlayerDisplayName,
   incrementDeckSlot,
   loadFreiburgDeckPreset,
+  matchSeatsToDeckCount,
   mergeDeckSlots,
+  moveFurniture,
+  removeFurniture,
+  removeLastSeat,
+  renamePlayer,
   reorderDeckSlot,
   reorderSeatPosition,
+  rotateFurniture,
   selectPrompt,
+  setDmView,
+  setLayoutMode,
+  setSeatPosition,
   startGame,
   toggleCallDeadRoles,
   toggleLynchTarget,
@@ -269,5 +281,88 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(s.evaluation.players.find((p) => p.playerId === 'E')?.roles).toEqual(['Prinz']);
     expect(s.scheduledPrompts.some((p) => p.promptId === 'reveal_Prinz')).toBe(false);
     expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
+  });
+
+  it('supports unnamed +/- seats, matchSeatsToDeckCount, non-destructive view switching and free room layout', () => {
+    let s = createInitialStore();
+    s = addRoleFromCatalog(s, 'Drogendealer');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    expect(s.setupDeck.reduce((acc, sl) => acc + sl.count, 0)).toBe(3);
+
+    // +/- unnamed seats
+    s = addSeat(s);
+    s = addSeat(s);
+    s = addSeat(s);
+    s = addSeat(s);
+    expect(s.evaluation.players.map((p) => p.playerId)).toEqual(['seat_1', 'seat_2', 'seat_3', 'seat_4']);
+    expect(s.evaluation.players.every((p) => p.name === '')).toBe(true);
+    expect(getPlayerDisplayName(s.evaluation.players, 'seat_1')).toBe('#1');
+
+    s = removeLastSeat(s);
+    expect(s.evaluation.players.length).toBe(3);
+
+    s = addSeat(s);
+    s = matchSeatsToDeckCount(s);
+    expect(s.evaluation.players.length).toBe(3);
+
+    // Start Night 1 WITHOUT any player names
+    s = startGame(s);
+    expect(s.activeView).toBe('play');
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+    expect(getActivePrompt(s)?.promptId).toBe('assign:slot_Drogendealer');
+
+    // Assign seat_1 as Drogendealer -> advances immediately to give_drugs on seat_1
+    s = toggleTargetSelection(s, 'seat_1', 1);
+    s = commitCurrentPrompt(s);
+    expect(getActivePrompt(s)?.promptId).toBe('give_drugs');
+    expect(getActivePrompt(s)?.actorId).toBe('seat_1');
+
+    // Non-destructive switch to 2. Sitzkreis mid-game: rename seat_1, switch to free room + furniture
+    s = setDmView(s, 'seats');
+    expect(s.activeView).toBe('seats');
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+
+    s = renamePlayer(s, 'seat_1', 'Alex');
+    expect(getPlayerDisplayName(s.evaluation.players, 'seat_1')).toBe('Alex');
+    expect(getPlayerDisplayName(s.evaluation.players, 'seat_2')).toBe('#2');
+
+    s = setLayoutMode(s, 'free');
+    expect(s.roomLayout.mode).toBe('free');
+    expect(s.roomLayout.seatPositions['seat_1']).toBeDefined();
+    s = setSeatPosition(s, 'seat_1', 10, 600);
+    expect(s.roomLayout.seatPositions['seat_1']).toEqual({ x: 36, y: 504 });
+
+    s = addFurniture(s, 'sofa3');
+    const furnId = s.roomLayout.furniture[0]!.id;
+    s = moveFurniture(s, furnId, 200, 150);
+    s = rotateFurniture(s, furnId, 45);
+    expect(s.roomLayout.furniture[0]?.x).toBe(200);
+    expect(s.roomLayout.furniture[0]?.y).toBe(150);
+    expect(s.roomLayout.furniture[0]?.rotation).toBe(45);
+
+    // Switch back to Play: Night 1 progress + roles + room layout are 100% intact!
+    s = setDmView(s, 'play');
+    expect(s.activeView).toBe('play');
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_1')?.roles).toEqual(['Drogendealer']);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_1')?.name).toBe('Alex');
+    expect(getActivePrompt(s)?.promptId).toBe('give_drugs');
+    expect(getActivePrompt(s)?.actorId).toBe('seat_1');
+
+    // PersistedConfig restores roomLayout + activeView cleanly
+    const rehydrated = createInitialStore(s.log, '', {
+      setupDeck: s.setupDeck,
+      activeView: s.activeView,
+      roomLayout: s.roomLayout,
+    });
+    expect(rehydrated.activeView).toBe('play');
+    expect(rehydrated.roomLayout.furniture.length).toBe(1);
+    expect(rehydrated.roomLayout.seatPositions['seat_1']).toEqual({ x: 36, y: 504 });
+
+    // Remove furniture cleans selection
+    const afterDel = removeFurniture(s, furnId);
+    expect(afterDel.roomLayout.furniture).toEqual([]);
+    expect(afterDel.selectedFurnitureId).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-# Werwolf DM — Architektur- & DSL-Spezifikation (v0.6.0)
+# Werwolf DM — Architektur- & DSL-Spezifikation (v0.6.1)
 
 **Werwolf DM** ist eine lokale, offline-fähige PWA als Spielleiter-Assistent (DM-Assistent) für Werwolf- und Social-Deduction-Runden im Sitzkreis.
 
@@ -18,7 +18,7 @@
    - **`.werwolf`-Aufwachreihenfolge (`wake_order`) & Smart-Merge-Skip:** Packs definieren `active` und `reveal_only` (`Jäger`, `Gerber`, `Inquisitor`, `Prinz` in Nacht 1). Kombi-Slots mit aktiver Nacht-1-Rolle überspringen den separaten Kennenlern-Aufruf automatisch.
    - **3 DM-Phasen & vereinigtes Rollen-Deck (ohne Zeilen-Buttons):**
      - **Phase 1 (`1. Rollen`, ohne Stuhlkreis):** Alle `.werwolf`-Rollen stehen grau (`0×`) bis aktiv (`1×+`) in einer einzigen vertikalen Liste. `Tap`/`Swipe rechts` (`+1`), `Swipe links` (`−1`), `☰`-Handle (`touch-action: none`) am Rand = Sortieren (mit Auto-Scroll am Bildschirmrand), in der Mitte = Kombi mergen (auch `0×` auf `0×`, z. B. `Amor + Gerber`). Nicht-destruktiver Ansicht-Filter schiebt `0×`-Rollen nach unten, ohne die Default-`wake_order` zu verändern.
-     - **Phase 2 (`2. Sitzkreis`):** Reine Sitzordnung ohne Rollenkenntnis — SVG-Stuhlkreis (`540×540`) + vertikale `☰`-Drag-Liste (Plus Fokus-Erhalt im Namensfeld für schnelles Tippen).
+     - **Phase 2 (`2. Sitzkreis`):** Beliebig viele Plätze per `+/−` (oder `= Deck`) ohne Namenszwang (`#1..#N`), optionaler nachträglicher Inline-Namensvergabe und umschaltbarem Raum-Layout (**Kreis** oder **Frei (Raum)** mit `3er-Sofa`, `2er-Sofa`, `Stuhl`, `Tisch`). Jederzeit verlustfrei mit Phase 1 & 3 wechselbar.
      - **Phase 3 (`3. Spiel`):** Geführter Nacht-1-Ablauf (`Assign → Play` pro aktivem Deck-Slot in der gewählten Reihenfolge) sowie Nacht-/Junkie-/Tag-/Abstimmungs-Steuerung mit Outline-Statussitzen und farbcodierten Pfeilen.
 3. **Schlankes 1D/2D Multiple Dispatch in striktem UTF-8 (`.werwolf`):**
    - **2D:** `resolve(Kill, Defense)` und `inspect(Info, AuraTag)` (`core < pack < houserule`).

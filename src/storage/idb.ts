@@ -1,11 +1,13 @@
 import type { GroundFact } from '../engine/types.ts';
-import type { DeckSlot, SetupStep } from '../store/gameStore.ts';
+import type { DeckSlot, DmView, RoomLayout, SetupStep } from '../store/gameStore.ts';
 
 export type PersistedConfig = {
   readonly setupDeck?: readonly DeckSlot[];
   readonly callDeadRoles?: boolean;
   readonly sinkInactiveRoles?: boolean;
   readonly setupStep?: SetupStep;
+  readonly activeView?: DmView;
+  readonly roomLayout?: RoomLayout;
 };
 
 const DB_NAME = 'werwolf-dm-db';

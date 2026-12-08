@@ -5,8 +5,10 @@ import {
   persistLog,
 } from '../storage/idb.ts';
 import {
+  addFurniture,
   addPlayer,
   addRoleFromCatalog,
+  addSeat,
   advancePhase,
   applyDMOverride,
   assignRole,
@@ -23,15 +25,26 @@ import {
   incrementDeckSlot,
   loadFreiburgDeckPreset,
   loadFreiburgExamplePreset,
+  matchSeatsToDeckCount,
   mergeDeckSlots,
   mergeCatalogRoleIntoSlot,
   moveDeckSlot,
+  moveFurniture,
+  removeFurniture,
+  removeLastSeat,
   removePlayer,
   removeRole,
+  renamePlayer,
   reorderDeckSlot,
   reorderSeatPosition,
   resetGame,
+  resetSeatsToCircle,
+  rotateFurniture,
+  selectFurniture,
   selectPrompt,
+  setDmView,
+  setLayoutMode,
+  setSeatPosition,
   setSetupStep,
   skipCurrentPrompt,
   startGame,
@@ -43,6 +56,9 @@ import {
   undoLastFact,
   updateHouseRules,
   type AppTab,
+  type DmView,
+  type FurnitureKind,
+  type LayoutMode,
   type StoreState,
 } from '../store/gameStore.ts';
 import { renderActionBar } from './actionBar.ts';
@@ -71,7 +87,9 @@ export function mountApp(root: HTMLElement): void {
       next.setupDeck !== state.setupDeck ||
       next.callDeadRoles !== state.callDeadRoles ||
       next.sinkInactiveRoles !== state.sinkInactiveRoles ||
-      next.setupStep !== state.setupStep;
+      next.setupStep !== state.setupStep ||
+      next.activeView !== state.activeView ||
+      next.roomLayout !== state.roomLayout;
 
     state = next;
     render({ keepNameInputFocus: options?.keepNameInputFocus });
@@ -88,6 +106,8 @@ export function mountApp(root: HTMLElement): void {
         callDeadRoles: state.callDeadRoles,
         sinkInactiveRoles: state.sinkInactiveRoles,
         setupStep: state.setupStep,
+        activeView: state.activeView,
+        roomLayout: state.roomLayout,
       });
     }
   };
@@ -95,11 +115,20 @@ export function mountApp(root: HTMLElement): void {
   const render = (renderOpts?: { keepNameInputFocus?: boolean }): void => {
     const activePrompt = getActivePrompt(state);
     const { currentPhase, players } = state.evaluation;
-    const isSetup = currentPhase.day === 0;
-    const dmPhase: 1 | 2 | 3 = isSetup ? (state.setupStep === 'deck' ? 1 : 2) : 3;
+    const hasStarted = currentPhase.day > 0;
+    const dmPhase: 1 | 2 | 3 =
+      state.activeView === 'deck' ? 1 : state.activeView === 'seats' ? 2 : 3;
     const viewKey = `${state.activeTab}:${dmPhase}`;
     const prevScrollY = window.scrollY;
+    const activeDom = document.activeElement as HTMLElement | null;
+    const focusedRenamePlayerId = activeDom?.dataset?.renamePlayer ?? null;
     const totalDeckCards = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
+    const diagCount = state.ir.errors.length + state.ir.ambiguities.length;
+    const canStartOrEnterPlay =
+      hasStarted ||
+      (players.length >= 2 &&
+        diagCount === 0 &&
+        (totalDeckCards > 0 || players.some((p) => p.roles.length > 0)));
 
     root.innerHTML = `
       <div class="app-shell">
@@ -142,25 +171,25 @@ export function mountApp(root: HTMLElement): void {
         <nav class="phase-stepper" aria-label="DM-Phasen">
           <button type="button"
                   class="phase-pill ${dmPhase === 1 ? 'is-active' : ''}"
-                  data-dm-phase="deck"
-                  ${!isSetup ? 'disabled' : ''}>
+                  data-dm-view="deck">
             1. Rollen (${totalDeckCards})
           </button>
           <button type="button"
                   class="phase-pill ${dmPhase === 2 ? 'is-active' : ''}"
-                  data-dm-phase="seats"
-                  ${!isSetup ? 'disabled' : ''}>
+                  data-dm-view="seats">
             2. Sitzkreis (${players.length})
           </button>
           <button type="button"
                   class="phase-pill ${dmPhase === 3 ? 'is-active' : ''}"
-                  ${isSetup ? 'disabled' : ''}>
+                  data-dm-view="play"
+                  ${!canStartOrEnterPlay ? 'disabled' : ''}>
             3. Spiel
           </button>
         </nav>
       `;
 
       const actionBarCallbacks = {
+        onSetDmView: (view: DmView) => update(setDmView(state, view), { saveLog: false }),
         onSetSetupStep: (step: 'deck' | 'seats') =>
           update(setSetupStep(state, step), { saveLog: false }),
         onAddRoleFromCatalog: (roleId: string) =>
@@ -182,6 +211,18 @@ export function mountApp(root: HTMLElement): void {
         onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
         onClearDeck: () => update(clearDeck(state), { saveLog: false }),
         onOpenDslTab: () => update({ ...state, activeTab: 'dsl' }, { saveLog: false }),
+        onAddSeat: () => update(addSeat(state)),
+        onRemoveLastSeat: () => update(removeLastSeat(state)),
+        onMatchSeatsToDeck: () => update(matchSeatsToDeckCount(state)),
+        onRenamePlayer: (playerId: string, name: string) =>
+          update(renamePlayer(state, playerId, name)),
+        onSetLayoutMode: (mode: LayoutMode) =>
+          update(setLayoutMode(state, mode), { saveLog: false }),
+        onResetSeatsToCircle: () => update(resetSeatsToCircle(state), { saveLog: false }),
+        onAddFurniture: (kind: FurnitureKind) =>
+          update(addFurniture(state, kind), { saveLog: false }),
+        onRotateFurniture: (id: string) => update(rotateFurniture(state, id, 45), { saveLog: false }),
+        onRemoveFurniture: (id: string) => update(removeFurniture(state, id), { saveLog: false }),
         onAddPlayer: (name: string) =>
           update(addPlayer(state, name), { keepNameInputFocus: true }),
         onRemovePlayer: (id: string) => update(removePlayer(state, id)),
@@ -189,7 +230,10 @@ export function mountApp(root: HTMLElement): void {
           update(reorderSeatPosition(state, fromId, toId, pos)),
         onClearSeats: () => update(clearSeats(state)),
         onSelectSetupPlayer: (id: string) =>
-          update({ ...state, selectedSetupPlayerId: id }, { saveLog: false }),
+          update(
+            { ...state, selectedSetupPlayerId: id, selectedFurnitureId: null },
+            { saveLog: false },
+          ),
         onAssignSlotToPlayer: (pId: string, slotId: string) =>
           update(assignSlotToPlayer(state, pId, slotId)),
         onRemoveRole: (pId: string, rId: string) => update(removeRole(state, pId, rId)),
@@ -216,16 +260,16 @@ export function mountApp(root: HTMLElement): void {
           ${stepperHtml}
           <div class="phase1-wrap" id="sidebar-pane"></div>
         `;
-        mainEl.querySelectorAll<HTMLElement>('[data-dm-phase]').forEach((btn) => {
+        mainEl.querySelectorAll<HTMLElement>('[data-dm-view]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const step = btn.dataset.dmPhase as 'deck' | 'seats';
-            if (step) update(setSetupStep(state, step), { saveLog: false });
+            const view = btn.dataset.dmView as DmView;
+            if (view) update(setDmView(state, view), { saveLog: false });
           });
         });
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
         renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
       } else {
-        // Phase 2 (Sitzkreis) & Phase 3 (Spiel): Circle + ActionBar / Inspector
+        // Phase 2 (Sitzkreis / Raum-Layout) & Phase 3 (Spiel): Circle/Room + ActionBar / Inspector
         mainEl.innerHTML = `
           ${stepperHtml}
           <div class="circle-layout">
@@ -234,18 +278,25 @@ export function mountApp(root: HTMLElement): void {
           </div>
         `;
 
-        mainEl.querySelectorAll<HTMLElement>('[data-dm-phase]').forEach((btn) => {
+        mainEl.querySelectorAll<HTMLElement>('[data-dm-view]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const step = btn.dataset.dmPhase as 'deck' | 'seats';
-            if (step && isSetup) update(setSetupStep(state, step), { saveLog: false });
+            const view = btn.dataset.dmView as DmView;
+            if (view) update(setDmView(state, view), { saveLog: false });
           });
         });
 
         const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
 
-        renderCircleSvg(circlePane, state, activePrompt, {
+        renderCircleSvg(circlePane, state, dmPhase === 3 ? activePrompt : null, {
           onSelectPlayer: (playerId) => {
+            if (dmPhase === 2) {
+              update(
+                { ...state, selectedSetupPlayerId: playerId, selectedFurnitureId: null },
+                { saveLog: false },
+              );
+              return;
+            }
             if (state.inspectedPlayerId) {
               update(
                 {
@@ -254,10 +305,6 @@ export function mountApp(root: HTMLElement): void {
                 },
                 { saveLog: false },
               );
-              return;
-            }
-            if (isSetup) {
-              update({ ...state, selectedSetupPlayerId: playerId }, { saveLog: false });
               return;
             }
             if (activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) {
@@ -290,6 +337,15 @@ export function mountApp(root: HTMLElement): void {
           onSwapSeats: (a, b) => {
             update(swapTwoSeats(state, a, b));
           },
+          onSetSeatPosition: (playerId, x, y) => {
+            update(setSeatPosition(state, playerId, x, y), { saveLog: false });
+          },
+          onSelectFurniture: (id) => {
+            update(selectFurniture(state, id), { saveLog: false });
+          },
+          onMoveFurniture: (id, x, y) => {
+            update(moveFurniture(state, id, x, y), { saveLog: false });
+          },
           onDropSlotOnPlayer: (playerId, slotId) => {
             update(assignSlotToPlayer(state, playerId, slotId));
           },
@@ -298,16 +354,19 @@ export function mountApp(root: HTMLElement): void {
           },
         });
 
-        const showingInspector = renderProvenancePanel(sidebarPane, state, {
-          onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
-          onDMOverride: (action, targetId, reason, tag) =>
-            update(applyDMOverride(state, action, targetId, reason, tag)),
-          onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
-          onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
-        });
+        const showingInspector =
+          dmPhase === 3 &&
+          renderProvenancePanel(sidebarPane, state, {
+            onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
+            onDMOverride: (action, targetId, reason, tag) =>
+              update(applyDMOverride(state, action, targetId, reason, tag)),
+            onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
+            onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
+            onRenamePlayer: (pId, name) => update(renamePlayer(state, pId, name)),
+          });
 
         if (!showingInspector) {
-          renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
+          renderActionBar(sidebarPane, state, dmPhase === 3 ? activePrompt : null, actionBarCallbacks);
         }
       }
     } else if (state.activeTab === 'log') {
@@ -320,6 +379,8 @@ export function mountApp(root: HTMLElement): void {
               callDeadRoles: state.callDeadRoles,
               sinkInactiveRoles: state.sinkInactiveRoles,
               setupStep: state.setupStep,
+              activeView: state.activeView,
+              roomLayout: state.roomLayout,
             }),
           ),
       });
@@ -340,6 +401,12 @@ export function mountApp(root: HTMLElement): void {
     if (renderOpts?.keepNameInputFocus) {
       const nameInput = root.querySelector<HTMLInputElement>('#player-name-input');
       nameInput?.focus({ preventScroll: true });
+    } else if (focusedRenamePlayerId) {
+      const escaped = focusedRenamePlayerId.replace(/["\\]/g, '\\$&');
+      const renameInput = root.querySelector<HTMLInputElement>(
+        `[data-rename-player="${escaped}"]`,
+      );
+      renameInput?.focus({ preventScroll: true });
     }
   };
 

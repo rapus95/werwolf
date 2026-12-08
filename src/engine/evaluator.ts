@@ -107,7 +107,10 @@ export function evaluateLog(
       factId: fact.id,
       at: factAt,
       playerId:
-        fact.kind === 'PlayerAdded' || fact.kind === 'RoleAssigned' || fact.kind === 'RoleRemoved'
+        fact.kind === 'PlayerAdded' ||
+        fact.kind === 'PlayerRenamed' ||
+        fact.kind === 'RoleAssigned' ||
+        fact.kind === 'RoleRemoved'
           ? fact.playerId
           : fact.kind === 'Lynched' || fact.kind === 'DMOverride'
             ? fact.targetId
@@ -121,7 +124,11 @@ export function evaluateLog(
             ? `DM-Override (${fact.action}): ${fact.reason}`
             : fact.kind === 'Lynched'
               ? `Abstimmung: ${fact.targetId} gehängt`
-              : fact.kind,
+              : fact.kind === 'PlayerRenamed'
+                ? fact.name
+                  ? `Umbenannt: ${fact.name}`
+                  : 'Name entfernt'
+                : fact.kind,
       parents: [],
     });
 
@@ -143,6 +150,11 @@ export function evaluateLog(
             tags: [],
           });
         }
+        break;
+      }
+      case 'PlayerRenamed': {
+        const p = db.playersMap.get(fact.playerId);
+        if (p) p.name = fact.name;
         break;
       }
       case 'SeatsReordered': {

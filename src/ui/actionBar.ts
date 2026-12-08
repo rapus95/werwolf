@@ -1,9 +1,17 @@
 import { formatEmitsSummary, getAuraStructForPlayer } from '../engine/datalog.ts';
 import { dispatchMethod } from '../engine/dispatch.ts';
 import type { ScheduledPrompt } from '../engine/types.ts';
-import type { SetupStep, StoreState } from '../store/gameStore.ts';
+import {
+  getPlayerDisplayName,
+  type DmView,
+  type FurnitureKind,
+  type LayoutMode,
+  type SetupStep,
+  type StoreState,
+} from '../store/gameStore.ts';
 
 export type ActionBarCallbacks = {
+  readonly onSetDmView: (view: DmView) => void;
   readonly onSetSetupStep: (step: SetupStep) => void;
   readonly onAddRoleFromCatalog: (roleId: string) => void;
   readonly onIncrementSlot: (slotId: string) => void;
@@ -21,6 +29,15 @@ export type ActionBarCallbacks = {
   readonly onLoadFreiburgDeck: () => void;
   readonly onClearDeck: () => void;
   readonly onOpenDslTab: () => void;
+  readonly onAddSeat: () => void;
+  readonly onRemoveLastSeat: () => void;
+  readonly onMatchSeatsToDeck: () => void;
+  readonly onRenamePlayer: (playerId: string, name: string) => void;
+  readonly onSetLayoutMode: (mode: LayoutMode) => void;
+  readonly onResetSeatsToCircle: () => void;
+  readonly onAddFurniture: (kind: FurnitureKind) => void;
+  readonly onRotateFurniture: (furnitureId: string) => void;
+  readonly onRemoveFurniture: (furnitureId: string) => void;
   readonly onAddPlayer: (name: string) => void;
   readonly onRemovePlayer: (playerId: string) => void;
   readonly onReorderSeat: (
@@ -63,11 +80,11 @@ export function renderActionBar(
 ): void {
   const { currentPhase, players, latestReport, voteQuota, lynchesUsedToday, morningAnnouncements } =
     state.evaluation;
-  const isSetup = currentPhase.day === 0;
+  const hasStarted = currentPhase.day > 0;
 
-  if (isSetup) {
+  if (state.activeView !== 'play') {
     const selectedPlayer =
-      players.find((p) => p.playerId === state.selectedSetupPlayerId) ?? players[0] ?? null;
+      players.find((p) => p.playerId === state.selectedSetupPlayerId) ?? null;
     const diagCount = state.ir.errors.length + state.ir.ambiguities.length;
     const totalDeckCards = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
     const revealSet = new Set(state.ir.wakeOrder.revealOnly);
@@ -77,6 +94,10 @@ export function renderActionBar(
       players.length >= 2 &&
       diagCount === 0 &&
       (totalDeckCards > 0 || players.some((p) => p.roles.length > 0));
+    const isFreeMode = state.roomLayout.mode === 'free';
+    const selectedFurniture = state.selectedFurnitureId
+      ? state.roomLayout.furniture.find((f) => f.id === state.selectedFurnitureId) ?? null
+      : null;
 
     const renderDeckRow = (slot: StoreState['setupDeck'][number], activeNum: number | null): string => {
       const icons = slot.roles.map((rId) => state.ir.roles[rId]?.icon ?? '🎭').join('');
@@ -121,7 +142,7 @@ export function renderActionBar(
     container.innerHTML = `
       <div class="panel-stack">
         ${
-          state.setupStep === 'deck'
+          state.activeView === 'deck'
             ? `
           <section class="card">
             <div class="card-head">
@@ -135,7 +156,6 @@ export function renderActionBar(
             </div>
             <div class="btn-row">
               <button type="button" class="btn btn-secondary btn-sm" id="load-freiburg-deck-btn">Freiburg-Deck</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="load-preset-btn">10er-Beispiel</button>
               <button type="button" class="btn btn-ghost btn-sm" id="clear-deck-btn">Leeren</button>
             </div>
             <div class="toggle-group">
@@ -155,7 +175,7 @@ export function renderActionBar(
           </section>
 
           <button type="button" class="btn btn-accent btn-lg" id="goto-seats-btn">
-            Weiter zum Sitzkreis (${totalDeckCards} Karten) →
+            ${hasStarted ? '▶ Zurück zum Spiel →' : `Weiter zum Sitzkreis (${totalDeckCards} Karten) →`}
           </button>
           `
             : `
@@ -164,17 +184,83 @@ export function renderActionBar(
               <h2>Sitzordnung (${players.length} Plätze)</h2>
               <button type="button" class="btn btn-ghost btn-sm" id="back-to-deck-btn">← Rollen (${totalDeckCards})</button>
             </div>
-            <form class="inline-form" id="add-player-form">
-              <input type="text" id="player-name-input" placeholder="Name eingeben &amp; Enter…" autocomplete="off" />
-              <button type="submit" class="btn btn-primary">+ Platz</button>
-            </form>
-            <div class="btn-row">
-              <button type="button" class="btn btn-secondary btn-sm" id="load-preset-btn">10 Beispiel-Namen</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="clear-seats-btn">Plätze leeren</button>
+
+            <div class="seat-counter-bar">
+              <button type="button"
+                      class="btn btn-secondary counter-btn"
+                      id="dec-seat-btn"
+                      aria-label="Letzten Platz entfernen"
+                      ${players.length === 0 || hasStarted ? 'disabled' : ''}>−</button>
+              <div class="counter-readout">
+                <strong>${players.length}</strong> Plätze
+                <span class="muted small">(${totalDeckCards} Karten)</span>
+              </div>
+              <button type="button"
+                      class="btn btn-primary counter-btn"
+                      id="inc-seat-btn"
+                      aria-label="Neuen Platz hinzufügen">+</button>
+              ${
+                !hasStarted && totalDeckCards > 0 && players.length !== totalDeckCards
+                  ? `<button type="button" class="btn btn-secondary btn-sm" id="match-deck-seats-btn">= Deck (${totalDeckCards})</button>`
+                  : ''
+              }
+              ${
+                !hasStarted && players.length > 0
+                  ? `<button type="button" class="btn btn-ghost btn-sm" id="clear-seats-btn">Leeren</button>`
+                  : ''
+              }
             </div>
+
+            <div class="layout-mode-bar">
+              <div class="layout-toggle" role="group" aria-label="Raum-Layout">
+                <button type="button"
+                        class="btn btn-sm ${!isFreeMode ? 'btn-primary' : 'btn-ghost'}"
+                        id="layout-circle-btn">⭕ Kreis</button>
+                <button type="button"
+                        class="btn btn-sm ${isFreeMode ? 'btn-primary' : 'btn-ghost'}"
+                        id="layout-free-btn">🛋️ Frei (Raum)</button>
+              </div>
+            </div>
+
+            ${
+              isFreeMode
+                ? `<div class="furniture-toolbar">
+                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="sofa3">+ 🛋️ 3er-Sofa</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="sofa2">+ 🛋️ 2er-Sofa</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="chair">+ 🪑 Stuhl</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="table">+ 🪵 Tisch</button>
+                    ${
+                      players.length > 0
+                        ? `<button type="button" class="btn btn-ghost btn-sm" id="reset-seats-circle-btn">↺ Sitze in Kreis</button>`
+                        : ''
+                    }
+                  </div>`
+                : ''
+            }
+
+            ${
+              isFreeMode && selectedFurniture
+                ? `<div class="furniture-selected-bar">
+                    <span class="muted small">Ausgewählt: <strong>${
+                      selectedFurniture.kind === 'sofa3'
+                        ? '3er-Sofa'
+                        : selectedFurniture.kind === 'sofa2'
+                          ? '2er-Sofa'
+                          : selectedFurniture.kind === 'chair'
+                            ? 'Stuhl'
+                            : 'Tisch'
+                    }</strong> (${selectedFurniture.rotation}°)</span>
+                    <div class="btn-row-compact">
+                      <button type="button" class="btn btn-secondary btn-sm" id="rotate-furniture-btn">↻ 45°</button>
+                      <button type="button" class="btn btn-danger btn-sm" id="remove-furniture-btn">🗑 Entfernen</button>
+                    </div>
+                  </div>`
+                : ''
+            }
+
             <p class="muted small">
-              Deck: <strong>${totalDeckCards} Karten</strong> · Sitzkreis: <strong>${players.length} Plätze</strong><br />
-              ☰ Ziehen oder Plätze direkt im Kreis tauschen. Rollen werden erst in Nacht 1 zugewiesen.
+              Namen sind optional und können jederzeit (auch später in Nacht/Tag) ergänzt werden.
+              ${isFreeMode ? ' Sitze &amp; Möbel einfach im Raum ziehen.' : ' ☰ Ziehen oder Sitze im Kreis tauschen.'}
             </p>
             ${
               players.length > 0
@@ -184,24 +270,37 @@ export function renderActionBar(
                         (p, idx) => `
                       <div class="seat-row ${selectedPlayer?.playerId === p.playerId ? 'is-active' : ''}"
                            data-seat-player="${esc(p.playerId)}"
-                           data-seat-label="${esc(p.name)}">
+                           data-seat-label="${esc(getPlayerDisplayName(players, p.playerId))}">
                         <span class="drag-handle" data-seat-drag-handle="${esc(p.playerId)}" aria-label="Sitzplatz verschieben">☰</span>
                         <span class="seat-row-idx">#${idx + 1}</span>
-                        <span class="seat-row-name">${esc(p.name)}</span>
-                        <button type="button" class="pill-x" data-remove-player="${esc(p.playerId)}" title="Entfernen">×</button>
+                        <input type="text"
+                               class="seat-name-input"
+                               value="${esc(p.name)}"
+                               placeholder="Name (optional)…"
+                               data-rename-player="${esc(p.playerId)}"
+                               autocomplete="off" />
+                        <button type="button"
+                                class="pill-x"
+                                data-remove-player="${esc(p.playerId)}"
+                                title="Entfernen"
+                                ${hasStarted ? 'disabled' : ''}>×</button>
                       </div>`,
                       )
                       .join('')}
                   </div>`
-                : '<p class="muted">Noch keine Spieler im Kreis.</p>'
+                : '<p class="muted">Tippe oben auf <strong>+</strong> (oder <strong>= Deck</strong>), um Plätze hinzuzufügen.</p>'
             }
           </section>
 
           <button type="button"
                   class="btn btn-accent btn-lg"
                   id="start-game-btn"
-                  ${!canStartGame ? 'disabled' : ''}>
-            ▶ Nacht 1 starten (${players.length} Personen)
+                  ${!hasStarted && !canStartGame ? 'disabled' : ''}>
+            ${
+              hasStarted
+                ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
+                : `▶ Nacht 1 starten (${players.length} Plätze)`
+            }
           </button>
           `
         }
@@ -211,11 +310,32 @@ export function renderActionBar(
     container.querySelector('#conflicts-pill-btn')?.addEventListener('click', cb.onOpenDslTab);
     container.querySelector('#load-freiburg-deck-btn')?.addEventListener('click', cb.onLoadFreiburgDeck);
     container.querySelector('#clear-deck-btn')?.addEventListener('click', cb.onClearDeck);
-    container.querySelector('#goto-seats-btn')?.addEventListener('click', () => cb.onSetSetupStep('seats'));
-    container.querySelector('#back-to-deck-btn')?.addEventListener('click', () => cb.onSetSetupStep('deck'));
-    container.querySelector('#load-preset-btn')?.addEventListener('click', cb.onLoadPreset);
+    container.querySelector('#goto-seats-btn')?.addEventListener('click', () =>
+      cb.onSetDmView(hasStarted ? 'play' : 'seats'),
+    );
+    container.querySelector('#back-to-deck-btn')?.addEventListener('click', () => cb.onSetDmView('deck'));
+    container.querySelector('#inc-seat-btn')?.addEventListener('click', cb.onAddSeat);
+    container.querySelector('#dec-seat-btn')?.addEventListener('click', cb.onRemoveLastSeat);
+    container.querySelector('#match-deck-seats-btn')?.addEventListener('click', cb.onMatchSeatsToDeck);
     container.querySelector('#clear-seats-btn')?.addEventListener('click', cb.onClearSeats);
-    container.querySelector('#start-game-btn')?.addEventListener('click', cb.onStartGame);
+    container.querySelector('#layout-circle-btn')?.addEventListener('click', () => cb.onSetLayoutMode('circle'));
+    container.querySelector('#layout-free-btn')?.addEventListener('click', () => cb.onSetLayoutMode('free'));
+    container.querySelector('#reset-seats-circle-btn')?.addEventListener('click', cb.onResetSeatsToCircle);
+    container.querySelectorAll<HTMLElement>('[data-add-furniture]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.addFurniture as FurnitureKind;
+        if (kind) cb.onAddFurniture(kind);
+      });
+    });
+    container.querySelector('#rotate-furniture-btn')?.addEventListener('click', () => {
+      if (selectedFurniture) cb.onRotateFurniture(selectedFurniture.id);
+    });
+    container.querySelector('#remove-furniture-btn')?.addEventListener('click', () => {
+      if (selectedFurniture) cb.onRemoveFurniture(selectedFurniture.id);
+    });
+    container.querySelector('#start-game-btn')?.addEventListener('click', () =>
+      hasStarted ? cb.onSetDmView('play') : cb.onStartGame(),
+    );
     container.querySelector('#call-dead-roles-chk')?.addEventListener('change', cb.onToggleCallDeadRoles);
     container.querySelector('#sink-inactive-chk')?.addEventListener('change', cb.onToggleSinkInactive);
 
@@ -430,20 +550,25 @@ export function renderActionBar(
       });
     });
 
-    const form = container.querySelector<HTMLFormElement>('#add-player-form');
-    const input = container.querySelector<HTMLInputElement>('#player-name-input');
-    form?.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      if (input && input.value.trim()) {
-        cb.onAddPlayer(input.value);
-        input.value = '';
-      }
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-setup-player]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const id = el.dataset.setupPlayer;
-        if (id) cb.onSelectSetupPlayer(id);
+    container.querySelectorAll<HTMLInputElement>('[data-rename-player]').forEach((inp, idx, all) => {
+      const pId = inp.dataset.renamePlayer;
+      if (!pId) return;
+      inp.addEventListener('click', (ev) => ev.stopPropagation());
+      inp.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      inp.addEventListener('change', () => {
+        cb.onRenamePlayer(pId, inp.value);
+      });
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          const next = all[idx + 1];
+          if (next) {
+            next.focus();
+          } else {
+            inp.blur();
+          }
+          cb.onRenamePlayer(pId, inp.value);
+        }
       });
     });
 
@@ -647,16 +772,16 @@ export function renderActionBar(
 
               const titleText = sp.isRoleAssign
                 ? sp.completed && sp.loggedTargetIds && sp.loggedTargetIds.length > 0
-                  ? `${(sp.assignRoles ?? [sp.roleId]).join(' + ')} → ${sp.loggedTargetIds.join(', ')}`
+                  ? `${(sp.assignRoles ?? [sp.roleId]).join(' + ')} → ${sp.loggedTargetIds.map((id) => getPlayerDisplayName(players, id)).join(', ')}`
                   : `Zuweisen: ${(sp.assignRoles ?? [sp.roleId]).join(' + ')}`
                 : `${sp.roleId}: ${
                     sp.isDeadBluff
                       ? 'tot'
                       : sp.isRevealOnly
-                        ? `N1 (${sp.actorIds.join(', ')})`
+                        ? `N1 (${sp.actorIds.map((id) => getPlayerDisplayName(players, id)).join(', ')})`
                         : sp.actorIds.length > 1
-                          ? `Rudel (${sp.actorIds.join(', ')})`
-                          : sp.actorId
+                          ? `Rudel (${sp.actorIds.map((id) => getPlayerDisplayName(players, id)).join(', ')})`
+                          : getPlayerDisplayName(players, sp.actorId)
                   }`;
 
               return `
@@ -696,7 +821,9 @@ export function renderActionBar(
                 const isSel = state.selectedTargetIds.includes(tId);
                 const pIdx = players.findIndex((p) => p.playerId === tId);
                 const pObj = players[pIdx];
-                return `<button type="button" class="target-chip ${isSel ? 'is-selected' : ''}" data-target-id="${esc(tId)}">#${pIdx + 1} ${esc(pObj?.name ?? tId)}</button>`;
+                const trimmed = pObj?.name.trim() ?? '';
+                const chipText = trimmed ? `#${pIdx + 1} ${trimmed}` : `#${pIdx + 1}`;
+                return `<button type="button" class="target-chip ${isSel ? 'is-selected' : ''}" data-target-id="${esc(tId)}">${esc(chipText)}</button>`;
               })
               .join('')}
           </div>
@@ -730,7 +857,9 @@ export function renderActionBar(
         ? (state.ir.targetModes[firstEff.effectType] ?? 'ByHouse')
         : 'ByPlayer';
       const emitBadge = formatEmitsSummary(activePrompt.prompt.emits);
-      const actorNames = activePrompt.actorIds.join(', ');
+      const actorNames = activePrompt.actorIds
+        .map((id) => getPlayerDisplayName(players, id))
+        .join(', ');
       const min = activePrompt.prompt.select.min;
       const max = activePrompt.prompt.select.max;
       const canCommit = state.selectedTargetIds.length >= min;
@@ -757,7 +886,8 @@ export function renderActionBar(
             state.ir.types,
           );
           if (res.ok && res.outcome.kind === 'AuraSignal') {
-            liveHint = `Aura-Ergebnis für ${targetPlayer.name}: ${res.outcome.label} (${res.outcome.reason})`;
+            const tLabel = getPlayerDisplayName(players, targetPlayer.playerId);
+            liveHint = `Aura-Ergebnis für ${tLabel}: ${res.outcome.label} (${res.outcome.reason})`;
           }
         }
       }
@@ -771,7 +901,7 @@ export function renderActionBar(
           <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
           <p class="muted">
             Akteur: <strong>${esc(actorNames)}</strong>
-            ${activePrompt.subjectPlayerId && activePrompt.subjectPlayerId !== activePrompt.actorId ? ` · Designierte: <strong>${esc(activePrompt.subjectPlayerId)}</strong>` : ''}
+            ${activePrompt.subjectPlayerId && activePrompt.subjectPlayerId !== activePrompt.actorId ? ` · Designierte: <strong>${esc(getPlayerDisplayName(players, activePrompt.subjectPlayerId))}</strong>` : ''}
             · Wahl: ${min}..${max}
           </p>
           ${
@@ -783,7 +913,7 @@ export function renderActionBar(
             ${activePrompt.allowedTargetIds
               .map((tId) => {
                 const isSel = state.selectedTargetIds.includes(tId);
-                return `<button type="button" class="target-chip ${isSel ? 'is-selected' : ''}" data-target-id="${esc(tId)}">${esc(tId)}</button>`;
+                return `<button type="button" class="target-chip ${isSel ? 'is-selected' : ''}" data-target-id="${esc(tId)}">${esc(getPlayerDisplayName(players, tId))}</button>`;
               })
               .join('')}
           </div>
@@ -815,7 +945,7 @@ export function renderActionBar(
             .map((p) => {
               const isSel = state.selectedLynchIds.includes(p.playerId);
               const revealedPrince = p.tags.includes('Prinz-enthüllt');
-              return `<button type="button" class="target-chip danger ${isSel ? 'is-selected' : ''}" data-lynch-id="${esc(p.playerId)}">🪓 ${esc(p.name)}${revealedPrince ? ' 👑 (Prinz enthüllt)' : ''}</button>`;
+              return `<button type="button" class="target-chip danger ${isSel ? 'is-selected' : ''}" data-lynch-id="${esc(p.playerId)}">🪓 ${esc(getPlayerDisplayName(players, p.playerId))}${revealedPrince ? ' 👑 (Prinz enthüllt)' : ''}</button>`;
             })
             .join('')}
         </div>
@@ -868,7 +998,7 @@ export function renderActionBar(
                 <div class="report-pills">
                   ${rep.deaths
                     .map(
-                      (d) => `<button type="button" class="report-pill dead" data-report-player="${esc(d.playerId)}">💀 ${esc(d.playerId)} (${esc(d.cause)})</button>`,
+                      (d) => `<button type="button" class="report-pill dead" data-report-player="${esc(d.playerId)}">💀 ${esc(getPlayerDisplayName(players, d.playerId))} (${esc(d.cause)})</button>`,
                     )
                     .join('')}
                 </div>
@@ -882,7 +1012,7 @@ export function renderActionBar(
                 <div class="report-pills">
                   ${rep.saved
                     .map(
-                      (s) => `<button type="button" class="report-pill saved" data-report-player="${esc(s.playerId)}">🛡️ ${esc(s.playerId)} (${esc(s.by)})</button>`,
+                      (s) => `<button type="button" class="report-pill saved" data-report-player="${esc(s.playerId)}">🛡️ ${esc(getPlayerDisplayName(players, s.playerId))} (${esc(s.by)})</button>`,
                     )
                     .join('')}
                 </div>
@@ -896,7 +1026,7 @@ export function renderActionBar(
                 <div class="report-pills">
                   ${rep.emptyMisses
                     .map(
-                      (m) => `<button type="button" class="report-pill miss" data-report-player="${esc(m.houseId)}">🏚️ Haus ${esc(m.houseId)} (${esc(m.effectType)})</button>`,
+                      (m) => `<button type="button" class="report-pill miss" data-report-player="${esc(m.houseId)}">🏚️ Haus ${esc(getPlayerDisplayName(players, m.houseId))} (${esc(m.effectType)})</button>`,
                     )
                     .join('')}
                 </div>
