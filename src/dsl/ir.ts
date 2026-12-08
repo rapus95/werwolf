@@ -2,7 +2,7 @@ export type RuleLayer = string;
 
 export type TargetModeKind = 'ByHouse' | 'ByOwner' | 'ByPlayer' | 'ByLocation';
 
-export type Stage = 'Night' | 'Junkie' | 'Dawn' | 'Day' | 'Vote' | 'PostVote';
+export type Stage = 'Night' | 'Dawn' | 'Day' | 'Vote' | 'Nightfall';
 
 export type PartyRef =
   | { readonly kind: 'self' }
@@ -91,7 +91,7 @@ export type PromptDef = {
   readonly originFactionId?: string;
   readonly label: string;
   readonly scope: PromptScope;
-  readonly at: { readonly phase: 'night' | 'junkie' | 'day' | 'reactive'; readonly order: number };
+  readonly at: { readonly phase: 'night' | 'day' | 'reactive'; readonly order: number };
   readonly guard: PromptGuard;
   readonly select: PromptSelect;
   readonly cadence: PromptCadence;

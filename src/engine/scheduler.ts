@@ -51,16 +51,14 @@ export function nextPhaseTime(current: PhaseTime): PhaseTime {
   }
   switch (current.stage) {
     case 'Night':
-      return { day: current.day, stage: 'Junkie' };
-    case 'Junkie':
       return { day: current.day, stage: 'Dawn' };
     case 'Dawn':
       return { day: current.day, stage: 'Day' };
     case 'Day':
       return { day: current.day, stage: 'Vote' };
     case 'Vote':
-      return { day: current.day, stage: 'PostVote' };
-    case 'PostVote':
+      return { day: current.day, stage: 'Nightfall' };
+    case 'Nightfall':
       return { day: current.day + 1, stage: 'Night' };
   }
 }
@@ -203,7 +201,7 @@ export function computePhasePrompts(
   options?: SchedulerOptions,
 ): readonly ScheduledPrompt[] {
   const { stage, day } = result.currentPhase;
-  if (stage !== 'Night' && stage !== 'Junkie' && stage !== 'Day') {
+  if (stage !== 'Night' && stage !== 'Day') {
     return [];
   }
 
@@ -278,8 +276,43 @@ export function computePhasePrompts(
     }
   });
 
-  if (stage === 'Junkie') {
-    // 1D Multiple Dispatch on_drug(Role) directly creates Junkie prompts for drugged living players
+  const targetPhaseKind: PromptDef['at']['phase'] = stage === 'Night' ? 'night' : 'day';
+
+  for (const player of result.players) {
+    if (!player.alive) continue;
+    for (const roleId of player.roles) {
+      const roleDef = ir.roles[roleId];
+      if (!roleDef) continue;
+
+      for (const prompt of roleDef.prompts) {
+        if (prompt.at.phase !== targetPhaseKind) continue;
+
+        const isGroup = prompt.scope.kind === 'group';
+        const bucketKey = isGroup
+          ? `group:${prompt.scope.trait}:${prompt.id}`
+          : `self:${player.playerId}:${prompt.id}`;
+
+        const existing = buckets.get(bucketKey);
+        if (existing) {
+          if (!existing.actorIds.includes(player.playerId)) {
+            existing.actorIds.push(player.playerId);
+          }
+        } else {
+          buckets.set(bucketKey, {
+            promptId: prompt.id,
+            roleId,
+            prompt,
+            actor: player,
+            actorIds: [player.playerId],
+            isGroup,
+          });
+        }
+      }
+    }
+  }
+
+  // Delegated 1D on_drug(Role) prompts run at the end of the Night without a separate phase
+  if (stage === 'Night') {
     for (const player of result.players) {
       if (!player.alive || player.druggedDay !== day) continue;
       for (const roleId of player.roles) {
@@ -300,14 +333,14 @@ export function computePhasePrompts(
             id: promptId,
             label: act.label,
             scope: { kind: 'self' },
-            at: { phase: 'junkie', order: baseOrder + idx },
+            at: { phase: 'night', order: 900 + baseOrder + idx },
             guard: act.guard,
             select: act.select,
-            cadence: { kind: 'once', from: 1 },
+            cadence: { kind: 'every', interval: 1, from: 1 },
             emits: act.emits,
             hint: act.hint,
           };
-          buckets.set(`junkie:${player.playerId}:${promptId}`, {
+          buckets.set(`drug:${player.playerId}:${promptId}`, {
             promptId,
             roleId,
             prompt: promptDef,
@@ -318,48 +351,13 @@ export function computePhasePrompts(
         });
       }
     }
-  } else {
-    const targetPhaseKind: PromptDef['at']['phase'] = stage === 'Night' ? 'night' : 'day';
-
-    for (const player of result.players) {
-      if (!player.alive) continue;
-      for (const roleId of player.roles) {
-        const roleDef = ir.roles[roleId];
-        if (!roleDef) continue;
-
-        for (const prompt of roleDef.prompts) {
-          if (prompt.at.phase !== targetPhaseKind) continue;
-
-          const isGroup = prompt.scope.kind === 'group';
-          const bucketKey = isGroup
-            ? `group:${prompt.scope.trait}:${prompt.id}`
-            : `self:${player.playerId}:${prompt.id}`;
-
-          const existing = buckets.get(bucketKey);
-          if (existing) {
-            if (!existing.actorIds.includes(player.playerId)) {
-              existing.actorIds.push(player.playerId);
-            }
-          } else {
-            buckets.set(bucketKey, {
-              promptId: prompt.id,
-              roleId,
-              prompt,
-              actor: player,
-              actorIds: [player.playerId],
-              isGroup,
-            });
-          }
-        }
-      }
-    }
   }
 
   let scheduled: ScheduledPrompt[] = [];
 
   for (const b of buckets.values()) {
     if (!isGuardSatisfied(b.prompt.guard, b.actor, playersById)) continue;
-    if (stage !== 'Junkie' && !isCadenceActive(b.prompt, day, log, b.actor, b.isGroup)) {
+    if (!isCadenceActive(b.prompt, day, log, b.actor, b.isGroup)) {
       continue;
     }
 
@@ -659,6 +657,9 @@ export function computePhasePrompts(
   }
 
   const getSlotRank = (sp: ScheduledPrompt): number => {
+    if (sp.promptId.startsWith('on_drug:')) {
+      return 20_000 + sp.prompt.at.order;
+    }
     if (sp.isRoleAssign && sp.assignSlotId && slotRankByAssignId.has(sp.assignSlotId)) {
       return slotRankByAssignId.get(sp.assignSlotId)!;
     }
@@ -678,7 +679,7 @@ export function computePhasePrompts(
   };
 
   return scheduled.sort((a, b) => {
-    if (stage === 'Night' || stage === 'Junkie') {
+    if (stage === 'Night') {
       const rankDiff = getSlotRank(a) - getSlotRank(b);
       if (rankDiff !== 0) return rankDiff;
       const subDiff = getSubRank(a) - getSubRank(b);

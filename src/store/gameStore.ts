@@ -2,7 +2,6 @@ import { loadBuiltinProgram } from '../dsl/compiler.ts';
 import type { CompiledProgram, PhaseTime } from '../dsl/ir.ts';
 import { createEvaluationCache, evaluateWithCache, type EvaluationCache } from '../engine/cache.ts';
 import { formatEmitsSummary } from '../engine/datalog.ts';
-import { evaluateLog } from '../engine/evaluator.ts';
 import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
 import type { PersistedConfig } from '../storage/idb.ts';
@@ -362,11 +361,34 @@ function migratePersistedRoomLayout(raw: unknown): RoomLayout {
   return { groups: [], customPositioned: false };
 }
 
+export function normalizeLegacyLog(log: readonly GroundFact[]): readonly GroundFact[] {
+  const out: GroundFact[] = [];
+  for (const fact of log) {
+    if ('at' in fact) {
+      const stageStr = fact.at.stage as string;
+      if (fact.kind === 'PhaseReached' && stageStr === 'Junkie') {
+        continue;
+      }
+      if (stageStr === 'Junkie') {
+        out.push({ ...fact, at: { day: fact.at.day, stage: 'Night' } });
+        continue;
+      }
+      if (stageStr === 'PostVote') {
+        out.push({ ...fact, at: { day: fact.at.day, stage: 'Nightfall' } });
+        continue;
+      }
+    }
+    out.push(fact);
+  }
+  return out;
+}
+
 export function createInitialStore(
   initialLog: readonly GroundFact[] = [],
   customHouseRules = '',
   configOrDeck?: readonly DeckSlot[] | PersistedConfig,
 ): StoreState {
+  const normalizedLog = normalizeLegacyLog(initialLog);
   const ir = loadBuiltinProgram(customHouseRules);
   const cache = createEvaluationCache();
   const config: PersistedConfig = Array.isArray(configOrDeck)
@@ -382,7 +404,7 @@ export function createInitialStore(
     validDeck.length > 0 ? validDeck : buildDefaultCatalogDeck(ir),
   );
   const wakeOrder = deriveWakeOrderFromDeck(ir, fullDeck);
-  const evaluation = evaluateWithCache(initialLog, ir, cache);
+  const evaluation = evaluateWithCache(normalizedLog, ir, cache);
   const hasStarted = evaluation.currentPhase.day > 0;
   const restoredView: DmView =
     config.activeView ?? (hasStarted ? 'play' : (config.setupStep ?? 'seats'));
@@ -392,7 +414,7 @@ export function createInitialStore(
   );
 
   const base: StoreState = {
-    log: initialLog,
+    log: normalizedLog,
     customHouseRules,
     setupDeck: fullDeck,
     wakeOrder,
@@ -1345,28 +1367,6 @@ export function resetGame(state: StoreState): StoreState {
   });
 }
 
-export function willJunkieHavePrompts(state: StoreState): boolean {
-  if (state.evaluation.currentPhase.stage !== 'Night') return false;
-  const day = state.evaluation.currentPhase.day;
-  const seq = nextSeq(state.log);
-  const probeLog: GroundFact[] = [
-    ...state.log,
-    {
-      id: '__probe_junkie__',
-      seq,
-      kind: 'PhaseReached',
-      at: { day, stage: 'Junkie' },
-    },
-  ];
-  const probeEval = evaluateLog(probeLog, state.ir);
-  const junkiePrompts = computePhasePrompts(probeLog, state.ir, probeEval, {
-    callDeadRoles: state.callDeadRoles,
-    wakeOrder: state.wakeOrder,
-    setupDeck: state.setupDeck,
-  });
-  return junkiePrompts.length > 0;
-}
-
 export function startGame(state: StoreState): StoreState {
   if (state.evaluation.currentPhase.day > 0) {
     return setDmView(state, 'play');
@@ -1404,33 +1404,6 @@ export function advancePhase(
     };
   }
   const current = state.evaluation.currentPhase;
-  if (current.stage === 'Night' && !willJunkieHavePrompts(state)) {
-    const seq1 = nextSeq(state.log);
-    const junkieFact: GroundFact = {
-      id: makeFactId(seq1),
-      seq: seq1,
-      kind: 'PhaseReached',
-      at: { day: current.day, stage: 'Junkie' },
-    };
-    const dawnFact: GroundFact = {
-      id: makeFactId(seq1 + 1),
-      seq: seq1 + 1,
-      kind: 'PhaseReached',
-      at: { day: current.day, stage: 'Dawn' },
-    };
-    return recomputeStore({
-      ...state,
-      log: [...state.log, junkieFact, dawnFact],
-      selectedTargetIds: [],
-      selectedLynchIds: [],
-      timeTravelFactId: null,
-      undoPreApplyPromptKey: null,
-      activePromptKey: null,
-      infoRoleId: null,
-      lastNotice: `Morgengrauen ${current.day} ausgewertet (keine Junkie-Aktionen).`,
-    });
-  }
-
   if (current.stage === 'Dawn' && options?.skipToVote) {
     const seq1 = nextSeq(state.log);
     const dayFact: GroundFact = {
@@ -1816,7 +1789,7 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
       id: makeFactId(phaseSeq),
       seq: phaseSeq,
       kind: 'PhaseReached',
-      at: { day: at.day, stage: 'PostVote' },
+      at: { day: at.day, stage: 'Nightfall' },
     };
     return recomputeStore({
       ...afterLynch,
@@ -1825,8 +1798,8 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
       selectedLynchIds: [],
       lastNotice:
         targets.length > 0
-          ? `${targets.join(', ')} gehängt → PostVote ${at.day}`
-          : `Niemand gehängt → PostVote ${at.day}`,
+          ? `${targets.join(', ')} gehängt → Abenddämmerung ${at.day}`
+          : `Niemand gehängt → Abenddämmerung ${at.day}`,
     });
   }
 
@@ -2083,19 +2056,6 @@ export function undoLastFact(state: StoreState): StoreState {
       } else {
         break;
       }
-    }
-  } else if (
-    last.kind === 'PhaseReached' &&
-    last.at.stage === 'Dawn' &&
-    cutIdx > 0
-  ) {
-    const prev = state.log[cutIdx - 1]!;
-    if (
-      prev.kind === 'PhaseReached' &&
-      prev.at.stage === 'Junkie' &&
-      prev.at.day === last.at.day
-    ) {
-      cutIdx -= 1;
     }
   }
 

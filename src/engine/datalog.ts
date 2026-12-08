@@ -43,7 +43,7 @@ export type GrantedDefenseFact = {
 export type ClaimFact = {
   id: string;
   originDay: number;
-  dueStage: 'Dawn' | 'Day' | 'Vote' | 'PostVote';
+  dueStage: 'Dawn' | 'Day' | 'Vote' | 'Nightfall';
   kind: string;
   sourcePlayerId: string;
   targetPlayerId: string;
@@ -376,7 +376,7 @@ export function formatEmitsSummary(emits: readonly EmitSpec[]): string {
     .join(' + ');
 }
 
-export function dispatchJunkieEffects(
+export function dispatchDrugEffects(
   db: DatalogState,
   ir: CompiledProgram,
   day: number,
@@ -399,7 +399,7 @@ export function dispatchJunkieEffects(
       const dispatchNodeId = assertFact(db, {
         kind: 'DrugDispatch',
         stratum: 2,
-        at: { day, stage: 'Junkie' },
+        at: { day, stage: 'Night' },
         playerId: player.playerId,
         summary: `on_drug(${roleId}): ${reason}`,
         ruleId: disp.winner.id,
@@ -412,7 +412,7 @@ export function dispatchJunkieEffects(
         const defNodeId = assertFact(db, {
           kind: 'DefenseGranted',
           stratum: 2,
-          at: { day, stage: 'Junkie' },
+          at: { day, stage: 'Night' },
           playerId: player.playerId,
           summary: `Schutz aktiviert: ${out.defenseType} (${out.reason})`,
           parents: [dispatchNodeId],
@@ -428,7 +428,7 @@ export function dispatchJunkieEffects(
         const buffNodeId = assertFact(db, {
           kind: 'BuffGranted',
           stratum: 2,
-          at: { day, stage: 'Junkie' },
+          at: { day, stage: 'Night' },
           playerId: player.playerId,
           summary: `Buff aktiviert: ${out.buffKind} (${out.reason})`,
           parents: [dispatchNodeId],
@@ -474,18 +474,18 @@ function createHomeOccupancy(db: DatalogState): Record<string, string[]> {
  * Linear Step 1 (Positions):
  * 1a. All `Move` actions (self or relation target)
  * 1b. All `Pull` actions (self or relation anchor)
- * Pure when `emitProvenance === false` (used for Night/Junkie live UI preview without duplicate DAG writes).
+ * Pure when `emitProvenance === false` (used for Night live UI preview without duplicate DAG writes).
  */
 export function computeNightPositions(
   db: DatalogState,
   day: number,
-  allNightAndJunkieActions: readonly LoggedActionEntry[],
+  nightActions: readonly LoggedActionEntry[],
   emitProvenance: boolean,
 ): Record<string, string[]> {
   const occ = createHomeOccupancy(db);
 
   // 1a. Moves
-  for (const entry of allNightAndJunkieActions) {
+  for (const entry of nightActions) {
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
     for (const em of f.emits) {
@@ -525,7 +525,7 @@ export function computeNightPositions(
   }
 
   // 1b. Pulls (applied after all Moves)
-  for (const entry of allNightAndJunkieActions) {
+  for (const entry of nightActions) {
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
     for (const em of f.emits) {
@@ -620,7 +620,7 @@ export function expandCycleClaimsAndDefenses(
   db: DatalogState,
   ir: CompiledProgram,
   day: number,
-  allNightAndJunkieActions: readonly LoggedActionEntry[],
+  nightActions: readonly LoggedActionEntry[],
   finalOcc: Record<string, string[]>,
   emptyMissesOut: { houseId: string; effectType: string; nodeId: string }[],
   edgesOut: NightEdge[],
@@ -667,7 +667,7 @@ export function expandCycleClaimsAndDefenses(
     }
   }
 
-  for (const entry of allNightAndJunkieActions) {
+  for (const entry of nightActions) {
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
 
@@ -753,16 +753,16 @@ export function expandCycleClaimsAndDefenses(
         continue;
       }
 
-      // Check role triggers for deferred stage (e.g. PostVote bite)
-      let dueStage: 'Dawn' | 'PostVote' = 'Dawn';
+      // Check role triggers for deferred stage (e.g. Nightfall bite)
+      let dueStage: 'Dawn' | 'Nightfall' = 'Dawn';
       const actorPlayer = db.playersMap.get(f.actorId);
       if (actorPlayer) {
         for (const rId of actorPlayer.roles) {
           const rDef = ir.roles[rId];
           if (!rDef) continue;
           for (const tr of rDef.triggers) {
-            if (tr.kind === 'defer_effect' && tr.effectType === effectType && tr.stage === 'PostVote') {
-              dueStage = 'PostVote';
+            if (tr.kind === 'defer_effect' && tr.effectType === effectType && tr.stage === 'Nightfall') {
+              dueStage = 'Nightfall';
             }
           }
         }
@@ -774,11 +774,11 @@ export function expandCycleClaimsAndDefenses(
         if (locNode) parents.push(locNode);
 
         if (isSubtype(ir.types, effectType, 'Kill')) {
-          if (dueStage === 'PostVote') {
+          if (dueStage === 'Nightfall') {
             const tp = db.playersMap.get(tpId);
             if (tp) tp.bittenPending = true;
           }
-          const kindTag: ProvenanceKind = dueStage === 'PostVote' ? 'DeferredTrigger' : 'KillClaim';
+          const kindTag: ProvenanceKind = dueStage === 'Nightfall' ? 'DeferredTrigger' : 'KillClaim';
           const cNodeId = assertFact(db, {
             kind: kindTag,
             stratum: 3,
@@ -786,8 +786,8 @@ export function expandCycleClaimsAndDefenses(
             playerId: tpId,
             houseId: resolvedHouseId,
             summary:
-              dueStage === 'PostVote'
-                ? `${effectType} auf ${tpId} in Haus ${resolvedHouseId ?? tpId} (fällig PostVote ${day})`
+              dueStage === 'Nightfall'
+                ? `${effectType} auf ${tpId} in Haus ${resolvedHouseId ?? tpId} (fällig Nightfall ${day})`
                 : resolvedHouseId
                   ? `KillClaim(${effectType}) von ${f.actorId} auf Haus ${resolvedHouseId} → trifft ${tpId}`
                   : `KillClaim(${effectType}) von ${f.actorId} gegen ${tpId}`,
@@ -915,7 +915,7 @@ export function resolveCycleClaimsStratum3(
       claim.resolved = true;
       prevented = true;
       const tp = db.playersMap.get(claim.targetPlayerId);
-      if (tp && claim.dueStage === 'PostVote') tp.bittenPending = false;
+      if (tp && claim.dueStage === 'Nightfall') tp.bittenPending = false;
 
       const survId = assertFact(db, {
         kind: 'Survived',
@@ -967,7 +967,7 @@ export function resolveCycleClaimsStratum3(
         if (disp.outcome.kind === 'SacrificeDefender') {
           claim.resolved = true;
           const tp = db.playersMap.get(claim.targetPlayerId);
-          if (tp && claim.dueStage === 'PostVote') tp.bittenPending = false;
+          if (tp && claim.dueStage === 'Nightfall') tp.bittenPending = false;
           ev.sacrificeKills.push({ kind: disp.outcome.selfKillType, nodeId: resId });
 
           const survId = assertFact(db, {
@@ -1251,7 +1251,7 @@ export function executeStratum4DeathsAndCascades(
           nextWave.push({
             id: `rel_kill_${trig.rel}_${dead.playerId}_${affected.playerId}_${trig.killKind}_${at.day}_${at.stage}`,
             originDay: at.day,
-            dueStage: (at.stage === 'Night' || at.stage === 'Junkie'
+            dueStage: (at.stage === 'Night'
               ? 'Dawn'
               : at.stage) as ClaimFact['dueStage'],
             kind: trig.killKind,

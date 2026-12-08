@@ -346,7 +346,7 @@ function parseActionBody(
     defaultScopeKind === 'group' && defaultGroupTrait
       ? { kind: 'group', trait: defaultGroupTrait }
       : { kind: 'self' };
-  let at: PromptDef['at'] = { phase: allowPromptOnlyFields ? 'night' : 'junkie', order: 50 };
+  let at: PromptDef['at'] = { phase: 'night', order: allowPromptOnlyFields ? 50 : 90 };
   let guard: PromptGuard = { kind: 'always' };
   let select: PromptSelect = { min: 1, max: 1, pool: 'alive' };
   let cadence: PromptCadence = { kind: 'every', interval: 1, from: 1 };
@@ -411,13 +411,12 @@ function parseActionBody(
         if (pTok && ord !== null) {
           if (
             pTok.value === 'night' ||
-            pTok.value === 'junkie' ||
             pTok.value === 'day' ||
             pTok.value === 'reactive'
           ) {
             at = { phase: pTok.value, order: ord };
           } else {
-            addError(c, pTok, `Unbekannte Phase "${pTok.value}" (night|junkie|day|reactive).`);
+            addError(c, pTok, `Unbekannte Phase "${pTok.value}" (night|day|reactive).`);
           }
         }
         break;

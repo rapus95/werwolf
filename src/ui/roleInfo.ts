@@ -70,9 +70,7 @@ export function renderRoleInfoBox(ir: CompiledProgram, roleId: string): string {
                 ? 'Nacht'
                 : p.at.phase === 'day'
                   ? 'Tag'
-                  : p.at.phase === 'junkie'
-                    ? 'Junkie'
-                    : 'Reaktiv';
+                  : 'Reaktiv';
             const cad =
               p.cadence.kind === 'once'
                 ? `einmalig ab T${p.cadence.from}`

@@ -8,7 +8,6 @@ import type { ScheduledPrompt } from '../engine/types.ts';
 import {
   canRemoveSeatInGame,
   getPlayerDisplayName,
-  willJunkieHavePrompts,
   type DmView,
   type SetupStep,
   type StoreState,
@@ -735,32 +734,26 @@ export function renderActionBar(
   // Play Mode UI
   const stageTextMap: Record<string, string> = {
     Night: `Nacht ${currentPhase.day}`,
-    Junkie: `Junkie-Phase ${currentPhase.day}`,
     Dawn: `Morgengrauen ${currentPhase.day}`,
     Day: `Tag ${currentPhase.day}`,
     Vote: `Abstimmung ${currentPhase.day}`,
-    PostVote: `Nach Abstimmung ${currentPhase.day}`,
+    Nightfall: `Abenddämmerung ${currentPhase.day}`,
   };
 
   const reportStageNames: Record<string, string> = {
     Night: 'Nacht',
-    Junkie: 'Junkie',
     Dawn: 'Morgengrauen',
     Day: 'Tag',
     Vote: 'Abstimmung',
-    PostVote: 'Nach Abstimmung',
+    Nightfall: 'Abenddämmerung',
   };
 
-  const junkieHasPrompts = willJunkieHavePrompts(state);
   const nextLabelMap: Record<string, string> = {
-    Night: junkieHasPrompts
-      ? 'Junkie-Phase →'
-      : 'Morgengrauen →',
-    Junkie: 'Morgengrauen →',
+    Night: 'Morgengrauen →',
     Dawn: 'Tag →',
     Day: '⚖️ Abstimmung →',
-    Vote: 'Weiter →',
-    PostVote: `Nacht ${currentPhase.day + 1} →`,
+    Vote: 'Abenddämmerung →',
+    Nightfall: `Nacht ${currentPhase.day + 1} →`,
   };
   const hasDayPrompts = players.some(
     (p) =>
@@ -941,7 +934,7 @@ export function renderActionBar(
       activePromptHtml = `
         <section class="card prompt-card ${activePrompt.reactive ? 'is-reactive' : ''}">
           <div class="card-head">
-            <h3>${activePrompt.reactive ? '⚡' : currentPhase.stage === 'Junkie' ? '💊' : esc(roleIcon)} ${esc(activePrompt.prompt.label)}</h3>
+            <h3>${activePrompt.reactive ? '⚡' : activePrompt.promptId.startsWith('on_drug:') ? '💊' : esc(roleIcon)} ${esc(activePrompt.prompt.label)}</h3>
             <div class="btn-row-compact">
               ${isEditingDone ? '<span class="badge">Bearbeitung</span>' : ''}
               <span class="badge">${esc(emitBadge)}</span>
@@ -1015,7 +1008,7 @@ export function renderActionBar(
     const rep = effEval.latestReport;
     if (
       rep &&
-      rep.at.stage === 'PostVote' &&
+      rep.at.stage === 'Nightfall' &&
       rep.deaths.length === 0 &&
       rep.saved.length === 0 &&
       rep.emptyMisses.length === 0 &&

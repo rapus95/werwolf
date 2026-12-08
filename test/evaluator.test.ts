@@ -83,7 +83,7 @@ const eff = (effectType: string): EmitSpec => ({ kind: 'effect', effectType });
 describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset', () => {
   const ir = loadBuiltinProgram();
 
-  it('1. Drogendealer & Junkie Phase (1D on_drug): Werwolf solo kill, Dorfi Spritzenproblem', () => {
+  it('1. Drogendealer & delegierte on_drug(Role) Aktion am Nacht-Ende: Werwolf solo kill, Dorfi Spritzenproblem', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Lukas: ['Werwolf'],
@@ -99,12 +99,15 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Lukas']);
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Opfer1']);
     addAction(log, 1, 'Night', 'seer_check', 'Esther', [eff('SeherLinse')], ['Lukas']);
-    addPhase(log, 1, 'Junkie');
 
-    const junkiePrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    expect(junkiePrompts.map((p) => p.promptId)).toEqual(['on_drug:Werwolf:1']);
+    const nightPromptsAfterDrugs = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    const openPrompts = nightPromptsAfterDrugs.filter((p) => !p.completed);
+    expect(openPrompts.map((p) => p.promptId)).toEqual(['on_drug:Werwolf:1']);
+    expect(nightPromptsAfterDrugs[nightPromptsAfterDrugs.length - 1]?.promptId).toBe(
+      'on_drug:Werwolf:1',
+    );
 
-    addAction(log, 1, 'Junkie', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['Opfer2']);
+    addAction(log, 1, 'Night', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['Opfer2']);
     addPhase(log, 1, 'Dawn');
 
     const dawnRes = evaluateLog(log, ir);
@@ -114,17 +117,16 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     // Night 2: Dealer drugs Dorfi -> emits MorningAnnouncement "Spritzenproblem"
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
+    addPhase(log, 1, 'Nightfall');
     addPhase(log, 2, 'Night');
     addAction(log, 2, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Dorfi']);
-    addPhase(log, 2, 'Junkie');
     addPhase(log, 2, 'Dawn');
 
     const dawn2 = evaluateLog(log, ir);
     expect(dawn2.morningAnnouncements.some((m) => m.includes('Spritzenproblem'))).toBe(true);
   });
 
-  it('2. Vampir pack, Wolf immunity, Evil to Seer, and Vampir on drugs solo bite', () => {
+  it('2. Vampir pack, Wolf immunity, Evil to Seer, Vampir on drugs solo bite & Nightfall death', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       V1: ['Vampir'],
@@ -144,11 +146,9 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     expect(nightRes.players.find((p) => p.playerId === 'V1')?.lastInspection?.signal).toBe('evil');
     const nightPrompts = computePhasePrompts(log, ir, nightRes);
     expect(nightPrompts.find((p) => p.promptId === 'seer_check')?.dmHintText).toContain('Böse Aura');
+    expect(nightPrompts.map((p) => p.promptId)).toContain('on_drug:Vampir:1');
 
-    addPhase(log, 1, 'Junkie');
-    const junkiePrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    expect(junkiePrompts.map((p) => p.promptId)).toContain('on_drug:Vampir:1');
-    addAction(log, 1, 'Junkie', 'on_drug:Vampir:1', 'V1', [eff('Vampirbiss')], ['Opfer2']);
+    addAction(log, 1, 'Night', 'on_drug:Vampir:1', 'V1', [eff('Vampirbiss')], ['Opfer2']);
     addPhase(log, 1, 'Dawn');
 
     const dawnRes = evaluateLog(log, ir);
@@ -158,10 +158,10 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
 
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
-    const postVote = evaluateLog(log, ir);
-    expect(postVote.players.find((p) => p.playerId === 'Opfer1')?.alive).toBe(false);
-    expect(postVote.players.find((p) => p.playerId === 'Opfer2')?.alive).toBe(false);
+    addPhase(log, 1, 'Nightfall');
+    const nightfall = evaluateLog(log, ir);
+    expect(nightfall.players.find((p) => p.playerId === 'Opfer1')?.alive).toBe(false);
+    expect(nightfall.players.find((p) => p.playerId === 'Opfer2')?.alive).toBe(false);
   });
 
   it('3. Hexe full-house heal saves from Vampirbiss, but NOT from own Gifttrank', () => {
@@ -185,18 +185,17 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     expect(spec.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
 
     addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', [eff('Heiltrank')], ['Paulina']);
-    addPhase(log, 1, 'Junkie');
 
-    const jPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    expect(jPrompts.map((p) => p.promptId)).toContain('on_drug:Hexe:1');
-    expect(jPrompts.map((p) => p.promptId)).toContain('on_drug:Hexe:2');
-    addAction(log, 1, 'Junkie', 'on_drug:Hexe:1', 'Sabrina', [eff('Heiltrank')], ['Tim']);
-    addAction(log, 1, 'Junkie', 'on_drug:Hexe:2', 'Sabrina', [eff('Gifttrank')], ['Tim']);
+    const nPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    expect(nPrompts.map((p) => p.promptId)).toContain('on_drug:Hexe:1');
+    expect(nPrompts.map((p) => p.promptId)).toContain('on_drug:Hexe:2');
+    addAction(log, 1, 'Night', 'on_drug:Hexe:1', 'Sabrina', [eff('Heiltrank')], ['Tim']);
+    addAction(log, 1, 'Night', 'on_drug:Hexe:2', 'Sabrina', [eff('Gifttrank')], ['Tim']);
 
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
+    addPhase(log, 1, 'Nightfall');
 
     const postRes = evaluateLog(log, ir);
     expect(postRes.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
@@ -217,11 +216,10 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addAction(log, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Sina']);
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
     addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', [eff('Vampirbiss')], ['Paulina']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
+    addPhase(log, 1, 'Nightfall');
 
     const res4a = evaluateLog(log, ir);
     expect(res4a.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
@@ -237,7 +235,6 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addPhase(log4b, 1, 'Night');
     addAction(log4b, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Paulina']);
     addAction(log4b, 1, 'Night', 'witch_poison', 'Sabrina', [eff('Gifttrank')], ['Paulina']);
-    addPhase(log4b, 1, 'Junkie');
     addPhase(log4b, 1, 'Dawn');
     const res4b = evaluateLog(log4b, ir);
     expect(res4b.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(false);
@@ -254,7 +251,6 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addAction(log4c, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['GuardTom']);
     addAction(log4c, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Paulina']);
     addAction(log4c, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
-    addPhase(log4c, 1, 'Junkie');
     addPhase(log4c, 1, 'Dawn');
 
     const dawn4c = evaluateLog(log4c, ir);
@@ -316,16 +312,15 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
       ['Host'],
     );
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Host']);
-    addPhase(log, 1, 'Junkie');
 
-    const jPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    const pullPrompt = jPrompts.find((p) => p.promptId === 'on_drug:Zuhälter:1');
+    const nPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
+    const pullPrompt = nPrompts.find((p) => p.promptId === 'on_drug:Zuhälter:1');
     expect(pullPrompt).toBeDefined();
     expect(pullPrompt?.anchorHouseId).toBe('Host');
     addAction(
       log,
       1,
-      'Junkie',
+      'Night',
       'on_drug:Zuhälter:1',
       'Zoe',
       [{ kind: 'pull', anchor: { rel: 'worker' } }],
@@ -340,7 +335,7 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
 
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
+    addPhase(log, 1, 'Nightfall');
     addPhase(log, 2, 'Night');
     const n2Prompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
     expect(n2Prompts.map((p) => p.promptId)).toContain('pimp_designate');
@@ -358,11 +353,10 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Sina']);
     addAction(log, 1, 'Night', 'visit_house', 'Lea', [{ kind: 'move', subject: 'self' }], ['Paulina']);
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Sina']);
-    addPhase(log, 1, 'Junkie');
     addAction(
       log,
       1,
-      'Junkie',
+      'Night',
       'on_drug:Dorfmatratze:1',
       'Sina',
       [{ kind: 'pull', anchor: 'self' }],
@@ -394,11 +388,10 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
       [{ kind: 'link', rel: 'lover', mode: 'symmetric' }],
       ['GA', 'P1'],
     );
-    addPhase(log, 1, 'Junkie');
     addAction(
       log,
       1,
-      'Junkie',
+      'Night',
       'on_drug:Amor:1',
       'GA',
       [{ kind: 'link', rel: 'lover', mode: 'symmetric' }],
@@ -427,14 +420,12 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
       A: ['Dorfbewohner'],
     });
     addPhase(logWithDrug, 1, 'Night');
-    addPhase(logWithDrug, 1, 'Junkie');
     addPhase(logWithDrug, 1, 'Dawn');
     addPhase(logWithDrug, 1, 'Day');
     addPhase(logWithDrug, 1, 'Vote');
-    addPhase(logWithDrug, 1, 'PostVote');
+    addPhase(logWithDrug, 1, 'Nightfall');
     addPhase(logWithDrug, 2, 'Night');
     addAction(logWithDrug, 2, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['G']);
-    addPhase(logWithDrug, 2, 'Junkie');
     addPhase(logWithDrug, 2, 'Dawn');
     addPhase(logWithDrug, 2, 'Day');
     addPhase(logWithDrug, 2, 'Vote');
@@ -459,7 +450,6 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     });
     addPhase(log, 1, 'Night');
     addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Inq']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
 
@@ -492,7 +482,6 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     });
     addPhase(log, 1, 'Night');
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
 
     const r1 = evaluateWithCache(log, ir, cache);
@@ -550,8 +539,7 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addAction(log, 1, 'Night', 'guard_protect', 'Tom', [eff('GuardSchutz')], ['Sabrina']);
     addAction(log, 1, 'Night', 'seer_check', 'Esther', [eff('SeherLinse')], ['Paulina']);
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Sabrina']);
-    addPhase(log, 1, 'Junkie');
-    addAction(log, 1, 'Junkie', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['Dealer'], 'JunkieWolf');
+    addAction(log, 1, 'Night', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['Dealer'], 'JunkieWolf');
     addPhase(log, 1, 'Dawn');
 
     const res = evaluateLog(log, ir);
@@ -587,7 +575,6 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addAction(log, 1, 'Night', 'witch_heal', 'Sabrina', [eff('Heiltrank')], ['Paulina']);
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
     addAction(log, 1, 'Night', 'witch_poison', 'Sabrina', [eff('Gifttrank')], ['Tim']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
 
     const res = evaluateLog(log, ir);
@@ -604,11 +591,10 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     });
     addPhase(log, 1, 'Night');
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Dealer']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
+    addPhase(log, 1, 'Nightfall');
     addPhase(log, 2, 'Night');
 
     const resNight2 = evaluateLog(log, ir);
@@ -678,7 +664,6 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     });
     addPhase(log, 1, 'Night');
     addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Inq']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
@@ -716,7 +701,6 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     const wolfLog = setupBasePlayers({ Prinz: ['Prinz'], Wolf: ['Werwolf'] });
     addPhase(wolfLog, 1, 'Night');
     addAction(wolfLog, 1, 'Night', 'pack_hunt', 'Wolf', [eff('Wolfsbiss')], ['Prinz']);
-    addPhase(wolfLog, 1, 'Junkie');
     addPhase(wolfLog, 1, 'Dawn');
     expect(evaluateLog(wolfLog, ir).players.find((p) => p.playerId === 'Prinz')?.alive).toBe(false);
   });
@@ -775,7 +759,6 @@ role Schütze joins Village {
     addPhase(log, 1, 'Night');
     addAction(log, 1, 'Night', 'pack_hunt', 'Wolf', [eff('Wolfsbiss')], ['Opa']);
     addAction(log, 1, 'Night', 'shoot_silver', 'JägerX', [eff('Silberpfeil')], ['Vamp']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
 
     const d1 = evaluateLog(log, customIr);
@@ -786,12 +769,11 @@ role Schütze joins Village {
     // Meanwhile Silberpfeil on Gerettet with Heiltrank -> Heiltrank (core rule on NachtAngriff) STILL blocks Silberpfeil!
     addPhase(log, 1, 'Day');
     addPhase(log, 1, 'Vote');
-    addPhase(log, 1, 'PostVote');
+    addPhase(log, 1, 'Nightfall');
     addPhase(log, 2, 'Night');
     addAction(log, 2, 'Night', 'pack_hunt', 'Wolf', [eff('Wolfsbiss')], ['Opa']);
     addAction(log, 2, 'Night', 'shoot_silver', 'JägerX', [eff('Silberpfeil')], ['Gerettet']);
     addAction(log, 2, 'Night', 'witch_heal', 'Sabrina', [eff('Heiltrank')], ['Gerettet']);
-    addPhase(log, 2, 'Junkie');
     addPhase(log, 2, 'Dawn');
 
     const d2 = evaluateLog(log, customIr);
@@ -825,7 +807,6 @@ role Schütze joins Village {
 
     // Healing house V saves visitor D!
     addAction(log, 1, 'Night', 'witch_heal', 'H', [eff('Heiltrank')], ['V']);
-    addPhase(log, 1, 'Junkie');
     addPhase(log, 1, 'Dawn');
     const dawnRes = evaluateLog(log, ir);
     expect(dawnRes.players.find((p) => p.playerId === 'D')?.alive).toBe(true);

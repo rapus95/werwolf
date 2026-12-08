@@ -40,6 +40,7 @@ import {
   selectPrompt,
   setDmView,
   setSeatGroupRotation,
+  skipCurrentPrompt,
   startGame,
   startNewRoundKeepTable,
   toggleCallDeadRoles,
@@ -49,7 +50,6 @@ import {
   undoLastFact,
   undoLayoutChange,
   ungroupSeatGroup,
-  willJunkieHavePrompts,
 } from '../src/store/gameStore.ts';
 import {
   buildTimelineNodes,
@@ -159,11 +159,10 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = toggleTargetSelection(s, 'Inq', 1);
     s = commitCurrentPrompt(s);
 
-    // Smart-skip empty Junkie (passive Inquisitor GrantPhaseMod still fires!), Dawn -> Day -> Vote
-    expect(willJunkieHavePrompts(s)).toBe(false);
+    // Advance Night -> Dawn directly (no separate Junkie phase), Day -> Vote
     s = advancePhase(s);
     expect(s.evaluation.currentPhase.stage).toBe('Dawn');
-    // Atomic Undo of skipped Night -> Dawn goes straight back to Night 1
+    // Undo of Night -> Dawn goes straight back to Night 1
     const backToNight = undoLastFact(s);
     expect(backToNight.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
 
@@ -183,12 +182,12 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(p1?.alive).toBe(true);
     expect(p1?.tags).toContain('Prinz-enthüllt');
 
-    // Turn 2: lynch Prinz again -> dies & advances to PostVote
+    // Turn 2: lynch Prinz again -> dies & advances to Nightfall
     s = toggleLynchTarget(s, 'P');
     s = commitLynchVotes(s);
     const p2 = s.evaluation.players.find((p) => p.playerId === 'P');
     expect(p2?.alive).toBe(false);
-    expect(s.evaluation.currentPhase.stage).toBe('PostVote');
+    expect(s.evaluation.currentPhase.stage).toBe('Nightfall');
   });
 
   it('restores persisted config and supports pure seat list reordering and clearing', () => {
@@ -310,6 +309,12 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = commitCurrentPrompt(s);
     expect(s.evaluation.players.find((p) => p.playerId === 'E')?.roles).toEqual(['Prinz']);
     expect(s.scheduledPrompts.some((p) => p.promptId === 'reveal_Prinz')).toBe(false);
+
+    // 5. Delegated on_drug(Werwolf) appears automatically at end of Night 1 because C was drugged!
+    active = getActivePrompt(s)!;
+    expect(active.promptId).toBe('on_drug:Werwolf:1');
+    expect(active.actorId).toBe('C');
+    s = skipCurrentPrompt(s);
     expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
   });
 
@@ -650,11 +655,11 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = selectOrAutoCommitTarget(s, 'Wolf');
     expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
 
-    // Advance Night 1 -> Dawn 1 -> Day 1 -> Vote 1 (no lynch -> PostVote 1) -> Night 2
-    s = advancePhase(s); // Night -> Dawn (empty Junkie skipped)
+    // Advance Night 1 -> Dawn 1 -> Day 1 -> Vote 1 (no lynch -> Nightfall 1) -> Night 2
+    s = advancePhase(s); // Night -> Dawn
     s = advancePhase(s); // Day 1
     s = advancePhase(s); // Vote 1
-    s = commitLynchVotes(s, []); // PostVote 1
+    s = commitLynchVotes(s, []); // Nightfall 1
     s = advancePhase(s); // Night 2
     expect(s.evaluation.currentPhase).toEqual({ day: 2, stage: 'Night' });
 
@@ -697,5 +702,71 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
     expect(s.log.some((f) => f.id === night2SeerFact.id)).toBe(false);
     expect(exitTimeTravel(s).timeTravelFactId).toBeNull();
+  });
+
+  it('delegates active on_drug prompt directly at end of Night and normalizes legacy Junkie/PostVote logs', () => {
+    let s = createInitialStore();
+    s = addPlayer(s, 'Dealer');
+    s = assignRole(s, 'Dealer', 'Drogendealer');
+    s = addPlayer(s, 'Wolf');
+    s = assignRole(s, 'Wolf', 'Werwolf');
+    s = addPlayer(s, 'Bauer');
+    s = assignRole(s, 'Bauer', 'Dorfbewohner');
+    s = addPlayer(s, 'Opfer');
+    s = assignRole(s, 'Opfer', 'Dorfbewohner');
+
+    s = startGame(s);
+    s = selectOrAutoCommitTarget(s, 'Wolf'); // Dealer drugs Wolf
+    s = selectOrAutoCommitTarget(s, 'Bauer'); // Wolf pack hunt attacks Bauer
+
+    // Delegated on_drug(Werwolf) appears automatically at end of Night 1 without advancing phase!
+    const drugPrompt = getActivePrompt(s);
+    expect(drugPrompt?.promptId).toBe('on_drug:Werwolf:1');
+    s = selectOrAutoCommitTarget(s, 'Opfer');
+    expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
+
+    s = advancePhase(s); // Directly to Dawn 1
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(s.evaluation.players.find((p) => p.playerId === 'Bauer')?.alive).toBe(false);
+    expect(s.evaluation.players.find((p) => p.playerId === 'Opfer')?.alive).toBe(false);
+
+    // Legacy Junkie & PostVote log normalization on createInitialStore
+    const legacyRaw = [
+      { id: 'f_1', seq: 1, kind: 'PlayerAdded', playerId: 'Dealer', name: 'Dealer', seatIndex: 0 },
+      { id: 'f_2', seq: 2, kind: 'RoleAssigned', playerId: 'Dealer', roleId: 'Drogendealer' },
+      { id: 'f_3', seq: 3, kind: 'PlayerAdded', playerId: 'Wolf', name: 'Wolf', seatIndex: 1 },
+      { id: 'f_4', seq: 4, kind: 'RoleAssigned', playerId: 'Wolf', roleId: 'Werwolf' },
+      { id: 'f_5', seq: 5, kind: 'PlayerAdded', playerId: 'Dorfi', name: 'Dorfi', seatIndex: 2 },
+      { id: 'f_6', seq: 6, kind: 'RoleAssigned', playerId: 'Dorfi', roleId: 'Dorfbewohner' },
+      { id: 'f_7', seq: 7, kind: 'PhaseReached', at: { day: 1, stage: 'Night' } },
+      { id: 'f_8', seq: 8, kind: 'PhaseReached', at: { day: 1, stage: 'Junkie' } },
+      {
+        id: 'f_9',
+        seq: 9,
+        kind: 'ActionLogged',
+        at: { day: 1, stage: 'Junkie' },
+        promptId: 'on_drug:Werwolf:1',
+        actorId: 'Wolf',
+        effectType: 'Wolfsbiss',
+        emits: [{ kind: 'effect', effectType: 'Wolfsbiss' }],
+        targetIds: ['Dorfi'],
+      },
+      { id: 'f_10', seq: 10, kind: 'PhaseReached', at: { day: 1, stage: 'Dawn' } },
+      { id: 'f_11', seq: 11, kind: 'PhaseReached', at: { day: 1, stage: 'Day' } },
+      { id: 'f_12', seq: 12, kind: 'PhaseReached', at: { day: 1, stage: 'Vote' } },
+      { id: 'f_13', seq: 13, kind: 'PhaseReached', at: { day: 1, stage: 'PostVote' } },
+    ] as unknown as Parameters<typeof createInitialStore>[0];
+
+    const migrated = createInitialStore(legacyRaw);
+    expect(migrated.log.some((f) => f.kind === 'PhaseReached' && (f.at.stage as string) === 'Junkie')).toBe(
+      false,
+    );
+    expect(migrated.log.find((f) => f.id === 'f_9')?.kind).toBe('ActionLogged');
+    const migratedAction = migrated.log.find((f) => f.id === 'f_9');
+    if (migratedAction && 'at' in migratedAction) {
+      expect(migratedAction.at.stage).toBe('Night');
+    }
+    expect(migrated.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
+    expect(migrated.evaluation.players.find((p) => p.playerId === 'Dorfi')?.alive).toBe(false);
   });
 });

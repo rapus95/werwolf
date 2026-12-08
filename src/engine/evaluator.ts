@@ -6,7 +6,7 @@ import {
   buildNightEdge,
   computeNightPositions,
   createDatalogState,
-  dispatchJunkieEffects,
+  dispatchDrugEffects,
   executeStratum4DeathsAndCascades,
   expandCycleClaimsAndDefenses,
   findHouseOfPlayer,
@@ -52,7 +52,6 @@ export function evaluateLog(
 
   let currentPhase: PhaseTime = { day: 0, stage: 'Day' };
   let nightActionsBuffer: LoggedActionEntry[] = [];
-  let junkieActionsBuffer: LoggedActionEntry[] = [];
   let currentHouseOccupancy: Record<string, string[]> = {};
   let currentNightEdges: NightEdge[] = [];
   let reactivePrompts: ScheduledPrompt[] = [];
@@ -72,13 +71,11 @@ export function evaluateLog(
     if (expandedDays.has(day)) return;
     expandedDays.add(day);
 
-    // Ensure non-prompt drug outcomes (VoteQuota, Buffs, GrantDefense, Announce) ran once
-    dispatchJunkieEffects(db, ir, day, drugsDispatchedDays);
-
-    const allCycleActions = [...nightActionsBuffer, ...junkieActionsBuffer];
+    // Ensure non-prompt drug outcomes (VoteQuota, Buffs, GrantDefense, Announce) run before Dawn resolution
+    dispatchDrugEffects(db, ir, day, drugsDispatchedDays);
 
     // Linear Step 1: Positions (all Moves -> all Pulls, written once to provenance)
-    const finalOcc = computeNightPositions(db, day, allCycleActions, true);
+    const finalOcc = computeNightPositions(db, day, nightActionsBuffer, true);
     currentHouseOccupancy = finalOcc;
     currentNightEdges = [];
 
@@ -87,7 +84,7 @@ export function evaluateLog(
       db,
       ir,
       day,
-      allCycleActions,
+      nightActionsBuffer,
       finalOcc,
       reportOut.emptyMisses,
       currentNightEdges,
@@ -184,7 +181,6 @@ export function evaluateLog(
 
         if (fact.at.stage === 'Night') {
           nightActionsBuffer = [];
-          junkieActionsBuffer = [];
           currentNightEdges = [];
           currentHouseOccupancy = {};
           for (const p of Array.from(db.playersMap.values()).sort(
@@ -192,8 +188,6 @@ export function evaluateLog(
           )) {
             currentHouseOccupancy[p.playerId] = p.alive ? [p.playerId] : [];
           }
-        } else if (fact.at.stage === 'Junkie') {
-          dispatchJunkieEffects(db, ir, fact.at.day, drugsDispatchedDays);
         } else if (fact.at.stage === 'Dawn') {
           const report = {
             deaths: [],
@@ -209,7 +203,7 @@ export function evaluateLog(
           );
           executeStratum4DeathsAndCascades(db, ir, fact.at, dueDawn, log, reactivePrompts, report);
           phaseReports.push({ at: fact.at, ...report });
-        } else if (fact.at.stage === 'PostVote') {
+        } else if (fact.at.stage === 'Nightfall') {
           const report = {
             deaths: [],
             saved: [],
@@ -217,16 +211,16 @@ export function evaluateLog(
             announcements: [],
             winAlerts: [],
           };
-          const duePost = db.claims.filter(
-            (c) => c.originDay === fact.at.day && c.dueStage === 'PostVote' && !c.resolved,
+          const dueNightfall = db.claims.filter(
+            (c) => c.originDay === fact.at.day && c.dueStage === 'Nightfall' && !c.resolved,
           );
-          executeStratum4DeathsAndCascades(db, ir, fact.at, duePost, log, reactivePrompts, report);
+          executeStratum4DeathsAndCascades(db, ir, fact.at, dueNightfall, log, reactivePrompts, report);
           phaseReports.push({ at: fact.at, ...report });
         }
         break;
       }
       case 'ActionLogged': {
-        // Immediate relation & drug Stratum-0 effects when logged in Night/Junkie
+        // Immediate relation & drug Stratum-0 effects when logged in Night
         if (!fact.skipped && fact.targetIds.length > 0) {
           for (const em of fact.emits) {
             if (em.kind === 'drug') {
@@ -279,8 +273,6 @@ export function evaluateLog(
 
         if (fact.at.stage === 'Night') {
           nightActionsBuffer.push({ fact, nodeId: factNodeId });
-        } else if (fact.at.stage === 'Junkie') {
-          junkieActionsBuffer.push({ fact, nodeId: factNodeId });
         } else if (!fact.skipped && fact.targetIds.length > 0) {
           // Day / Dawn reactive multi-emit execution
           const targetId = fact.targetIds[0]!;
@@ -337,7 +329,7 @@ export function evaluateLog(
               immediateClaims.push({
                 id: `imm_${fact.id}_${em.effectType}`,
                 originDay: fact.at.day,
-                dueStage: fact.at.stage as 'Dawn' | 'Day' | 'Vote' | 'PostVote',
+                dueStage: fact.at.stage as 'Dawn' | 'Day' | 'Vote' | 'Nightfall',
                 kind: em.effectType,
                 sourcePlayerId: fact.actorId,
                 targetPlayerId: targetId,
@@ -488,12 +480,11 @@ export function evaluateLog(
     }
   }
 
-  // Live preview of Night/Junkie positions, Info inspections & SVG edges WITHOUT polluting provenance
-  if ((currentPhase.stage === 'Night' || currentPhase.stage === 'Junkie') && currentPhase.day > 0) {
-    const combined = [...nightActionsBuffer, ...junkieActionsBuffer];
-    currentHouseOccupancy = computeNightPositions(db, currentPhase.day, combined, false);
+  // Live preview of Night positions, Info inspections & SVG edges WITHOUT polluting provenance
+  if (currentPhase.stage === 'Night' && currentPhase.day > 0) {
+    currentHouseOccupancy = computeNightPositions(db, currentPhase.day, nightActionsBuffer, false);
 
-    for (const e of combined) {
+    for (const e of nightActionsBuffer) {
       const f = e.fact;
       if (f.skipped || f.targetIds.length === 0) continue;
       for (const em of f.emits) {
@@ -524,7 +515,7 @@ export function evaluateLog(
       }
     }
 
-    currentNightEdges = combined
+    currentNightEdges = nightActionsBuffer
       .filter((e) => !e.fact.skipped && e.fact.targetIds.length > 0)
       .map((e) => buildNightEdge(db, ir, currentHouseOccupancy, e.fact));
   }
@@ -614,25 +605,16 @@ export function evaluateSpeculativeNight(
   ir: CompiledProgram,
 ): EvaluationResult {
   const current = evaluateLog(log, ir);
-  if (current.currentPhase.stage !== 'Night' && current.currentPhase.stage !== 'Junkie') {
+  if (current.currentPhase.stage !== 'Night') {
     return current;
   }
-  const virtualFacts: GroundFact[] = [];
-  if (current.currentPhase.stage === 'Night') {
-    virtualFacts.push({
-      id: '__speculative_junkie__',
-      seq: log.length + 1,
-      kind: 'PhaseReached',
-      at: { day: current.currentPhase.day, stage: 'Junkie' },
-    });
-  }
-  virtualFacts.push({
+  const virtualDawn: GroundFact = {
     id: '__speculative_dawn__',
-    seq: log.length + 2,
+    seq: log.length + 1,
     kind: 'PhaseReached',
     at: { day: current.currentPhase.day, stage: 'Dawn' },
-  });
-  return evaluateLog([...log, ...virtualFacts], ir);
+  };
+  return evaluateLog([...log, virtualDawn], ir);
 }
 
 export function sliceProvenanceForPlayer(

@@ -95,7 +95,7 @@ role Drogendealer joins Village {
 role Vampir joins Vampires {
   intrinsic_defense: VampirImmunität
 
-  on Vampirbiss => defer(PostVote)
+  on Vampirbiss => defer(Nightfall)
 }
 
 role WeißerWolf joins Wolves {

@@ -45,20 +45,18 @@ export type TimeTravelContext = {
 
 const STAGE_ICON: Readonly<Record<string, string>> = {
   Night: '🌙',
-  Junkie: '💊',
   Dawn: '🌅',
   Day: '☀️',
   Vote: '⚖️',
-  PostVote: '🩸',
+  Nightfall: '🌆',
 };
 
 const STAGE_NAME: Readonly<Record<string, string>> = {
   Night: 'Nacht',
-  Junkie: 'Junkie',
   Dawn: 'Morgengrauen',
   Day: 'Tag',
   Vote: 'Abstimmung',
-  PostVote: 'Nach Abstimmung',
+  Nightfall: 'Abenddämmerung',
 };
 
 export function findAssignBlockStart(log: readonly GroundFact[], assignIdx: number): number {
@@ -274,15 +272,6 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
     const isAfterTT = ttIndex >= 0 && i > ttIndex;
 
     if (f.kind === 'PhaseReached') {
-      const nextFact = log[i + 1];
-      if (
-        f.at.stage === 'Junkie' &&
-        nextFact?.kind === 'PhaseReached' &&
-        nextFact.at.stage === 'Dawn' &&
-        nextFact.at.day === f.at.day
-      ) {
-        continue;
-      }
       const pIcon = STAGE_ICON[f.at.stage] ?? '•';
       const pName = STAGE_NAME[f.at.stage] ?? f.at.stage;
       nodes.push({
@@ -387,11 +376,10 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
 export function phaseBeforeOrEqual(a: PhaseTime, b: PhaseTime): boolean {
   const order: Readonly<Record<PhaseTime['stage'], number>> = {
     Night: 0,
-    Junkie: 1,
-    Dawn: 2,
-    Day: 3,
-    Vote: 4,
-    PostVote: 5,
+    Dawn: 1,
+    Day: 2,
+    Vote: 3,
+    Nightfall: 4,
   };
   if (a.day !== b.day) return a.day < b.day;
   return order[a.stage] <= order[b.stage];
