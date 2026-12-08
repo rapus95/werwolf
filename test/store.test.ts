@@ -12,9 +12,11 @@ import {
   computeGroupSeatWorldPositions,
   createInitialStore,
   decrementDeckSlot,
+  deleteFactById,
   getActivePrompt,
   getPlayerDisplayName,
   incrementDeckSlot,
+  isFactDeletableInLog,
   joinSeatGroup,
   loadFreiburgDeckPreset,
   matchSeatsToDeckCount,
@@ -435,5 +437,59 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     fresh = resetSeatsToCircle(fresh);
     expect(fresh.roomLayout.customPositioned).toBe(false);
     expect(fresh.roomLayout.groups.every((g) => g.seatIds.length === 1)).toBe(true);
+  });
+
+  it('restricts arbitrary log deletion to gameplay facts and atomically removes paired RoleAssigned on Assign deletion', () => {
+    let s = createInitialStore();
+    s = addRoleFromCatalog(s, 'Drogendealer');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Hexe');
+    s = addSeat(s);
+    s = addSeat(s);
+    s = addSeat(s);
+    s = renamePlayer(s, 'seat_1', 'Alex');
+    s = startGame(s);
+
+    // Assign seat_1 as Drogendealer and log give_drugs
+    s = toggleTargetSelection(s, 'seat_1', 1);
+    s = commitCurrentPrompt(s);
+    s = toggleTargetSelection(s, 'seat_2', 1);
+    s = commitCurrentPrompt(s);
+
+    const playerAdded = s.log.find((f) => f.kind === 'PlayerAdded')!;
+    const playerRenamed = s.log.find((f) => f.kind === 'PlayerRenamed')!;
+    const phaseReached = s.log.find((f) => f.kind === 'PhaseReached')!;
+    const assignAction = s.log.find(
+      (f) => f.kind === 'ActionLogged' && f.actorId === '__assign__',
+    )!;
+    const drugAction = s.log.find(
+      (f) => f.kind === 'ActionLogged' && f.promptId === 'give_drugs',
+    )!;
+
+    expect(isFactDeletableInLog(playerAdded)).toBe(false);
+    expect(isFactDeletableInLog(playerRenamed)).toBe(false);
+    expect(isFactDeletableInLog(phaseReached)).toBe(false);
+    expect(isFactDeletableInLog(assignAction)).toBe(true);
+    expect(isFactDeletableInLog(drugAction)).toBe(true);
+
+    // Deleting structural facts is refused cleanly
+    const afterRefusedAdd = deleteFactById(s, playerAdded.id);
+    expect(afterRefusedAdd.log.length).toBe(s.log.length);
+    expect(afterRefusedAdd.evaluation.players.length).toBe(3);
+
+    const afterRefusedPhase = deleteFactById(s, phaseReached.id);
+    expect(afterRefusedPhase.log.length).toBe(s.log.length);
+    expect(afterRefusedPhase.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+
+    // Deleting give_drugs action works cleanly
+    const afterDelDrug = deleteFactById(s, drugAction.id);
+    expect(afterDelDrug.log.some((f) => f.id === drugAction.id)).toBe(false);
+    expect(getActivePrompt(afterDelDrug)?.promptId).toBe('give_drugs');
+
+    // Deleting Night-1 Assign action atomically removes paired RoleAssigned and reopens Assign prompt!
+    const afterDelAssign = deleteFactById(afterDelDrug, assignAction.id);
+    expect(afterDelAssign.log.some((f) => f.id === assignAction.id)).toBe(false);
+    expect(afterDelAssign.evaluation.players.find((p) => p.playerId === 'seat_1')?.roles).toEqual([]);
+    expect(getActivePrompt(afterDelAssign)?.promptId).toBe('assign:slot_Drogendealer');
   });
 });

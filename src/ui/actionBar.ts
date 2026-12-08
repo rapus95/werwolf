@@ -157,9 +157,13 @@ export function renderActionBar(
             </div>
             ${
               players.length > 0
-                ? totalDeckCards === players.length
-                  ? `<div class="deck-match-ok">✓ Passend zum Sitzplan (${totalDeckCards}/${players.length} Plätze)</div>`
-                  : `<p class="muted small">Sitzplan: <strong>${players.length} Plätze</strong> · Gewählt: <strong>${totalDeckCards} Karten</strong></p>`
+                ? `<div class="deck-match-bar ${totalDeckCards === players.length ? 'is-match' : ''}">
+                    ${
+                      totalDeckCards === players.length
+                        ? `✓ Passend zum Sitzplan (${totalDeckCards}/${players.length} Plätze)`
+                        : `Sitzplan: <strong>${players.length} Plätze</strong> · Gewählt: <strong>${totalDeckCards} Karten</strong>`
+                    }
+                  </div>`
                 : ''
             }
             <div class="btn-row">
@@ -215,25 +219,26 @@ export function renderActionBar(
                       class="btn btn-primary counter-btn"
                       id="inc-seat-btn"
                       aria-label="Neuen Platz hinzufügen">+</button>
-              ${
-                !hasStarted && totalDeckCards > 0 && players.length !== totalDeckCards
-                  ? `<button type="button" class="btn btn-secondary btn-sm" id="match-deck-seats-btn">= Deck (${totalDeckCards})</button>`
-                  : ''
-              }
-              ${
-                !hasStarted && players.length > 0
-                  ? `<button type="button" class="btn btn-ghost btn-sm" id="clear-seats-btn">Leeren</button>`
-                  : ''
-              }
             </div>
 
-            ${
-              players.length > 0
-                ? `<div class="btn-row">
-                    <button type="button" class="btn btn-secondary btn-sm" id="reset-seats-circle-btn">↺ Als Kreis anordnen</button>
-                  </div>`
-                : ''
-            }
+            <div class="seat-util-row">
+              <button type="button"
+                      class="btn btn-secondary btn-sm"
+                      id="reset-seats-circle-btn"
+                      ${players.length === 0 ? 'disabled' : ''}>↺ Als Kreis</button>
+              ${
+                !hasStarted && totalDeckCards > 0
+                  ? `<button type="button"
+                             class="btn btn-secondary btn-sm"
+                             id="match-deck-seats-btn"
+                             ${players.length === totalDeckCards ? 'disabled' : ''}>= Deck (${totalDeckCards})</button>`
+                  : ''
+              }
+              <button type="button"
+                      class="btn btn-ghost btn-sm"
+                      id="clear-seats-btn"
+                      ${players.length === 0 || hasStarted ? 'disabled' : ''}>Leeren</button>
+            </div>
 
             ${
               selectedGroup

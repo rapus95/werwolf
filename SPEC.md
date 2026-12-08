@@ -1,4 +1,4 @@
-# Werwolf DM — Architektur- & DSL-Spezifikation (v0.6.3)
+# Werwolf DM — Architektur- & DSL-Spezifikation (v0.6.4)
 
 **Werwolf DM** ist eine lokale, offline-fähige PWA als Spielleiter-Assistent (DM-Assistent) für Werwolf- und Social-Deduction-Runden im Sitzkreis.
 

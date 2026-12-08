@@ -1576,16 +1576,51 @@ export function undoLastFact(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     log: state.log.slice(0, cutIdx),
+    activePromptKey: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     lastNotice: 'Letzte Eingabe rückgängig gemacht.',
   });
 }
 
+export function isFactDeletableInLog(fact: GroundFact): boolean {
+  return (
+    fact.kind === 'ActionLogged' ||
+    fact.kind === 'Lynched' ||
+    fact.kind === 'DMOverride' ||
+    fact.kind === 'RoleAssigned' ||
+    fact.kind === 'RoleRemoved'
+  );
+}
+
 export function deleteFactById(state: StoreState, factId: string): StoreState {
+  const idx = state.log.findIndex((f) => f.id === factId);
+  if (idx < 0) return state;
+  const target = state.log[idx]!;
+  if (!isFactDeletableInLog(target)) {
+    return {
+      ...state,
+      lastNotice: 'Struktur-Einträge (Plätze/Phasen) bitte im Sitzplan oder über ↩ Undo ändern.',
+    };
+  }
+
+  const removeIndices = new Set<number>([idx]);
+  if (target.kind === 'ActionLogged' && target.actorId === '__assign__') {
+    const assignedTargets = new Set(target.targetIds);
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      const prev = state.log[i]!;
+      if (prev.kind === 'RoleAssigned' && assignedTargets.has(prev.playerId)) {
+        removeIndices.add(i);
+      } else {
+        break;
+      }
+    }
+  }
+
   return recomputeStore({
     ...state,
-    log: state.log.filter((f) => f.id !== factId),
+    log: state.log.filter((_, i) => !removeIndices.has(i)),
+    activePromptKey: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     lastNotice: 'Protokoll-Eintrag entfernt & Spielzustand neu berechnet.',
