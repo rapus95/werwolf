@@ -5,7 +5,7 @@ Lokale, offline-fähige **Spielleiter-PWA** für Werwolf und andere Social-Deduc
 ## Kernfunktionen
 
 - **3 DM-Phasen (`1. Sitzplan` → `2. Rollen` → `3. Spiel`):**
-  - **1. Sitzplan:** Plätze per `+/−` ohne Namenszwang anlegen (`#1..#N`), jederzeit umbenennen und frei anordnen: ein Sitz = Stuhl, Sitz auf Sitz ziehen = ausgerichtetes **Sofa** (mit Live-Einfüge-Signal), herausziehen = Sofa schrumpft automatisch, Sofa-Rahmen drehen (`45°`) oder gemeinsam verschieben.
+  - **1. Sitzplan:** Plätze per `+/−` ohne Namenszwang anlegen (`#1..#N`), jederzeit umbenennen und frei anordnen: ein Sitz = Stuhl, Sitz auf Sitz ziehen = ausgerichtetes **Sofa** (mit Live-Einfüge-Signal), herausziehen = Sofa schrumpft automatisch, Sofa-Rahmen per `↻`-Griff drehen oder gemeinsam verschieben.
   - **2. Rollen (ohne Raumansicht):** Einheitliche Liste aus Katalog (`0×`, ausgegraut) + aktivem Deck nach `.werwolf`-`wake_order` inkl. Deck-vs.-Plätze-Abgleich; `Tap`/`Swipe-Rechts` (`+1`), `Swipe-Links` (`−1`), `☰`-Drag-Handle (Rand = Sortieren, Mitte = Kombi mergen).
   - **3. Spiel:** Verlustfreier Phasenwechsel (`1 ↔ 2 ↔ 3`), geführter Nacht-1-Ablauf (`Assign → Play` pro aktivem Slot in gewählter Reihenfolge), Nacht-, Junkie-, Tag- und sequenzielle Abstimmungsrunden.
 - **Kausales Backtracking & Diagramm-Spotlight:** Antippen einer Person verfolgt exakt deren kausale Elternkette zurück, dockt den Inspektor nicht-blockierend daneben an und blendet unbeteiligte Pfeile auf ~7 % Transparenz aus.

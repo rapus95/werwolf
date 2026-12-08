@@ -22,7 +22,7 @@ export type CircleCallbacks = {
   ) => void;
   readonly onMoveSeatToFreeSpace: (playerId: string, x: number, y: number) => void;
   readonly onMoveSeatGroup: (groupId: string, x: number, y: number) => void;
-  readonly onRotateSeatGroup: (groupId: string) => void;
+  readonly onSetSeatGroupRotation: (groupId: string, degrees: number) => void;
   readonly onSelectSeatGroup: (groupId: string | null) => void;
   readonly onDropSlotOnPlayer: (playerId: string, slotId: string) => void;
   readonly onSpatialDrop: (targetId: string, commitImmediately: boolean) => void;
@@ -188,11 +188,13 @@ export function renderCircleSvg(
             <rect x="${-boxW / 2 + 8}" y="${-boxH / 2 - 2}" width="${boxW - 16}" height="8" rx="4" fill="#334155" />
             <text x="${-boxW / 2 + 12}" y="${boxH / 2 - 4}" fill="#94a3b8" font-size="8.5" font-weight="700">${g.seatIds.length}er-Sofa</text>
             ${
-              isSel
-                ? `<g class="sofa-rotate-btn" data-rotate-group="${escapeXml(g.id)}" transform="translate(${boxW / 2 - 12}, ${-boxH / 2 + 8})" style="cursor: pointer;">
-                    <circle r="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2" />
-                    <text x="0" y="3.5" text-anchor="middle" fill="#e0f2fe" font-size="10" font-weight="700">↻</text>
-                  </g>`
+              isSeatEdit
+                ? `<line x1="0" y1="${-boxH / 2 - 4}" x2="0" y2="${-boxH / 2 - 14}" stroke="${stroke}" stroke-width="1.8" />
+                   <g class="sofa-rotate-handle" data-rotate-handle="${escapeXml(g.id)}" transform="translate(0, ${-boxH / 2 - 20})" style="cursor: grab; touch-action: none;">
+                     <circle r="18" fill="transparent" />
+                     <circle class="handle-knob" r="10.5" fill="#0f172a" stroke="${isSel ? '#38bdf8' : '#94a3b8'}" stroke-width="1.6" />
+                     <text x="0" y="3.5" text-anchor="middle" fill="#e0f2fe" font-size="10.5" font-weight="700">↻</text>
+                   </g>`
                 : ''
             }
           </g>
@@ -411,17 +413,80 @@ export function renderCircleSvg(
     });
   });
 
-  svg.querySelectorAll<SVGGElement>('[data-rotate-group]').forEach((btn) => {
-    btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const gId = btn.dataset.rotateGroup;
-      if (gId) cb.onRotateSeatGroup(gId);
-    });
-  });
-
-  // Sofa group drag & tap (Phase 2 only)
+  // Direct SVG rotate drag handle (Phase 1 Sitzplan)
   if (isSeatEdit) {
+    svg.querySelectorAll<SVGGElement>('[data-rotate-handle]').forEach((handleEl) => {
+      const groupId = handleEl.dataset.rotateHandle;
+      if (!groupId) return;
+      const groupObj = state.roomLayout.groups.find((g) => g.id === groupId);
+      const groupEl = handleEl.closest<SVGGElement>('.sofa-group');
+      if (!groupObj || !groupEl) return;
+
+      handleEl.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+
+        const origX = groupObj.x;
+        const origY = groupObj.y;
+        const origRot = groupObj.rotation;
+        const n = groupObj.seatIds.length;
+        const memberEls = groupObj.seatIds
+          .map((sId, idx) => ({
+            el: svg.querySelector<SVGGElement>(
+              `.seat-node[data-player-id="${sId.replace(/["\\]/g, '\\$&')}"]`,
+            ),
+            idx,
+            origPt: posById.get(sId),
+          }))
+          .filter((m): m is { el: SVGGElement; idx: number; origPt: Point } => Boolean(m.el && m.origPt));
+
+        let curRot = origRot;
+
+        const onMove = (moveEv: PointerEvent): void => {
+          const curSvg = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
+          const rawDeg = (Math.atan2(curSvg.y - origY, curSvg.x - origX) * 180) / Math.PI + 90;
+          curRot = (Math.round((((rawDeg % 360) + 360) % 360) / 5) * 5) % 360;
+
+          groupEl.setAttribute('transform', `translate(${origX}, ${origY}) rotate(${curRot})`);
+          const rad = (curRot * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          for (const m of memberEls) {
+            const localX = (m.idx - (n - 1) / 2) * step;
+            const wx = Math.round(origX + localX * cos);
+            const wy = Math.round(origY + localX * sin);
+            m.el.setAttribute('transform', `translate(${wx}, ${wy})`);
+          }
+          if (hudSubEl) hudSubEl.textContent = `↻ Drehen: ${curRot}°`;
+        };
+
+        const cleanup = (): void => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          if (hudSubEl) hudSubEl.textContent = defaultHudSub;
+        };
+
+        const onUp = (): void => {
+          cleanup();
+          cb.onSetSeatGroupRotation(groupId, curRot);
+        };
+
+        const onCancel = (): void => {
+          cleanup();
+          groupEl.setAttribute('transform', `translate(${origX}, ${origY}) rotate(${origRot})`);
+          for (const m of memberEls) {
+            m.el.setAttribute('transform', `translate(${m.origPt.x}, ${m.origPt.y})`);
+          }
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+      });
+    });
+
     svg.querySelectorAll<SVGGElement>('.sofa-group').forEach((groupEl) => {
       const groupId = groupEl.dataset.groupId;
       if (!groupId) return;
@@ -430,7 +495,7 @@ export function renderCircleSvg(
 
       groupEl.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0) return;
-        if ((ev.target as Element)?.closest('[data-rotate-group]')) return;
+        if ((ev.target as Element)?.closest('[data-rotate-handle]')) return;
         ev.preventDefault();
         ev.stopPropagation();
 

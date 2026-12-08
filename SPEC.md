@@ -1,4 +1,4 @@
-# Werwolf DM — Architektur- & DSL-Spezifikation (v0.6.2)
+# Werwolf DM — Architektur- & DSL-Spezifikation (v0.6.3)
 
 **Werwolf DM** ist eine lokale, offline-fähige PWA als Spielleiter-Assistent (DM-Assistent) für Werwolf- und Social-Deduction-Runden im Sitzkreis.
 
@@ -17,7 +17,7 @@
    - **Striktes Backtracking & Diagramm-Spotlight:** `sliceProvenanceForPlayer` startet exakt bei den Ergebnis-Knoten einer Person; `getCausalSpotlightForPlayer` blendet alle nicht-kausalen Pfeile im Stuhlkreis auf ~7 % Transparenz ab.
    - **`.werwolf`-Aufwachreihenfolge (`wake_order`) & Smart-Merge-Skip:** Packs definieren `active` und `reveal_only` (`Jäger`, `Gerber`, `Inquisitor`, `Prinz` in Nacht 1). Kombi-Slots mit aktiver Nacht-1-Rolle überspringen den separaten Kennenlern-Aufruf automatisch.
    - **3 DM-Phasen & vereinigtes Rollen-Deck (ohne Zeilen-Buttons):**
-     - **Phase 1 (`1. Sitzplan`):** Plätze per `+/−` ohne Namenszwang (`#1..#N`), optional jederzeit umbenennbar (`PlayerRenamed`); Sitze starten auf dem Kreis, jeder einzelne Sitz ist ein Stuhl und lässt sich per Drag-and-Drop auf einen anderen Sitz zu einem ausgerichteten Sofa (`2er`, `3er`, …) mit Live-Einfüge-Markierung verbinden, frei verschieben, um `45°` drehen und durch Herausziehen wieder schrumpfen.
+     - **Phase 1 (`1. Sitzplan`):** Plätze per `+/−` ohne Namenszwang (`#1..#N`), optional jederzeit umbenennbar (`PlayerRenamed`); Sitze starten auf dem Kreis, jeder einzelne Sitz ist ein Stuhl und lässt sich per Drag-and-Drop auf einen anderen Sitz zu einem ausgerichteten Sofa (`2er`, `3er`, …) mit Live-Einfüge-Markierung verbinden, frei verschieben, per direktem `↻`-Drehgriff stufenlos (5°-Raster) drehen und durch Herausziehen wieder schrumpfen.
      - **Phase 2 (`2. Rollen`, ohne Raumansicht):** Alle `.werwolf`-Rollen stehen grau (`0×`) bis aktiv (`1×+`) in einer einzigen vertikalen Liste inkl. Vergleich gegen die aktuelle Sitzplan-Anzahl (`Passend zum Sitzplan`). `Tap`/`Swipe rechts` (`+1`), `Swipe links` (`−1`), `☰`-Handle (`touch-action: none`) am Rand = Sortieren (mit Auto-Scroll am Bildschirmrand), in der Mitte = Kombi mergen (auch `0×` auf `0×`, z. B. `Amor + Gerber`). Nicht-destruktiver Ansicht-Filter schiebt `0×`-Rollen nach unten, ohne die Default-`wake_order` zu verändern.
      - **Phase 3 (`3. Spiel`):** Jederzeit verlustfrei mit Phase 1 & 2 wechselbar; geführter Nacht-1-Ablauf (`Assign → Play` pro aktivem Deck-Slot in der gewählten Reihenfolge) sowie Nacht-/Junkie-/Tag-/Abstimmungs-Steuerung mit Outline-Statussitzen und farbcodierten Pfeilen.
 3. **Schlankes 1D/2D Multiple Dispatch in striktem UTF-8 (`.werwolf`):**

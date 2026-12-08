@@ -936,22 +936,32 @@ export function moveSeatGroup(
   };
 }
 
+export function setSeatGroupRotation(
+  state: StoreState,
+  groupId: string,
+  degrees: number,
+): StoreState {
+  const norm = ((Math.round(degrees) % 360) + 360) % 360;
+  return {
+    ...state,
+    roomLayout: {
+      groups: state.roomLayout.groups.map((g) =>
+        g.id === groupId ? { ...g, rotation: norm } : g,
+      ),
+      customPositioned: true,
+    },
+    selectedGroupId: groupId,
+  };
+}
+
 export function rotateSeatGroup(
   state: StoreState,
   groupId: string,
   deltaDeg = 45,
 ): StoreState {
-  return {
-    ...state,
-    roomLayout: {
-      groups: state.roomLayout.groups.map((g) =>
-        g.id === groupId
-          ? { ...g, rotation: (g.rotation + deltaDeg + 360) % 360 }
-          : g,
-      ),
-      customPositioned: true,
-    },
-  };
+  const cur = state.roomLayout.groups.find((g) => g.id === groupId);
+  if (!cur) return state;
+  return setSeatGroupRotation(state, groupId, cur.rotation + deltaDeg);
 }
 
 export function ungroupSeatGroup(state: StoreState, groupId: string): StoreState {

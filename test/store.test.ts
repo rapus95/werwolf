@@ -29,6 +29,7 @@ import {
   rotateSeatGroup,
   selectPrompt,
   setDmView,
+  setSeatGroupRotation,
   startGame,
   toggleCallDeadRoles,
   toggleLynchTarget,
@@ -335,12 +336,19 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
       'seat_3',
     ]);
 
-    // Rotate 90° -> aligns seats vertically with same X
-    s = rotateSeatGroup(s, grp1Id, 90);
+    // Set arbitrary angle via rotate handle (+ negative angle normalization) & 90° vertical alignment
+    s = setSeatGroupRotation(s, grp1Id, -35);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.rotation).toBe(325);
+    s = setSeatGroupRotation(s, grp1Id, 90);
     expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.rotation).toBe(90);
     const posRot = computeGroupSeatWorldPositions(s.roomLayout.groups, 3);
     expect(posRot['seat_1']!.x).toBe(posRot['seat_2']!.x);
     expect(posRot['seat_1']!.y).toBeLessThan(posRot['seat_2']!.y);
+
+    // Relative rotate helper still works cleanly
+    s = rotateSeatGroup(s, grp1Id, 45);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.rotation).toBe(135);
+    s = setSeatGroupRotation(s, grp1Id, 90);
 
     // Move entire sofa cleanly
     s = moveSeatGroup(s, grp1Id, 300, 220);

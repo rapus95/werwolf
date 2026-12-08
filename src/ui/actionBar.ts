@@ -32,7 +32,6 @@ export type ActionBarCallbacks = {
   readonly onMatchSeatsToDeck: () => void;
   readonly onRenamePlayer: (playerId: string, name: string) => void;
   readonly onResetSeatsToCircle: () => void;
-  readonly onRotateSeatGroup: (groupId: string) => void;
   readonly onUngroupSeatGroup: (groupId: string) => void;
   readonly onAddPlayer: (name: string) => void;
   readonly onRemovePlayer: (playerId: string) => void;
@@ -241,7 +240,6 @@ export function renderActionBar(
                 ? `<div class="furniture-selected-bar">
                     <span class="muted small">🛋️ <strong>${selectedGroup.seatIds.length}er-Sofa</strong> (${esc(selectedGroup.seatIds.map((id) => getPlayerDisplayName(players, id)).join(', '))} · ${selectedGroup.rotation}°)</span>
                     <div class="btn-row-compact">
-                      <button type="button" class="btn btn-secondary btn-sm" id="rotate-group-btn">↻ 45°</button>
                       <button type="button" class="btn btn-danger btn-sm" id="ungroup-btn">↺ Auflösen</button>
                     </div>
                   </div>`
@@ -249,7 +247,7 @@ export function renderActionBar(
             }
 
             <p class="muted small">
-              Sitz auf Sitz ziehen = <strong>Sofa</strong> (Einfüge-Position wird markiert) · Aus Sofa rausziehen = schrumpft · Sofa-Rahmen ziehen = gemeinsam verschieben. Namen sind optional.
+              Sitz auf Sitz ziehen = <strong>Sofa</strong> · Aus Sofa rausziehen = schrumpft · Rahmen ziehen = verschieben · <strong>↻-Griff ziehen</strong> = drehen.
             </p>
             ${
               players.length > 0
@@ -310,9 +308,6 @@ export function renderActionBar(
     container.querySelector('#match-deck-seats-btn')?.addEventListener('click', cb.onMatchSeatsToDeck);
     container.querySelector('#clear-seats-btn')?.addEventListener('click', cb.onClearSeats);
     container.querySelector('#reset-seats-circle-btn')?.addEventListener('click', cb.onResetSeatsToCircle);
-    container.querySelector('#rotate-group-btn')?.addEventListener('click', () => {
-      if (selectedGroup) cb.onRotateSeatGroup(selectedGroup.id);
-    });
     container.querySelector('#ungroup-btn')?.addEventListener('click', () => {
       if (selectedGroup) cb.onUngroupSeatGroup(selectedGroup.id);
     });

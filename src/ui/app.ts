@@ -39,10 +39,10 @@ import {
   reorderSeatPosition,
   resetGame,
   resetSeatsToCircle,
-  rotateSeatGroup,
   selectPrompt,
   selectSeatGroup,
   setDmView,
+  setSeatGroupRotation,
   setSetupStep,
   skipCurrentPrompt,
   startGame,
@@ -212,8 +212,6 @@ export function mountApp(root: HTMLElement): void {
         onRenamePlayer: (playerId: string, name: string) =>
           update(renamePlayer(state, playerId, name)),
         onResetSeatsToCircle: () => update(resetSeatsToCircle(state), { saveLog: false }),
-        onRotateSeatGroup: (groupId: string) =>
-          update(rotateSeatGroup(state, groupId, 45), { saveLog: false }),
         onUngroupSeatGroup: (groupId: string) =>
           update(ungroupSeatGroup(state, groupId), { saveLog: false }),
         onAddPlayer: (name: string) =>
@@ -340,8 +338,8 @@ export function mountApp(root: HTMLElement): void {
           onMoveSeatGroup: (groupId, x, y) => {
             update(moveSeatGroup(state, groupId, x, y), { saveLog: false });
           },
-          onRotateSeatGroup: (groupId) => {
-            update(rotateSeatGroup(state, groupId, 45), { saveLog: false });
+          onSetSeatGroupRotation: (groupId, degrees) => {
+            update(setSeatGroupRotation(state, groupId, degrees), { saveLog: false });
           },
           onSelectSeatGroup: (groupId) => {
             update(selectSeatGroup(state, groupId), { saveLog: false });

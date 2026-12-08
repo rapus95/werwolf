@@ -1252,6 +1252,19 @@ select {
   transition: stroke 0.12s ease, stroke-width 0.12s ease;
 }
 
+.sofa-rotate-handle:hover .handle-knob {
+  stroke: #38bdf8;
+}
+
+.sofa-rotate-handle:active {
+  cursor: grabbing;
+}
+
+.sofa-rotate-handle:active .handle-knob {
+  fill: #0c4a6e;
+  stroke: #38bdf8;
+}
+
 .seat-node.is-dragging-seat {
   opacity: 0.85;
   filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.55));
