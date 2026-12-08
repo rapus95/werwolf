@@ -16,7 +16,7 @@ import type {
 } from './ir.ts';
 import { parseWerwolf } from './parser.ts';
 
-export type PackSourceInput = {
+export type RulesetSourceInput = {
   readonly file: string;
   readonly source: string;
   readonly overrideBuiltinIfNoExtends?: boolean;
@@ -42,7 +42,7 @@ function validateEmits(
   }
 }
 
-export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgram {
+export function compileRulesets(sources: readonly RulesetSourceInput[]): CompiledProgram {
   const errors: DslDiagnostic[] = [];
   const parsedItems: {
     readonly ruleset: RulesetIR;
@@ -53,9 +53,9 @@ export function compilePacks(sources: readonly PackSourceInput[]): CompiledProgr
   sources.forEach((input, index) => {
     const parsed = parseWerwolf(input.source, input.file);
     errors.push(...parsed.errors);
-    if (parsed.pack) {
+    if (parsed.ruleset) {
       parsedItems.push({
-        ruleset: parsed.pack,
+        ruleset: parsed.ruleset,
         index,
         overrideBuiltinIfNoExtends: Boolean(input.overrideBuiltinIfNoExtends),
       });

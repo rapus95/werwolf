@@ -1,4 +1,4 @@
-export const builtinPackModules: Record<string, string> = import.meta.glob(
-  '../packs/**/*.werwolf',
+export const builtinRulesetModules: Record<string, string> = import.meta.glob(
+  '../rulesets/**/*.werwolf',
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>;

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { compilePacks, loadBuiltinProgram } from '../src/dsl/compiler.ts';
+import { compileRulesets, loadBuiltinProgram } from '../src/dsl/compiler.ts';
 import { tokenizeWerwolf } from '../src/dsl/lexer.ts';
 import { parseWerwolf } from '../src/dsl/parser.ts';
 
@@ -37,15 +37,15 @@ describe('.werwolf DSL UTF-8 Lexer, Parser & Compiler', () => {
   });
 
   it('compiles all shipped .werwolf rulesets with zero errors and zero dispatch ambiguities', () => {
-    const packsDir = path.resolve(__dirname, '..', 'src', 'packs');
-    const files = fs.readdirSync(packsDir).filter((f) => f.endsWith('.werwolf')).sort();
+    const rulesetsDir = path.resolve(__dirname, '..', 'src', 'rulesets');
+    const files = fs.readdirSync(rulesetsDir).filter((f) => f.endsWith('.werwolf')).sort();
     expect(files).toEqual(['core.werwolf', 'freiburg.werwolf', 'hausregeln.werwolf']);
 
     const sources = files.map((file) => ({
       file,
-      source: fs.readFileSync(path.join(packsDir, file), 'utf8'),
+      source: fs.readFileSync(path.join(rulesetsDir, file), 'utf8'),
     }));
-    const program = compilePacks(sources);
+    const program = compileRulesets(sources);
 
     expect(program.errors).toEqual([]);
     expect(program.ambiguities).toEqual([]);

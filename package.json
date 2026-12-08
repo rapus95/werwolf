@@ -1,6 +1,6 @@
 {
   "name": "werwolf-dm",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "type": "module",
   "description": "Local-first Werwolf DM-Assistent PWA mit .werwolf-DSL, geschichtetem Multiple Dispatch und Provenance-DAG",
@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "validate-packs": "node scripts/validate-packs.mjs"
+    "validate-rulesets": "node scripts/validate-rulesets.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

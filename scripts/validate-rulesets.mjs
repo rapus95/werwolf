@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compilePacks } from '../src/dsl/compilePacks.ts';
+import { compileRulesets } from '../src/dsl/compileRulesets.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const packsDir = path.resolve(__dirname, '..', 'src', 'packs');
+const rulesetsDir = path.resolve(__dirname, '..', 'src', 'rulesets');
 
 function collectWerwolfFiles(dir, base = dir) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -26,8 +26,8 @@ function collectWerwolfFiles(dir, base = dir) {
   });
 }
 
-const sources = collectWerwolfFiles(packsDir);
-const program = compilePacks(sources);
+const sources = collectWerwolfFiles(rulesetsDir);
+const program = compileRulesets(sources);
 
 console.log(
   `Validated ${sources.length} rulesets (${Object.keys(program.factions).length} factions): ${Object.keys(program.types).length} types, ` +

@@ -674,7 +674,7 @@ function parsePartyRef(c: ParserCursor): PartyRef | undefined {
 export function parseWerwolf(
   source: string,
   file = '<input>',
-): { readonly pack: RulesetIR | null; readonly errors: readonly DslDiagnostic[] } {
+): { readonly ruleset: RulesetIR | null; readonly errors: readonly DslDiagnostic[] } {
   const lexed = tokenizeWerwolf(source, file);
   const errors: DslDiagnostic[] = [...lexed.errors];
   const c: ParserCursor = {
@@ -1056,7 +1056,7 @@ export function parseWerwolf(
   }
 
   return {
-    pack: {
+    ruleset: {
       id: rulesetId,
       extends: extendsRuleset,
       sourceFile: file,
