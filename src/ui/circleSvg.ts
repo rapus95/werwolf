@@ -40,15 +40,6 @@ const EDGE_COLOR: Readonly<Record<NightEdge['category'], string>> = {
   relation: '#a855f7', // Violett: Verliebt / Designiert
 };
 
-const STAGE_LABEL: Readonly<Record<string, string>> = {
-  Night: 'Nacht',
-  Junkie: 'Junkie',
-  Dawn: 'Morgengrauen',
-  Day: 'Tag',
-  Vote: 'Abstimmung',
-  PostVote: 'PostVote',
-};
-
 function escapeXml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -128,17 +119,15 @@ export function renderCircleSvg(
   const hasMoveEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'move') ?? false;
   const hasPullEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'pull') ?? false;
 
-  const centerTitle =
-    currentPhase.day === 0
-      ? 'Sitzplan'
-      : `${STAGE_LABEL[currentPhase.stage] ?? currentPhase.stage} ${currentPhase.day}`;
   const aliveCount = players.filter((p) => p.alive).length;
   const centerSub = spotlight
     ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
-    : count === 0
-      ? '+ drücken für Plätze'
-      : currentPhase.day === 0
-        ? `${count} Plätze`
+    : state.inspectMode
+      ? '🔍 Prüf-Modus'
+      : (hasMoveEmit || hasPullEmit)
+        ? hasMoveEmit
+          ? '✋ Auf Ziel ziehen'
+          : '✋ Zur Party ziehen'
         : `${aliveCount}/${count} lebend`;
 
   const edgesMarkup = edges
@@ -343,11 +332,20 @@ export function renderCircleSvg(
   const showInspectToggle =
     !isSeatEdit && (Boolean(activePrompt) || currentPhase.stage === 'Vote');
   const inspectToggleMarkup = showInspectToggle
-    ? `<g class="room-mode-toggle" data-toggle-inspect-mode="true" transform="translate(414, 20)" style="cursor: pointer;">
-         <rect x="0" y="0" width="106" height="32" rx="9" fill="${state.inspectMode ? '#0c4a6e' : '#0f172a'}" fill-opacity="0.94" stroke="${state.inspectMode ? '#38bdf8' : '#475569'}" stroke-width="1.3" />
-         <text x="53" y="20" text-anchor="middle" fill="${state.inspectMode ? '#e0f2fe' : '#cbd5e1'}" font-size="11" font-weight="700">${state.inspectMode ? '🔍 Prüfen' : '🎯 Wählen'}</text>
+    ? `<g class="room-mode-toggle" data-toggle-inspect-mode="true" transform="translate(426, 20)" style="cursor: pointer;">
+         <rect x="0" y="0" width="94" height="26" rx="8" fill="${state.inspectMode ? '#0c4a6e' : '#0f172a'}" fill-opacity="0.94" stroke="${state.inspectMode ? '#38bdf8' : '#475569'}" stroke-width="1.2" />
+         <text x="47" y="16.5" text-anchor="middle" fill="${state.inspectMode ? '#e0f2fe' : '#cbd5e1'}" font-size="10.5" font-weight="700">${state.inspectMode ? '🔍 Prüfen' : '🎯 Wählen'}</text>
        </g>`
     : '';
+  const hudPillMarkup = !isSeatEdit
+    ? `<g class="room-hud" transform="translate(20, 20)" style="pointer-events: none;">
+         <rect x="0" y="0" width="136" height="26" rx="8" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
+         <text x="10" y="16.5" id="room-hud-sub" fill="#e2e8f0" font-size="10.5" font-weight="600">${escapeXml(centerSub)}</text>
+       </g>`
+    : `<g class="room-hud" id="seat-drag-hud" transform="translate(20, 20)" style="pointer-events: none; display: none;">
+         <rect x="0" y="0" width="168" height="26" rx="8" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1" />
+         <text x="10" y="16.5" id="room-hud-sub" fill="#e0f2fe" font-size="10.5" font-weight="600"></text>
+       </g>`;
   const backdropMarkup = `
     <rect x="10" y="10" width="520" height="520" rx="18" fill="rgba(15, 23, 42, 0.35)" stroke="#334155" stroke-width="1.1" stroke-dasharray="5 5" />
     ${
@@ -355,21 +353,10 @@ export function renderCircleSvg(
         ? `<circle cx="270" cy="270" r="200" fill="none" stroke="#334155" stroke-width="1.1" stroke-dasharray="4 6" opacity="0.65" />`
         : ''
     }
-    <g class="room-hud" transform="translate(20, 20)" style="pointer-events: none;">
-      <rect x="0" y="0" width="164" height="34" rx="9" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
-      <text x="10" y="14" id="room-hud-title" fill="#f8fafc" font-size="11" font-weight="700">${escapeXml(centerTitle)}</text>
-      <text x="10" y="27" id="room-hud-sub" fill="#94a3b8" font-size="9.5">${escapeXml(
-        state.inspectMode
-          ? '🔍 Platz tippen = Details & Rollen'
-          : (hasMoveEmit || hasPullEmit) && !spotlight
-            ? hasMoveEmit
-              ? '✋ Auf Ziel ziehen'
-              : '✋ Zur Party ziehen'
-            : centerSub,
-      )}</text>
-    </g>
+    ${hudPillMarkup}
     ${inspectToggleMarkup}`;
 
+  const showLegend = !isSeatEdit && edgesMarkup.trim().length > 0;
   container.innerHTML = `
     <div class="circle-wrap">
       <svg class="circle-svg" viewBox="0 0 540 540" role="img" aria-label="Werwolf DM Sitzplan">
@@ -382,14 +369,18 @@ export function renderCircleSvg(
         ${nodesMarkup}
         <g id="drop-preview-layer" style="pointer-events: none;"></g>
       </svg>
-      <div class="circle-legend">
-        <span><i class="dot" style="background:#facc15"></i>Besuch</span>
-        <span><i class="dot" style="background:#ec4899"></i>Drogen</span>
-        <span><i class="dot" style="background:#ef4444"></i>Angriff</span>
-        <span><i class="dot" style="background:#22c55e"></i>Schutz/Heilung</span>
-        <span><i class="dot" style="background:#38bdf8"></i>Prüfung</span>
-        <span><i class="dot" style="background:#a855f7"></i>Bindung</span>
-      </div>
+      ${
+        showLegend
+          ? `<div class="circle-legend">
+               <span><i class="dot" style="background:#facc15"></i>Besuch</span>
+               <span><i class="dot" style="background:#ec4899"></i>Drogen</span>
+               <span><i class="dot" style="background:#ef4444"></i>Angriff</span>
+               <span><i class="dot" style="background:#22c55e"></i>Schutz</span>
+               <span><i class="dot" style="background:#38bdf8"></i>Prüfung</span>
+               <span><i class="dot" style="background:#a855f7"></i>Bindung</span>
+             </div>`
+          : ''
+      }
     </div>
   `;
 
@@ -397,8 +388,17 @@ export function renderCircleSvg(
   if (!svg) return;
 
   const previewLayer = svg.querySelector<SVGGElement>('#drop-preview-layer');
+  const seatDragHud = svg.querySelector<SVGGElement>('#seat-drag-hud');
   const hudSubEl = svg.querySelector<SVGTextElement>('#room-hud-sub');
-  const defaultHudSub = hudSubEl?.textContent ?? centerSub;
+  const defaultHudSub = hudSubEl?.textContent ?? '';
+  const showSeatHud = (text: string): void => {
+    if (seatDragHud) seatDragHud.style.display = '';
+    if (hudSubEl) hudSubEl.textContent = text;
+  };
+  const hideSeatHud = (): void => {
+    if (seatDragHud) seatDragHud.style.display = 'none';
+    if (hudSubEl) hudSubEl.textContent = defaultHudSub;
+  };
 
   if (isSeatEdit) {
     svg.addEventListener('click', (ev) => {
@@ -461,14 +461,14 @@ export function renderCircleSvg(
             const wy = Math.round(origY + localX * sin);
             m.el.setAttribute('transform', `translate(${wx}, ${wy})`);
           }
-          if (hudSubEl) hudSubEl.textContent = `↻ Drehen: ${curRot}°`;
+          showSeatHud(`↻ ${curRot}°`);
         };
 
         const cleanup = (): void => {
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
           window.removeEventListener('pointercancel', onCancel);
-          if (hudSubEl) hudSubEl.textContent = defaultHudSub;
+          hideSeatHud();
         };
 
         const onUp = (): void => {
@@ -669,18 +669,17 @@ export function renderCircleSvg(
 
       const clearPreview = (): void => {
         if (previewLayer) previewLayer.innerHTML = '';
-        if (hudSubEl) hudSubEl.textContent = defaultHudSub;
+        hideSeatHud();
       };
 
       const renderPreview = (cand: DropCandidate | null): void => {
         if (!previewLayer) return;
         if (!cand) {
           previewLayer.innerHTML = '';
-          if (hudSubEl) {
-            hudSubEl.textContent =
-              sourceGroup && sourceGroup.seatIds.length >= 2
-                ? '↗ Aus Sofa lösen (schrumpft)'
-                : '🪑 Freie Position';
+          if (sourceGroup && sourceGroup.seatIds.length >= 2) {
+            showSeatHud('↗ Aus Sofa lösen');
+          } else {
+            hideSeatHud();
           }
           return;
         }
@@ -696,9 +695,7 @@ export function renderCircleSvg(
             <circle cx="${cand.slotLocalX}" cy="${nodeR + 12}" r="4.5" fill="#f59e0b" />
           </g>
         `;
-        if (hudSubEl) {
-          hudSubEl.textContent = `🛋️ Platz ${cand.insertIndex + 1} (${nextCount}er-Sofa)`;
-        }
+        showSeatHud(`🛋️ Platz ${cand.insertIndex + 1} (${nextCount}er-Sofa)`);
       };
 
       const onMove = (moveEv: PointerEvent): void => {

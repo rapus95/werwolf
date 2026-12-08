@@ -39,22 +39,21 @@ export function renderDslView(
     <div class="subview-wrap dsl-grid">
       <section class="card">
         <div class="card-head">
-          <h2>Lokale Hausregeln (.werwolf DSL)</h2>
-          <span class="badge ${errorCount + ambCount === 0 ? 'badge-ok' : 'badge-err'}">
-            ${errorCount === 0 && ambCount === 0 ? '0 Fehler · 0 Konflikte' : `${errorCount} Fehler · ${ambCount} Konflikte`}
-          </span>
+          <h2>Hausregeln (.werwolf)</h2>
+          ${
+            errorCount + ambCount > 0
+              ? `<span class="badge badge-err">${errorCount} Fehler · ${ambCount} Konflikte</span>`
+              : ''
+          }
         </div>
-        <p class="muted">
-          Änderungen werden sofort im Browser kompiliert, in IndexedDB gespeichert und als <code>houserule</code>-Layer über <code>core</code> &amp; <code>pack</code> gelegt.
-        </p>
         <div class="btn-row">
-          <button type="button" class="btn btn-secondary btn-sm" id="preset-vamp-btn">+ Beispiel: Vampir vs. Heiltrank</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="preset-seer-btn">+ Beispiel: Seher ByHouse</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="export-kreis-btn">⬇ .werwolf Export</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="preset-vamp-btn">+ Vampir/Heiltrank</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="preset-seer-btn">+ Seher ByHouse</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="export-kreis-btn">⬇ Export</button>
         </div>
-        <textarea id="houserules-editor" class="code-editor" spellcheck="false" placeholder="// Eigene .werwolf-Regeln, Rollen oder TargetMode-Bindings hier einfügen...">${esc(state.customHouseRules)}</textarea>
+        <textarea id="houserules-editor" class="code-editor" spellcheck="false" placeholder="// .werwolf-Regeln">${esc(state.customHouseRules)}</textarea>
         <div class="btn-row">
-          <button type="button" class="btn btn-primary" id="compile-houserules-btn">✓ Kompilieren &amp; Aktivieren</button>
+          <button type="button" class="btn btn-primary" id="compile-houserules-btn">✓ Anwenden</button>
         </div>
         ${
           errorCount > 0 || ambCount > 0

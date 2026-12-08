@@ -930,8 +930,33 @@ select {
 
 .toggle-group {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.deck-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.deck-count-pill {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.deck-count-pill.is-match {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
 }
 
 .deck-vertical-list {
@@ -1502,6 +1527,11 @@ select {
 
   .main-area {
     padding: 8px 10px 24px;
+  }
+
+  .card {
+    padding: 11px;
+    gap: 8px;
   }
 
   .circle-layout {

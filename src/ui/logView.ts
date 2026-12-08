@@ -58,29 +58,22 @@ export function renderLogView(
   state: StoreState,
   cb: LogViewCallbacks,
 ): void {
-  const stats = state.evaluation.cacheStats;
   const players = state.evaluation.players;
 
   container.innerHTML = `
     <div class="subview-wrap">
       <section class="card">
         <div class="card-head">
-          <h2>Event-Calculus Ground-Fact Log (${state.log.length} Fakten)</h2>
+          <h2>Log (${state.log.length})</h2>
           <div class="btn-row-compact">
-            ${
-              stats
-                ? `<span class="badge">Cache: ${stats.hits} Hits / ${stats.misses} Misses</span>`
-                : ''
-            }
-            <button type="button" class="btn btn-secondary btn-sm" id="export-log-btn">⬇ JSON Export</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="import-log-btn">⬆ JSON Import</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="export-log-btn">⬇ Export</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="import-log-btn">⬆ Import</button>
             <input type="file" id="import-log-file" accept=".json,application/json" style="display:none" />
           </div>
         </div>
-        <p class="muted">Jede Zeile ist ein unveränderlicher Ground-Fact. Spielaktionen lassen sich einzeln korrigieren (re-evaluiert sofort neu); Plätze &amp; Phasen werden über „1. Sitzplan“ bzw. „↩ Undo“ verwaltet.</p>
         ${
           state.log.length === 0
-            ? '<p class="muted">Log ist leer.</p>'
+            ? '<p class="muted">Leer.</p>'
             : `<ul class="fact-list">
                 ${[...state.log]
                   .reverse()

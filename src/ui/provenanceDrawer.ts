@@ -65,15 +65,15 @@ export function renderProvenancePanel(
         </header>
 
         <form class="inline-form" id="inspector-rename-form">
-          <input type="text" id="inspector-rename-input" value="${esc(player.name)}" placeholder="Name vergeben oder ändern…" autocomplete="off" />
+          <input type="text" id="inspector-rename-input" value="${esc(player.name)}" placeholder="Name" autocomplete="off" />
           <button type="submit" class="btn btn-secondary btn-sm">✓ Name</button>
         </form>
 
         <div class="drawer-section">
-          <h3>Kausale Kette (Backtracking + Diagramm-Fokus)</h3>
+          <h3>Verlauf</h3>
           ${
             chain.length === 0
-              ? '<p class="muted">Noch keine kausalen Ereignisse für diese Person.</p>'
+              ? '<p class="muted">Keine Ereignisse.</p>'
               : `<ol class="dag-list">
                   ${chain
                     .map(
@@ -102,12 +102,12 @@ export function renderProvenancePanel(
         </div>
 
         <div class="drawer-section dm-godmode">
-          <h3>⚡ DM-Gottmodus (Override)</h3>
-          <input type="text" id="dm-reason-input" placeholder="Grund (z. B. Hausregel / Tisch-Korrektur)" />
+          <h3>⚡ Eingriff</h3>
+          <input type="text" id="dm-reason-input" placeholder="Grund" />
           <div class="btn-row">
             ${
               player.alive
-                ? `<button type="button" class="btn btn-danger" id="dm-kill-btn">💀 Manuell töten</button>`
+                ? `<button type="button" class="btn btn-danger" id="dm-kill-btn">💀 Töten</button>`
                 : `<button type="button" class="btn btn-primary" id="dm-revive-btn">✨ Wiederbeleben</button>`
             }
           </div>
@@ -123,7 +123,7 @@ export function renderProvenancePanel(
               .join('')}
           </div>
           <form class="inline-form" id="dm-tag-form">
-            <input type="text" id="dm-tag-input" placeholder="Tag / Notiz (z. B. Heiltrank weg, geht um 22 Uhr)…" autocomplete="off" />
+            <input type="text" id="dm-tag-input" placeholder="Notiz / Tag" autocomplete="off" />
             <button type="submit" class="btn btn-secondary btn-sm">+ Notiz</button>
           </form>
           ${

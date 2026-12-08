@@ -179,10 +179,7 @@ export function mountApp(root: HTMLElement): void {
         <header class="topbar">
           <div class="brand">
             <img src="./icon.svg" alt="" class="brand-icon" width="26" height="26" />
-            <div>
-              <h1>Werwolf DM</h1>
-              <span class="brand-sub">Spielleiter-Assistent</span>
-            </div>
+            <h1>Werwolf DM</h1>
           </div>
           <nav class="tab-nav" aria-label="Bereiche">
             <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Tisch</button>
@@ -220,18 +217,18 @@ export function mountApp(root: HTMLElement): void {
           <button type="button"
                   class="phase-pill ${state.activeView === 'seats' ? 'is-active' : ''}"
                   data-dm-view="seats">
-            1. Sitzplan (${players.length})
+            Sitzplan (${players.length})
           </button>
           <button type="button"
                   class="phase-pill ${state.activeView === 'deck' ? 'is-active' : ''}"
                   data-dm-view="deck">
-            2. Rollen (${totalDeckCards})
+            Rollen (${totalDeckCards})
           </button>
           <button type="button"
                   class="phase-pill ${state.activeView === 'play' ? 'is-active' : ''}"
                   data-dm-view="play"
                   ${!canStartOrEnterPlay ? 'disabled' : ''}>
-            3. Spiel
+            Spiel
           </button>
         </nav>
       `;
@@ -239,22 +236,18 @@ export function mountApp(root: HTMLElement): void {
       const syncBtnConfig =
         state.activeView === 'seats'
           ? {
-              label: hasStarted
-                ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
-                : `Deck bauen → (${players.length} Plätze)`,
+              label: hasStarted ? '▶ Zum Spiel' : 'Deck bauen →',
               cls: 'btn-accent',
               disabled: false,
             }
           : state.activeView === 'deck'
             ? {
-                label: hasStarted
-                  ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
-                  : `▶ Runde starten (${players.length} Plätze · ${totalDeckCards} Karten)`,
+                label: hasStarted ? '▶ Zum Spiel' : '▶ Runde starten',
                 cls: 'btn-accent',
                 disabled: !hasStarted && !canStartOrEnterPlay,
               }
             : {
-                label: '🔁 Neue Runde (Sitzplan & Deck behalten)',
+                label: '🔁 Neue Runde',
                 cls: 'btn-secondary',
                 disabled: false,
               };

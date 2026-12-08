@@ -155,7 +155,7 @@ export function renderActionBar(
       ? [
           ...activeDeckSlots.map((slot, idx) => renderDeckRow(slot, idx + 1)),
           activeDeckSlots.length > 0 && inactiveDeckSlots.length > 0
-            ? '<div class="deck-divider">Nicht im Deck (0×)</div>'
+            ? '<div class="deck-divider">0×</div>'
             : '',
           ...inactiveDeckSlots.map((slot) => renderDeckRow(slot, null)),
         ].join('')
@@ -175,56 +175,42 @@ export function renderActionBar(
           state.activeView === 'deck'
             ? `
           <section class="card">
-            <div class="card-head">
-              <h2>Rollen &amp; Reihenfolge (${totalDeckCards}${players.length > 0 ? ` / ${players.length} Plätze` : ' Karten'})</h2>
-              <button type="button"
-                      class="badge-btn ${diagCount === 0 ? 'badge-ok' : 'badge-err'}"
-                      id="conflicts-pill-btn"
-                      title="Statische Prüfung der .werwolf-DSL (Typ-Hierarchie &amp; Multiple-Dispatch-Ambiguitäten). Tippen zum Öffnen.">
-                ${diagCount === 0 ? '✓ 0 Konflikte' : `⚠ ${diagCount} Konflikte`}
-              </button>
-            </div>
-            ${
-              players.length > 0
-                ? `<div class="deck-match-bar ${totalDeckCards === players.length ? 'is-match' : ''}">
-                    ${
-                      totalDeckCards === players.length
-                        ? `✓ Passend zum Sitzplan (${totalDeckCards}/${players.length} Plätze)`
-                        : `Sitzplan: <strong>${players.length} Plätze</strong> · Gewählt: <strong>${totalDeckCards} Karten</strong>`
-                    }
-                  </div>`
-                : ''
-            }
-            <div class="btn-row">
-              <button type="button" class="btn btn-secondary btn-sm" id="load-freiburg-deck-btn">Freiburg-Deck</button>
+            <div class="deck-head-row">
+              <div class="btn-row-compact">
+                <button type="button" class="btn btn-secondary btn-sm" id="load-freiburg-deck-btn">Freiburg-Deck</button>
+                ${
+                  players.length > 0
+                    ? `<span class="deck-count-pill ${totalDeckCards === players.length ? 'is-match' : ''}">${totalDeckCards}/${players.length} Plätze</span>`
+                    : `<span class="deck-count-pill">${totalDeckCards} Karten</span>`
+                }
+              </div>
+              ${
+                diagCount > 0
+                  ? `<button type="button" class="badge-btn badge-err" id="conflicts-pill-btn">⚠ ${diagCount} Konflikte</button>`
+                  : ''
+              }
             </div>
             <div class="toggle-group">
               <label class="toggle-row">
                 <input type="checkbox" id="call-dead-roles-chk" ${state.callDeadRoles ? 'checked' : ''} />
-                <span>Tote Rollen weiter zum Schein aufrufen</span>
+                <span>Tote Rollen aufrufen</span>
               </label>
               <label class="toggle-row">
                 <input type="checkbox" id="sink-inactive-chk" ${state.sinkInactiveRoles ? 'checked' : ''} />
-                <span>Inaktive Rollen (0×) nach unten schieben</span>
+                <span>0× nach unten</span>
               </label>
             </div>
-            <p class="muted small">Tippen / → <strong>+1</strong> · ← <strong>−1</strong> · <strong>☰ Ziehen</strong>: Rand = Sortieren, Mitte = Kombi mergen · <strong>?</strong> = Regeln</p>
             <div class="deck-vertical-list" id="deck-vertical-list">
               ${orderedListHtml}
             </div>
           </section>
 
           <div class="danger-footer">
-            <button type="button" class="btn btn-ghost btn-sm danger-link-btn" id="clear-deck-btn" ${totalDeckCards === 0 ? 'disabled' : ''}>🗑️ Deck leeren (alle auf 0×)</button>
+            <button type="button" class="btn btn-ghost btn-sm danger-link-btn" id="clear-deck-btn" ${totalDeckCards === 0 ? 'disabled' : ''}>🗑️ Deck leeren</button>
           </div>
           `
             : `
           <section class="card">
-            <div class="card-head">
-              <h2>Sitzplan (${players.length} Plätze)</h2>
-              <span class="muted small">${totalDeckCards} Karten im Deck</span>
-            </div>
-
             <div class="seat-counter-bar">
               <button type="button"
                       class="btn btn-secondary counter-btn"
@@ -233,7 +219,6 @@ export function renderActionBar(
                       ${players.length === 0 || hasStarted ? 'disabled' : ''}>−</button>
               <div class="counter-readout">
                 <strong>${players.length}</strong> Plätze
-                ${totalDeckCards > 0 ? `<span class="muted small">(${totalDeckCards} Karten)</span>` : ''}
               </div>
               <button type="button"
                       class="btn btn-primary counter-btn"
@@ -245,11 +230,11 @@ export function renderActionBar(
               <button type="button"
                       class="btn btn-secondary btn-sm"
                       id="layout-undo-btn"
-                      ${state.layoutUndoStack.length === 0 ? 'disabled' : ''}>↩ Layout Undo</button>
+                      ${state.layoutUndoStack.length === 0 ? 'disabled' : ''}>↩ Undo</button>
               <button type="button"
                       class="btn btn-secondary btn-sm"
                       id="reset-seats-circle-btn"
-                      ${players.length === 0 ? 'disabled' : ''}>↺ Als Kreis</button>
+                      ${players.length === 0 ? 'disabled' : ''}>↺ Kreis</button>
               ${
                 !hasStarted && totalDeckCards > 0
                   ? `<button type="button"
@@ -263,9 +248,9 @@ export function renderActionBar(
             ${
               selectedGroup
                 ? `<div class="furniture-selected-bar">
-                    <span class="muted small">🛋️ <strong>${selectedGroup.seatIds.length}er-Sofa</strong> (${esc(selectedGroup.seatIds.map((id) => getPlayerDisplayName(players, id)).join(', '))} · ${selectedGroup.rotation}°)</span>
+                    <span class="muted small">🛋️ <strong>${selectedGroup.seatIds.length}er-Sofa</strong> · ${selectedGroup.rotation}°</span>
                     <div class="btn-row-compact">
-                      <button type="button" class="btn btn-danger btn-sm" id="ungroup-btn">↺ Auflösen</button>
+                      <button type="button" class="btn btn-danger btn-sm" id="ungroup-btn">Auflösen</button>
                     </div>
                   </div>`
                 : selectedPlayer
@@ -275,7 +260,7 @@ export function renderActionBar(
                              id="quick-seat-name-input"
                              class="seat-name-input"
                              value="${esc(selectedPlayer.name)}"
-                             placeholder="Name für Platz #${players.findIndex((pl) => pl.playerId === selectedPlayer.playerId) + 1}…"
+                             placeholder="Name"
                              autocomplete="off" />
                       <button type="submit" class="btn btn-primary btn-sm">✓</button>
                       <button type="button" class="btn btn-ghost btn-sm" id="quick-name-close-btn">✕</button>
@@ -283,9 +268,6 @@ export function renderActionBar(
                   : ''
             }
 
-            <p class="muted small">
-              Sitz auf Sitz ziehen = <strong>Sofa</strong> · Aus Sofa rausziehen = schrumpft · Rahmen ziehen = verschieben · <strong>↻-Griff</strong> = drehen.
-            </p>
             ${
               players.length > 0
                 ? `<div class="seat-order-list" id="seat-order-list">
@@ -297,25 +279,25 @@ export function renderActionBar(
                       <div class="seat-row ${selectedPlayer?.playerId === p.playerId ? 'is-active' : ''}"
                            data-seat-player="${esc(p.playerId)}"
                            data-seat-label="${esc(getPlayerDisplayName(players, p.playerId))}">
-                        <span class="drag-handle" data-seat-drag-handle="${esc(p.playerId)}" aria-label="Sitzplatz verschieben">☰</span>
+                        <span class="drag-handle" data-seat-drag-handle="${esc(p.playerId)}" aria-label="Verschieben">☰</span>
                         <span class="seat-row-idx">#${idx + 1}</span>
-                        ${sofaNum ? `<span class="sofa-badge" title="Sofa ${sofaNum}">🛋️${sofaNum}</span>` : ''}
+                        ${sofaNum ? `<span class="sofa-badge">🛋️${sofaNum}</span>` : ''}
                         <input type="text"
                                class="seat-name-input"
                                value="${esc(p.name)}"
-                               placeholder="Name (optional)…"
+                               placeholder="Name"
                                data-rename-player="${esc(p.playerId)}"
                                autocomplete="off" />
                         <button type="button"
                                 class="pill-x"
                                 data-remove-player="${esc(p.playerId)}"
-                                title="${removable ? 'Platz entfernen' : 'Bereits im Spiel verwendet'}"
+                                title="Entfernen"
                                 ${removable ? '' : 'disabled'}>×</button>
                       </div>`;
                       })
                       .join('')}
                   </div>`
-                : '<p class="muted">Tippe oben auf <strong>+</strong>, um Plätze für die Runde anzulegen.</p>'
+                : ''
             }
           </section>
 
@@ -324,7 +306,7 @@ export function renderActionBar(
                     class="btn btn-ghost btn-sm danger-link-btn"
                     id="clear-all-btn"
                     ${players.length === 0 && state.log.length === 0 ? 'disabled' : ''}>
-              🗑️ Alles löschen (Sitzplan &amp; Runde)
+              🗑️ Alles löschen
             </button>
           </div>
           `
@@ -764,13 +746,13 @@ export function renderActionBar(
   const junkieHasPrompts = willJunkieHavePrompts(state);
   const nextLabelMap: Record<string, string> = {
     Night: junkieHasPrompts
-      ? `Junkie-Phase ${currentPhase.day} starten →`
-      : `Morgengrauen ${currentPhase.day} auswerten →`,
-    Junkie: `Morgengrauen ${currentPhase.day} auswerten →`,
-    Dawn: `Tag ${currentPhase.day} starten →`,
-    Day: `Zur Abstimmung ${currentPhase.day} →`,
-    Vote: `Ohne Hinrichtung weiter →`,
-    PostVote: `Nacht ${currentPhase.day + 1} starten →`,
+      ? 'Junkie-Phase →'
+      : 'Morgengrauen →',
+    Junkie: 'Morgengrauen →',
+    Dawn: 'Tag →',
+    Day: '⚖️ Abstimmung →',
+    Vote: 'Weiter →',
+    PostVote: `Nacht ${currentPhase.day + 1} →`,
   };
   const hasDayPrompts = players.some(
     (p) =>
@@ -854,16 +836,14 @@ export function renderActionBar(
       activePromptHtml = `
         <section class="card prompt-card is-assign-card">
           <div class="card-head">
-            <h3>🎭 Rolle zuweisen (Nacht 1)</h3>
+            <h3>${esc(icons)} ${esc(slotLabel)}</h3>
             <div class="btn-row-compact">
               ${isEditingDone ? '<span class="badge">Bearbeitung</span>' : ''}
-              <span class="badge">${esc(icons)} ${esc(slotLabel)} (${max}×)</span>
+              <span class="badge">${selectedCount}/${max}</span>
               <button type="button" class="btn-mini ${state.infoRoleId === primaryRole ? 'is-active' : ''}" data-role-info="${esc(primaryRole)}" title="Rollen-Info">?</button>
             </div>
           </div>
           ${state.infoRoleId === primaryRole ? renderRoleInfoBox(state.ir, primaryRole) : ''}
-          <p class="prompt-label">Wer ist als <strong>${esc(slotLabel)}</strong> aufgewacht?</p>
-          <p class="muted">Tippe ${max > 1 ? `1–${max}` : '1'} Platz/Plätze im Sitzplan oder unten an (${selectedCount}/${max} gewählt).</p>
           <div class="target-chips">
             ${activePrompt.allowedTargetIds
               .map((tId) => {
@@ -880,16 +860,18 @@ export function renderActionBar(
             <button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>
               ${
                 isEditingDone
-                  ? `✓ Ändern (${selectedCount}/${max})`
+                  ? '✓ Speichern'
                   : max > 1 && selectedCount > 0 && missingCount > 0
-                    ? `✓ Zuweisen (${selectedCount}/${max} · ${missingCount} nicht im Spiel)`
-                    : `✓ Zuweisen (${selectedCount}/${max})`
+                    ? `✓ Zuweisen (${selectedCount}/${max})`
+                    : max > 1
+                      ? `✓ Zuweisen (${selectedCount}/${max})`
+                      : '✓ Zuweisen'
               }
             </button>
             ${
               isEditingDone
-                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Zurücksetzen</button>`
-                : `<button type="button" class="btn btn-secondary" id="skip-prompt-btn">⏭ Nicht im Spiel</button>`
+                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Löschen</button>`
+                : `<button type="button" class="btn btn-secondary" id="skip-prompt-btn">⏭ Überspringen</button>`
             }
           </div>
         </section>
@@ -898,25 +880,19 @@ export function renderActionBar(
       activePromptHtml = `
         <section class="card prompt-card is-bluff-card">
           <div class="card-head">
-            <h3>${activePrompt.isRevealOnly ? '👁️ Kennenlern-Aufruf (nur Nacht 1)' : '💀 Schein-Aufruf (Rolle tot)'}</h3>
+            <h3>${activePrompt.isRevealOnly ? '👁️' : '💀'} ${esc(activePrompt.roleId)}</h3>
             <div class="btn-row-compact">
-              <span class="badge">${esc(activePrompt.roleId)}</span>
               <button type="button" class="btn-mini ${state.infoRoleId === activePrompt.roleId ? 'is-active' : ''}" data-role-info="${esc(activePrompt.roleId)}" title="Rollen-Info">?</button>
             </div>
           </div>
           ${state.infoRoleId === activePrompt.roleId ? renderRoleInfoBox(state.ir, activePrompt.roleId) : ''}
-          <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
+          <p class="muted">${activePrompt.isRevealOnly ? 'Kennen lernen' : 'Tot — zum Schein aufrufen'}</p>
           ${activePrompt.dmHintText ? `<div class="dm-hint">💡 ${esc(activePrompt.dmHintText)}</div>` : ''}
-          <button type="button" class="btn btn-secondary" id="commit-prompt-btn">
-            ${activePrompt.isRevealOnly ? '✓ Gesehen / Weiter' : '✓ Weiter (Schein-Aufruf)'}
-          </button>
+          <button type="button" class="btn btn-secondary" id="commit-prompt-btn">✓ Weiter</button>
         </section>
       `;
     } else {
-      const firstEff = activePrompt.prompt.emits.find((e) => e.kind === 'effect');
-      const mode = firstEff
-        ? (state.ir.targetModes[firstEff.effectType] ?? 'ByHouse')
-        : 'ByPlayer';
+      const roleIcon = state.ir.roles[activePrompt.roleId]?.icon ?? '🎭';
       const emitBadge = formatEmitsSummary(activePrompt.prompt.emits);
       const actorNames = activePrompt.actorIds
         .map((id) => getPlayerDisplayName(players, id))
@@ -950,33 +926,34 @@ export function renderActionBar(
           );
           if (res.ok && res.outcome.kind === 'AuraSignal') {
             const tLabel = getPlayerDisplayName(players, targetPlayer.playerId);
-            liveHint = `Aura-Ergebnis für ${tLabel}: ${res.outcome.label} (${res.outcome.reason})`;
+            liveHint = `${tLabel}: ${res.outcome.label}`;
           }
         }
       }
 
+      const actorLine = [
+        activePrompt.actorIds.length > 1 ? `Rudel: ${actorNames}` : actorNames,
+        activePrompt.subjectPlayerId && activePrompt.subjectPlayerId !== activePrompt.actorId
+          ? `Designierte: ${getPlayerDisplayName(players, activePrompt.subjectPlayerId)}`
+          : '',
+        max > 1 ? `${state.selectedTargetIds.length}/${max}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
       activePromptHtml = `
         <section class="card prompt-card ${activePrompt.reactive ? 'is-reactive' : ''}">
           <div class="card-head">
-            <h3>${activePrompt.reactive ? '⚡ Reaktive Aktion' : currentPhase.stage === 'Junkie' ? '💊 Junkie-Aktion' : 'Aktiver Schritt'}</h3>
+            <h3>${activePrompt.reactive ? '⚡' : currentPhase.stage === 'Junkie' ? '💊' : esc(roleIcon)} ${esc(activePrompt.prompt.label)}</h3>
             <div class="btn-row-compact">
               ${isEditingDone ? '<span class="badge">Bearbeitung</span>' : ''}
-              <span class="badge">${esc(emitBadge)} · ${esc(mode)}</span>
-              <button type="button" class="btn-mini ${state.infoRoleId === activePrompt.roleId ? 'is-active' : ''}" data-role-info="${esc(activePrompt.roleId)}" title="Rollen-Info &amp; Drogen-Regel">?</button>
+              <span class="badge">${esc(emitBadge)}</span>
+              <button type="button" class="btn-mini ${state.infoRoleId === activePrompt.roleId ? 'is-active' : ''}" data-role-info="${esc(activePrompt.roleId)}" title="Rollen-Info">?</button>
             </div>
           </div>
           ${state.infoRoleId === activePrompt.roleId ? renderRoleInfoBox(state.ir, activePrompt.roleId) : ''}
-          <p class="prompt-label">${esc(activePrompt.prompt.label)}</p>
-          <p class="muted">
-            Akteur: <strong>${esc(actorNames)}</strong>
-            ${activePrompt.subjectPlayerId && activePrompt.subjectPlayerId !== activePrompt.actorId ? ` · Designierte: <strong>${esc(getPlayerDisplayName(players, activePrompt.subjectPlayerId))}</strong>` : ''}
-            · Wahl: ${min}..${max}
-          </p>
-          ${
-            liveHint
-              ? `<div class="dm-hint">💡 ${esc(liveHint)}</div>`
-              : ''
-          }
+          ${actorLine ? `<p class="muted">${esc(actorLine)}</p>` : ''}
+          ${liveHint ? `<div class="dm-hint">💡 ${esc(liveHint)}</div>` : ''}
           <div class="target-chips">
             ${activePrompt.allowedTargetIds
               .map((tId) => {
@@ -987,11 +964,17 @@ export function renderActionBar(
           </div>
           <div class="btn-row">
             <button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>
-              ${isEditingDone ? `✓ Ändern (${state.selectedTargetIds.length}/${max})` : `✓ Bestätigen (${state.selectedTargetIds.length}/${max})`}
+              ${
+                isEditingDone
+                  ? '✓ Speichern'
+                  : max > 1
+                    ? `✓ Bestätigen (${state.selectedTargetIds.length}/${max})`
+                    : '✓ Bestätigen'
+              }
             </button>
             ${
               isEditingDone
-                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Zurücksetzen</button>`
+                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Löschen</button>`
                 : `<button type="button" class="btn btn-secondary" id="skip-prompt-btn">⏭ Überspringen</button>`
             }
           </div>
@@ -1006,24 +989,23 @@ export function renderActionBar(
     activePromptHtml = `
       <section class="card prompt-card">
         <div class="card-head">
-          <h3>⚖️ Dorf-Abstimmung (Tag ${currentPhase.day})</h3>
-          <span class="badge ${quota > 1 ? 'badge-err' : ''}">Abstimmung ${turnNum}/${quota}${quota > 1 ? ' (Inquisitor-Drogen!)' : ''}</span>
+          <h3>⚖️ Abstimmung</h3>
+          ${quota > 1 ? `<span class="badge badge-err">${turnNum}/${quota}</span>` : ''}
         </div>
-        <p class="muted">Wähle 1 Person zum Hängen${quota > 1 ? ` (Runde ${turnNum} von ${quota}; nach dem ${quota}. Urteil folgt PostVote)` : ' (löst anschließend Vampirbisse in PostVote aus)'}.</p>
         <div class="target-chips">
           ${alivePlayers
             .map((p) => {
               const isSel = state.selectedLynchIds.includes(p.playerId);
               const revealedPrince = p.tags.includes('Prinz-enthüllt');
-              return `<button type="button" class="target-chip danger ${isSel ? 'is-selected' : ''}" data-lynch-id="${esc(p.playerId)}">🪓 ${esc(getPlayerDisplayName(players, p.playerId))}${revealedPrince ? ' 👑 (Prinz enthüllt)' : ''}</button>`;
+              return `<button type="button" class="target-chip danger ${isSel ? 'is-selected' : ''}" data-lynch-id="${esc(p.playerId)}">🪓 ${esc(getPlayerDisplayName(players, p.playerId))}${revealedPrince ? ' 👑' : ''}</button>`;
             })
             .join('')}
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-danger" id="commit-lynch-btn" ${state.selectedLynchIds.length === 0 ? 'disabled' : ''}>
-            ⚖️ Hängen bestätigen${quota > 1 ? ` (${turnNum}/${quota})` : ''}
+            ⚖️ Hängen
           </button>
-          <button type="button" class="btn btn-secondary" id="lynch-none-btn">Niemand wird gehängt${used > 0 ? ' (weiter)' : ''}</button>
+          <button type="button" class="btn btn-secondary" id="lynch-none-btn">Niemand</button>
         </div>
       </section>
     `;
@@ -1067,8 +1049,7 @@ export function renderActionBar(
     reportHtml = `
       <section class="card report-card">
         <div class="card-head">
-          <h3>📜 Auswertung (${rep ? `${esc(reportStageNames[rep.at.stage] ?? rep.at.stage)} ${rep.at.day}` : `Tag ${currentPhase.day}`})</h3>
-          <span class="muted">Antippen für Diagramm-Fokus</span>
+          <h3>📜 ${rep ? `${esc(reportStageNames[rep.at.stage] ?? rep.at.stage)} ${rep.at.day}` : `Tag ${currentPhase.day}`}</h3>
         </div>
         ${
           mergedAnnouncements.length > 0
@@ -1137,7 +1118,7 @@ export function renderActionBar(
     currentPhase.stage === 'Day'
       ? `<section class="card day-timer-card">
            <div class="card-head">
-             <h3>⏱️ Diskussions-Timer</h3>
+             <h3>⏱️ Timer</h3>
              <span class="day-timer-clock" id="day-timer-display">${formatTimerClock(cb.dayTimer.remainingSec)}</span>
            </div>
            <div class="btn-row-compact">
@@ -1167,23 +1148,22 @@ export function renderActionBar(
 
       ${activePromptHtml}
 
-      <div class="phase-advance-wrap">
-        <button type="button"
-                class="btn btn-accent btn-lg"
-                id="advance-phase-btn"
-                ${advanceBlocked ? 'disabled' : ''}>
-          ${
-            currentPhase.stage === 'Night' && openPromptsCount > 0
-              ? `Noch ${openPromptsCount} Schritt${openPromptsCount === 1 ? '' : 'e'} offen in Nacht ${currentPhase.day}`
-              : esc(nextLabelMap[currentPhase.stage] ?? 'Weiter →')
-          }
-        </button>
-        ${
-          showDirectVoteBtn
-            ? `<button type="button" class="btn btn-secondary" id="skip-to-vote-btn">⚖️ Direkt zur Abstimmung ${currentPhase.day} →</button>`
-            : ''
-        }
-      </div>
+      ${
+        !advanceBlocked
+          ? `<div class="phase-advance-wrap">
+               <button type="button"
+                       class="btn btn-accent btn-lg"
+                       id="advance-phase-btn">
+                 ${esc(nextLabelMap[currentPhase.stage] ?? 'Weiter →')}
+               </button>
+               ${
+                 showDirectVoteBtn
+                   ? `<button type="button" class="btn btn-secondary" id="skip-to-vote-btn">⚖️ Abstimmung →</button>`
+                   : ''
+               }
+             </div>`
+          : ''
+      }
 
       ${dayTimerHtml}
       ${reportHtml}
@@ -1193,7 +1173,6 @@ export function renderActionBar(
           ? `<section class="card queue-card">
                <div class="card-head">
                  <h3>Schritte (${doneCount}/${totalCount})</h3>
-                 <span class="muted small">Tippen zum Prüfen / Ändern</span>
                </div>
                ${promptsQueueHtml}
              </section>`
