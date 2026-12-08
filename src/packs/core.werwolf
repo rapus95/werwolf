@@ -1,4 +1,4 @@
-pack core layer core
+ruleset core
 
 // 1. Schlanke Typ-Hierarchie für Rollen & Effekte (keine Drug-Kopie-Typen)
 abstract Role
@@ -90,36 +90,40 @@ rule on_drug(Amor) => Action {
   emit: [Link(lover, symmetric)]
 }
 
-// 4. Wiederverwendbare Bundles
-bundle WolfPack {
-  traits: [Faction.Wolf, Aura.Evil, Group.Pack]
+// 4. Fraktionen (Singletons: wins_with defaultet auf self)
+faction Village {
+  label: "Dorf"
+  icon: "🏘️"
+  color: "#60a5fa"
+  aura: AuraGut
+}
+
+faction Wolves {
+  label: "Wölfe"
+  icon: "🐺"
+  color: "#ef4444"
+  aura: AuraBöse
 
   prompt pack_hunt {
     label: "Werwölfe wählen ein Opfer"
-    scope: group(Group.Pack)
     at: night(50)
-    select: 1..1 from alive where !has(Faction.Wolf)
+    select: 1..1 from alive where !has(Group.Wolves)
     cadence: every(1)
     emit: [Wolfsbiss]
   }
 }
 
-// 5. Kern-Rollen (strikt UTF-8)
-role Dorfbewohner {
+// 5. Kern-Rollen (strikt UTF-8, delegieren via joins)
+role Dorfbewohner joins Village {
   icon: "🌾"
-  color: "#60a5fa"
-  traits: [Faction.Village, Aura.Good]
 }
 
-role Werwolf with WolfPack {
-  icon: "🐺"
-  color: "#ef4444"
-}
+role Werwolf joins Wolves {}
 
-role Hexe {
+role Hexe joins Village {
   icon: "🧪"
   color: "#a855f7"
-  traits: [Faction.Village, Aura.Witch]
+  aura: AuraHexe
 
   prompt witch_heal {
     label: "Hexe: Heiltrank auf Wolfsopfer-Haus?"
@@ -141,10 +145,9 @@ role Hexe {
   }
 }
 
-role Seher {
+role Seher joins Village {
   icon: "🔮"
   color: "#818cf8"
-  traits: [Faction.Village, Aura.Good]
 
   prompt seer_check {
     label: "Seherin prüft eine Person"
@@ -157,10 +160,9 @@ role Seher {
   }
 }
 
-role Amor {
+role Amor joins Village {
   icon: "💘"
   color: "#ec4899"
-  traits: [Faction.Village, Aura.Good]
 
   prompt amor_link {
     label: "Amor verkuppelt zwei Personen"
@@ -174,10 +176,9 @@ role Amor {
   on rel(lover) died => kill(Liebeskummer)
 }
 
-role Jäger {
+role Jäger joins Village {
   icon: "🏹"
   color: "#f59e0b"
-  traits: [Faction.Village, Aura.Good]
 
   prompt jäger_schuss {
     label: "Jäger gibt letzten Schuss ab"

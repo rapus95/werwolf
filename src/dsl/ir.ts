@@ -1,8 +1,12 @@
-export type RuleLayer = 'core' | 'pack' | 'houserule';
+export type RuleLayer = string;
 
 export type TargetModeKind = 'ByHouse' | 'ByOwner' | 'ByPlayer' | 'ByLocation';
 
 export type Stage = 'Night' | 'Junkie' | 'Dawn' | 'Day' | 'Vote' | 'PostVote';
+
+export type PartyRef =
+  | { readonly kind: 'self' }
+  | { readonly kind: 'faction'; readonly factionId: string };
 
 export type PhaseTime = {
   readonly day: number;
@@ -84,6 +88,7 @@ export type PromptSelect = {
 
 export type PromptDef = {
   readonly id: string;
+  readonly originFactionId?: string;
   readonly label: string;
   readonly scope: PromptScope;
   readonly at: { readonly phase: 'night' | 'junkie' | 'day' | 'reactive'; readonly order: number };
@@ -132,10 +137,11 @@ export type RuleOutcomeSpec =
   | { readonly kind: 'CollateralDefender'; readonly selfKillType: string; readonly reason: string }
   | {
       readonly kind: 'AuraSignal';
-      readonly signal: 'evil' | 'good' | 'neutral' | 'vampire' | 'unknown';
+      readonly signal: string;
       readonly label: string;
       readonly reason: string;
     }
+  | { readonly kind: 'RevealRole'; readonly reason: string }
   | { readonly kind: 'Action'; readonly action: InlineDrugActionDef; readonly reason: string }
   | {
       readonly kind: 'Actions';
@@ -157,16 +163,22 @@ export type RuleDef = {
   readonly fn: DispatchFnName;
   readonly argTypes: readonly string[];
   readonly layer: RuleLayer;
+  readonly layerRank?: number;
   readonly outcome: RuleOutcomeSpec;
   readonly span?: SourceSpan;
 };
 
-export type BundleDef = {
-  readonly name: string;
+export type FactionDef = {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: string;
+  readonly color: string;
+  readonly winsWith: PartyRef;
+  readonly aura?: string;
   readonly traits: readonly string[];
   readonly prompts: readonly PromptDef[];
   readonly triggers: readonly TriggerRuleDef[];
-  readonly packId: string;
+  readonly rulesetId: string;
 };
 
 export type WinConditionDef = {
@@ -180,7 +192,12 @@ export type RoleDef = {
   readonly name: string;
   readonly icon: string;
   readonly color: string;
-  readonly uses: readonly string[];
+  readonly joins: readonly string[];
+  readonly winsWith: PartyRef;
+  readonly explicitWinsWith?: PartyRef;
+  readonly aura?: string;
+  readonly hasExplicitIcon?: boolean;
+  readonly hasExplicitColor?: boolean;
   readonly traits: readonly string[];
   readonly intrinsicDefense?: string;
   readonly winCondition?: WinConditionDef;
@@ -188,7 +205,7 @@ export type RoleDef = {
   readonly prompts: readonly PromptDef[];
   readonly triggers: readonly TriggerRuleDef[];
   readonly winOn?: string;
-  readonly packId: string;
+  readonly rulesetId: string;
 };
 
 export type WakeOrderDef = {
@@ -196,13 +213,13 @@ export type WakeOrderDef = {
   readonly revealOnly: readonly string[];
 };
 
-export type PackIR = {
+export type RulesetIR = {
   readonly id: string;
-  readonly layer: RuleLayer;
+  readonly extends?: string;
   readonly sourceFile: string;
   readonly types: readonly TypeNode[];
   readonly targetModes: readonly { readonly effectType: string; readonly mode: TargetModeKind }[];
-  readonly bundles: readonly BundleDef[];
+  readonly factions: readonly FactionDef[];
   readonly roles: readonly RoleDef[];
   readonly rules: readonly RuleDef[];
   readonly wakeOrder?: WakeOrderDef;
@@ -211,11 +228,11 @@ export type PackIR = {
 export type CompiledProgram = {
   readonly types: Readonly<Record<string, TypeNode>>;
   readonly targetModes: Readonly<Record<string, TargetModeKind>>;
-  readonly bundles: Readonly<Record<string, BundleDef>>;
+  readonly factions: Readonly<Record<string, FactionDef>>;
   readonly roles: Readonly<Record<string, RoleDef>>;
   readonly rules: readonly RuleDef[];
   readonly wakeOrder: WakeOrderDef;
-  readonly packs: readonly PackIR[];
+  readonly rulesets: readonly RulesetIR[];
   readonly errors: readonly DslDiagnostic[];
   readonly ambiguities: readonly AmbiguityDiagnostic[];
 };

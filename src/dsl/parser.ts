@@ -1,10 +1,10 @@
 import type {
-  BundleDef,
   DispatchFnName,
   DslDiagnostic,
   EmitSpec,
+  FactionDef,
   InlineDrugActionDef,
-  PackIR,
+  PartyRef,
   PromptCadence,
   PromptDef,
   PromptGuard,
@@ -13,8 +13,8 @@ import type {
   PromptSelect,
   RoleDef,
   RuleDef,
-  RuleLayer,
   RuleOutcomeSpec,
+  RulesetIR,
   Stage,
   TargetModeKind,
   TriggerRuleDef,
@@ -332,11 +332,20 @@ type ParsedActionBody = {
   readonly hint: PromptHint;
 };
 
-function parseActionBody(c: ParserCursor, defaultLabel: string, allowPromptOnlyFields: boolean): ParsedActionBody | null {
+function parseActionBody(
+  c: ParserCursor,
+  defaultLabel: string,
+  allowPromptOnlyFields: boolean,
+  defaultGroupTrait?: string,
+  defaultScopeKind: 'self' | 'group' = 'self',
+): ParsedActionBody | null {
   if (!expectSym(c, '{')) return null;
 
   let label = defaultLabel;
-  let scope: PromptScope = { kind: 'self' };
+  let scope: PromptScope =
+    defaultScopeKind === 'group' && defaultGroupTrait
+      ? { kind: 'group', trait: defaultGroupTrait }
+      : { kind: 'self' };
   let at: PromptDef['at'] = { phase: allowPromptOnlyFields ? 'night' : 'junkie', order: 50 };
   let guard: PromptGuard = { kind: 'always' };
   let select: PromptSelect = { min: 1, max: 1, pool: 'alive' };
@@ -379,10 +388,16 @@ function parseActionBody(c: ParserCursor, defaultLabel: string, allowPromptOnlyF
         if (sTok?.value === 'self') {
           scope = { kind: 'self' };
         } else if (sTok?.value === 'group') {
-          expectSym(c, '(');
-          const trait = parseDottedName(c);
-          expectSym(c, ')');
-          if (trait) scope = { kind: 'group', trait };
+          if (isSym(peek(c), '(')) {
+            advance(c);
+            const trait = parseDottedName(c);
+            expectSym(c, ')');
+            if (trait) scope = { kind: 'group', trait };
+          } else if (defaultGroupTrait) {
+            scope = { kind: 'group', trait: defaultGroupTrait };
+          } else {
+            addError(c, sTok, `scope: group ohne Argument ist nur innerhalb einer faction erlaubt.`);
+          }
         } else if (sTok) {
           addError(c, sTok, `Unbekannter scope "${sTok.value}".`);
         }
@@ -446,12 +461,34 @@ function parseActionBody(c: ParserCursor, defaultLabel: string, allowPromptOnlyF
   return { label, scope, at, guard, select, cadence, emits, hint };
 }
 
-function parsePromptBlock(c: ParserCursor): PromptDef | null {
-  const idTok = expectIdent(c);
-  if (!idTok) return null;
-  const body = parseActionBody(c, idTok.value, true);
+function parsePromptBlock(
+  c: ParserCursor,
+  ownerName: string,
+  index: number,
+  defaultGroupTrait?: string,
+  originFactionId?: string,
+): PromptDef | null {
+  let promptId: string;
+  if (isSym(peek(c), '{')) {
+    promptId = `${ownerName}#${index}`;
+  } else {
+    const idTok = expectIdent(c);
+    if (!idTok) return null;
+    promptId = idTok.value;
+  }
+  const body = parseActionBody(
+    c,
+    promptId,
+    true,
+    defaultGroupTrait,
+    originFactionId ? 'group' : 'self',
+  );
   if (!body) return null;
-  return { id: idTok.value, ...body };
+  return {
+    id: promptId,
+    ...(originFactionId ? { originFactionId } : {}),
+    ...body,
+  };
 }
 
 function parseTriggerRule(c: ParserCursor, ownerName: string, index: number): TriggerRuleDef | null {
@@ -553,13 +590,14 @@ function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
     expectSym(c, ',');
     const reason = expectString(c) ?? '';
     expectSym(c, ')');
-    const signal = (sigTok?.value ?? 'unknown') as
-      | 'evil'
-      | 'good'
-      | 'neutral'
-      | 'vampire'
-      | 'unknown';
+    const signal = sigTok?.value ?? 'unknown';
     return { kind: 'AuraSignal', signal, label, reason };
+  }
+
+  if (kindTok.value === 'RevealRole') {
+    const reason = expectString(c) ?? '';
+    expectSym(c, ')');
+    return { kind: 'RevealRole', reason };
   }
 
   if (kindTok.value === 'SacrificeDefender' || kindTok.value === 'CollateralDefender') {
@@ -626,10 +664,17 @@ function parseRuleOutcome(c: ParserCursor): RuleOutcomeSpec | null {
   }
 }
 
+function parsePartyRef(c: ParserCursor): PartyRef | undefined {
+  const refTok = expectIdent(c);
+  if (!refTok) return undefined;
+  if (refTok.value === 'self') return { kind: 'self' };
+  return { kind: 'faction', factionId: refTok.value };
+}
+
 export function parseWerwolf(
   source: string,
   file = '<input>',
-): { readonly pack: PackIR | null; readonly errors: readonly DslDiagnostic[] } {
+): { readonly pack: RulesetIR | null; readonly errors: readonly DslDiagnostic[] } {
   const lexed = tokenizeWerwolf(source, file);
   const errors: DslDiagnostic[] = [...lexed.errors];
   const c: ParserCursor = {
@@ -639,51 +684,29 @@ export function parseWerwolf(
     pos: 0,
   };
 
-  let packId = file.replace(/\.(werwolf|kreis)$/, '');
-  let defaultLayer: RuleLayer = 'pack';
+  let rulesetId = file.replace(/\.(werwolf|kreis)$/, '');
+  let extendsRuleset: string | undefined;
 
-  if (isIdent(peek(c), 'pack')) {
+  if (isIdent(peek(c), 'ruleset')) {
     advance(c);
     const idTok = expectIdent(c);
-    if (idTok) packId = idTok.value;
-    if (isIdent(peek(c), 'layer')) {
+    if (idTok) rulesetId = idTok.value;
+    if (isIdent(peek(c), 'extends')) {
       advance(c);
-      const layerTok = expectIdent(c);
-      if (
-        layerTok?.value === 'core' ||
-        layerTok?.value === 'pack' ||
-        layerTok?.value === 'houserule'
-      ) {
-        defaultLayer = layerTok.value;
-      } else if (layerTok) {
-        addError(c, layerTok, `Ungültiger Layer "${layerTok.value}" (core|pack|houserule).`);
-      }
+      const parentTok = expectIdent(c);
+      if (parentTok) extendsRuleset = parentTok.value;
     }
   }
 
   const types: TypeNode[] = [];
   const targetModes: { readonly effectType: string; readonly mode: TargetModeKind }[] = [];
-  const bundles: BundleDef[] = [];
+  const factions: FactionDef[] = [];
   const roles: RoleDef[] = [];
   const rules: RuleDef[] = [];
-  let wakeOrder: PackIR['wakeOrder'];
+  let wakeOrder: RulesetIR['wakeOrder'];
   let ruleCounter = 0;
 
   while (peek(c).kind !== 'eof') {
-    let explicitLayer: RuleLayer | null = null;
-    if (isSym(peek(c), '@')) {
-      advance(c);
-      expectIdent(c, 'layer');
-      expectSym(c, '(');
-      const lTok = expectIdent(c);
-      expectSym(c, ')');
-      if (lTok?.value === 'core' || lTok?.value === 'pack' || lTok?.value === 'houserule') {
-        explicitLayer = lTok.value;
-      } else if (lTok) {
-        addError(c, lTok, `Ungültiger @layer("${lTok.value}").`);
-      }
-    }
-
     const head = peek(c);
     if (head.kind === 'eof') break;
 
@@ -767,10 +790,10 @@ export function parseWerwolf(
         } else if (fn === 'resolve' || fn === 'inspect' || fn === 'on_drug') {
           ruleCounter += 1;
           rules.push({
-            id: `${packId}:${fn}:${args.join(',')}#${ruleCounter}`,
+            id: `${rulesetId}:${fn}:${args.join(',')}#${ruleCounter}`,
             fn: fn as DispatchFnName,
             argTypes: args,
-            layer: explicitLayer ?? defaultLayer,
+            layer: rulesetId,
             outcome,
             span: { file, line: fnTok.line, col: fnTok.col },
           });
@@ -781,71 +804,30 @@ export function parseWerwolf(
       continue;
     }
 
-    if (isIdent(head, 'bundle')) {
+    if (isIdent(head, 'faction')) {
       advance(c);
       const nameTok = expectIdent(c);
       if (!expectSym(c, '{')) continue;
+      const factionId = nameTok?.value ?? 'Faction';
+      let label = factionId;
+      let icon = '🛡️';
+      let color = '#94a3b8';
+      let winsWith: PartyRef = { kind: 'self' };
+      let aura: string | undefined;
       let traits: string[] = [];
       const prompts: PromptDef[] = [];
       const triggers: TriggerRuleDef[] = [];
+      let pIdx = 0;
       let tIdx = 0;
 
       while (peek(c).kind !== 'eof' && !isSym(peek(c), '}')) {
         const inner = peek(c);
-        if (isIdent(inner, 'traits')) {
+        if (isIdent(inner, 'label')) {
           advance(c);
           expectSym(c, ':');
-          traits = [...traits, ...parseIdentOrDottedList(c)];
-        } else if (isIdent(inner, 'prompt')) {
-          advance(c);
-          const p = parsePromptBlock(c);
-          if (p) prompts.push(p);
-        } else if (isIdent(inner, 'on')) {
-          advance(c);
-          tIdx += 1;
-          const tr = parseTriggerRule(c, nameTok?.value ?? 'bundle', tIdx);
-          if (tr) triggers.push(tr);
-        } else {
-          addError(c, inner, `Unerwartetes Token "${inner.value}" im Bundle.`);
-          advance(c);
-        }
-      }
-      expectSym(c, '}');
-      if (nameTok) {
-        bundles.push({ name: nameTok.value, traits, prompts, triggers, packId });
-      }
-      continue;
-    }
-
-    if (isIdent(head, 'role')) {
-      advance(c);
-      const nameTok = expectIdent(c);
-      const uses: string[] = [];
-      if (isIdent(peek(c), 'with')) {
-        advance(c);
-        while (peek(c).kind !== 'eof' && !isSym(peek(c), '{')) {
-          const bTok = expectIdent(c);
-          if (bTok) uses.push(bTok.value);
-          if (isSym(peek(c), ',')) advance(c);
-          else break;
-        }
-      }
-      if (!expectSym(c, '{')) continue;
-
-      let icon = '🎭';
-      let color = '#94a3b8';
-      let traits: string[] = [];
-      let intrinsicDefense: string | undefined;
-      let winCondition: WinConditionDef | undefined;
-      const replacements: { readonly from: string; readonly to: string }[] = [];
-      const prompts: PromptDef[] = [];
-      const triggers: TriggerRuleDef[] = [];
-      let winOn: string | undefined;
-      let tIdx = 0;
-
-      while (peek(c).kind !== 'eof' && !isSym(peek(c), '}')) {
-        const inner = peek(c);
-        if (isIdent(inner, 'icon')) {
+          const s = expectString(c);
+          if (s !== null) label = s;
+        } else if (isIdent(inner, 'icon')) {
           advance(c);
           expectSym(c, ':');
           const s = expectString(c);
@@ -855,6 +837,112 @@ export function parseWerwolf(
           expectSym(c, ':');
           const s = expectString(c);
           if (s !== null) color = s;
+        } else if (isIdent(inner, 'wins_with')) {
+          advance(c);
+          expectSym(c, ':');
+          const w = parsePartyRef(c);
+          if (w) winsWith = w;
+        } else if (isIdent(inner, 'aura')) {
+          advance(c);
+          expectSym(c, ':');
+          const aTok = expectIdent(c);
+          if (aTok) aura = aTok.value;
+        } else if (isIdent(inner, 'traits')) {
+          advance(c);
+          expectSym(c, ':');
+          traits = [...traits, ...parseIdentOrDottedList(c)];
+        } else if (isIdent(inner, 'prompt')) {
+          advance(c);
+          pIdx += 1;
+          const p = parsePromptBlock(c, factionId, pIdx, `Group.${factionId}`, factionId);
+          if (p) prompts.push(p);
+        } else if (isIdent(inner, 'on')) {
+          advance(c);
+          tIdx += 1;
+          const tr = parseTriggerRule(c, factionId, tIdx);
+          if (tr) triggers.push(tr);
+        } else {
+          addError(c, inner, `Unerwartetes Token "${inner.value}" in Faction.`);
+          advance(c);
+        }
+      }
+      expectSym(c, '}');
+      if (nameTok) {
+        factions.push({
+          id: factionId,
+          label,
+          icon,
+          color,
+          winsWith,
+          aura,
+          traits,
+          prompts,
+          triggers,
+          rulesetId,
+        });
+      }
+      continue;
+    }
+
+    if (isIdent(head, 'role')) {
+      advance(c);
+      const nameTok = expectIdent(c);
+      const joins: string[] = [];
+      if (isIdent(peek(c), 'joins')) {
+        advance(c);
+        while (peek(c).kind !== 'eof' && !isSym(peek(c), '{')) {
+          const fTok = expectIdent(c);
+          if (fTok) joins.push(fTok.value);
+          if (isSym(peek(c), ',')) advance(c);
+          else break;
+        }
+      }
+      if (!expectSym(c, '{')) continue;
+
+      let icon = '🎭';
+      let color = '#94a3b8';
+      let hasExplicitIcon = false;
+      let hasExplicitColor = false;
+      let explicitWinsWith: PartyRef | undefined;
+      let aura: string | undefined;
+      let traits: string[] = [];
+      let intrinsicDefense: string | undefined;
+      let winCondition: WinConditionDef | undefined;
+      const replacements: { readonly from: string; readonly to: string }[] = [];
+      const prompts: PromptDef[] = [];
+      const triggers: TriggerRuleDef[] = [];
+      let winOn: string | undefined;
+      let pIdx = 0;
+      let tIdx = 0;
+
+      while (peek(c).kind !== 'eof' && !isSym(peek(c), '}')) {
+        const inner = peek(c);
+        if (isIdent(inner, 'icon')) {
+          advance(c);
+          expectSym(c, ':');
+          const s = expectString(c);
+          if (s !== null) {
+            icon = s;
+            hasExplicitIcon = true;
+          }
+        } else if (isIdent(inner, 'color')) {
+          advance(c);
+          expectSym(c, ':');
+          const s = expectString(c);
+          if (s !== null) {
+            color = s;
+            hasExplicitColor = true;
+          }
+        } else if (isIdent(inner, 'wins_with')) {
+          advance(c);
+          expectSym(c, ':');
+          const w = parsePartyRef(c);
+          if (w) explicitWinsWith = w;
+        } else if (isIdent(inner, 'aura')) {
+          advance(c);
+          expectSym(c, ':');
+          const aTok = expectIdent(c);
+          if (aTok) aura = aTok.value;
         } else if (isIdent(inner, 'intrinsic_defense')) {
           advance(c);
           expectSym(c, ':');
@@ -899,7 +987,8 @@ export function parseWerwolf(
           if (from && to) replacements.push({ from, to });
         } else if (isIdent(inner, 'prompt')) {
           advance(c);
-          const p = parsePromptBlock(c);
+          pIdx += 1;
+          const p = parsePromptBlock(c, nameTok?.value ?? 'role', pIdx);
           if (p) prompts.push(p);
         } else if (isIdent(inner, 'on')) {
           advance(c);
@@ -918,7 +1007,12 @@ export function parseWerwolf(
           name: nameTok.value,
           icon,
           color,
-          uses,
+          joins,
+          winsWith: explicitWinsWith ?? { kind: 'self' },
+          explicitWinsWith,
+          aura,
+          hasExplicitIcon,
+          hasExplicitColor,
           traits,
           intrinsicDefense,
           winCondition,
@@ -926,7 +1020,7 @@ export function parseWerwolf(
           prompts,
           triggers,
           winOn,
-          packId,
+          rulesetId,
         });
       }
       continue;
@@ -963,12 +1057,12 @@ export function parseWerwolf(
 
   return {
     pack: {
-      id: packId,
-      layer: defaultLayer,
+      id: rulesetId,
+      extends: extendsRuleset,
       sourceFile: file,
       types,
       targetModes,
-      bundles,
+      factions,
       roles,
       rules,
       wakeOrder,

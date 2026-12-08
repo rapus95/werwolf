@@ -10,6 +10,7 @@ import {
 } from '../src/engine/evaluator.ts';
 import { computePhasePrompts } from '../src/engine/scheduler.ts';
 import type { GroundFact } from '../src/engine/types.ts';
+import { computeAliveFactionSummary } from '../src/ui/roleInfo.ts';
 
 function setupBasePlayers(assignments: Record<string, string[]>): GroundFact[] {
   const facts: GroundFact[] = [];
@@ -722,7 +723,7 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
 
   it('15. Zero-TS Reuse Stress Test: AlterMann (ConsumeAndBlock) & Silberpfeil cross-cutting pierce via pure .werwolf houserule', () => {
     const customWerwolf = `
-pack stress_test layer houserule
+ruleset stress_test extends freiburg
 
 struct Silberpfeil <: NachtAngriff
 struct AlterMannSchutz <: PassiveDefense
@@ -736,17 +737,15 @@ rule resolve(NachtAngriff, AlterMannSchutz) => ConsumeAndBlock("Alter Mann über
 rule resolve(Silberpfeil, VampirImmunität) => Pierce("Silberpfeil durchbohrt Vampir-Immunität")
 rule resolve(Silberpfeil, GuardSchutz)     => Pierce("Silberpfeil durchbohrt Guard-Schutz direkt")
 
-role AlterMann {
+role AlterMann joins Village {
   icon: "👴"
   color: "#94a3b8"
-  traits: [Faction.Village, Aura.Good]
   intrinsic_defense: AlterMannSchutz
 }
 
-role Schütze {
+role Schütze joins Village {
   icon: "🎯"
   color: "#f97316"
-  traits: [Faction.Village, Aura.Good]
 
   prompt shoot_silver {
     label: "Silberpfeil abfeuern"
@@ -831,5 +830,76 @@ role Schütze {
     const dawnRes = evaluateLog(log, ir);
     expect(dawnRes.players.find((p) => p.playerId === 'D')?.alive).toBe(true);
     expect(dawnRes.players.find((p) => p.playerId === 'V')?.alive).toBe(true);
+  });
+
+  it('17. Custom .werwolf faction Kult + RevealRole Seher + dynamic Faction HUD with zero TS hardcoding', () => {
+    const customWerwolf = `
+ruleset kult_test extends freiburg
+
+struct KultFluch <: NachtAngriff
+struct AuraKult  <: AuraBöse
+bind TargetMode(KultFluch) = ByHouse
+
+rule inspect(SeherLinse, AuraTag) => RevealRole("Hausregel: Seherin sieht die genaue Rolle")
+
+faction Kult {
+  label: "Kult"
+  icon: "🕯️"
+  color: "#a855f7"
+  aura: AuraKult
+
+  prompt {
+    label: "Kult wählt ein Opfer"
+    at: night(45)
+    select: 1..1 from alive where !has(Group.Kult)
+    cadence: every(1)
+    emit: [KultFluch]
+  }
+}
+
+role Kultist joins Kult {}
+
+wake_order {
+  active: [Kultist, Werwolf, WeißerWolf, Seher]
+  reveal_only: [Gerber]
+}
+`;
+    const customIr = loadBuiltinProgram(customWerwolf);
+    expect(customIr.errors).toEqual([]);
+    expect(customIr.ambiguities).toEqual([]);
+
+    const log = setupBasePlayers({
+      K1: ['Kultist'],
+      W1: ['Werwolf'],
+      WW: ['WeißerWolf'],
+      S1: ['Seher'],
+      G1: ['Gerber'],
+      D1: ['Dorfbewohner'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'Kult#1', 'K1', [eff('KultFluch')], ['D1']);
+    addAction(log, 1, 'Night', 'seer_check', 'S1', [eff('SeherLinse')], ['K1']);
+
+    const nightRes = evaluateLog(log, customIr);
+
+    // Pack attack badge pulls icon & color from faction Kult automatically
+    const kultEdge = nightRes.edges.find((e) => e.effectType === 'KultFluch')!;
+    expect(kultEdge.isGroupScope).toBe(true);
+    expect(kultEdge.groupIcon).toBe('🕯️');
+    expect(kultEdge.groupColor).toBe('#a855f7');
+
+    // RevealRole dispatch reveals exact role on SeherLinse + AuraKult <: AuraBöse
+    const inspectedK1 = nightRes.players.find((p) => p.playerId === 'K1')!;
+    expect(inspectedK1.lastInspection?.signal).toBe('reveal');
+    expect(inspectedK1.lastInspection?.label).toBe('🕯️ Kultist');
+
+    // Alive Faction HUD renders Kultist (Kult), Werwolf (Wölfe), Seher+Gerber+Dorf (Dorf=3), WeißerWolf (solo icon)
+    const hud = computeAliveFactionSummary(customIr, nightRes.players);
+    expect(hud).toEqual([
+      { icon: '🐺', label: 'Wölfe', count: 1 },
+      { icon: '🕯️', label: 'Kult', count: 1 },
+      { icon: '🏘️', label: 'Dorf', count: 3 },
+      { icon: '🐺‍❄️', label: 'WeißerWolf', count: 1 },
+    ]);
   });
 });

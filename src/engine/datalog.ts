@@ -1,6 +1,7 @@
 import type { CompiledProgram, EmitSpec, PhaseTime, RoleDef } from '../dsl/ir.ts';
-import { dispatchMethod, isSubtype } from './dispatch.ts';
+import { dispatchMethod, isSubtype, subtypeDistance } from './dispatch.ts';
 import type {
+  DispatchOutcome,
   GroundFact,
   NightEdge,
   PlayerRuntimeState,
@@ -145,12 +146,62 @@ export function getPlayerTraits(p: WorkingPlayer, ir: CompiledProgram): string[]
 }
 
 export function getAuraStructForPlayer(p: WorkingPlayer, ir: CompiledProgram): string {
-  const traits = getPlayerTraits(p, ir);
-  if (traits.includes('Aura.Vampire')) return 'AuraVampir';
-  if (traits.includes('Aura.Witch')) return 'AuraHexe';
-  if (traits.includes('Aura.Evil')) return 'AuraBöse';
-  if (traits.includes('Aura.Neutral')) return 'AuraNeutral';
-  return 'AuraGut';
+  const candidates: string[] = [];
+  for (const rId of p.roles) {
+    const auraType = ir.roles[rId]?.aura;
+    if (auraType && ir.types[auraType]) {
+      candidates.push(auraType);
+    }
+  }
+  for (const tr of getPlayerTraits(p, ir)) {
+    if (!tr.startsWith('Aura.')) continue;
+    const rawType = tr.slice(5);
+    if (ir.types[rawType] && isSubtype(ir.types, rawType, 'AuraTag')) {
+      candidates.push(rawType);
+    }
+  }
+
+  let best: string | undefined;
+  let bestDist = -1;
+  for (const cand of candidates) {
+    const dist = subtypeDistance(ir.types, cand, 'AuraTag');
+    if (dist !== null && dist >= bestDist) {
+      bestDist = dist;
+      best = cand;
+    }
+  }
+  if (best) return best;
+
+  const firstConcreteAura = Object.values(ir.types).find(
+    (t) => t.kind === 'struct' && isSubtype(ir.types, t.name, 'AuraTag'),
+  );
+  return firstConcreteAura?.name ?? 'AuraTag';
+}
+
+export function resolveInspectionOutcome(
+  insp: DispatchOutcome,
+  target: { readonly roles: readonly string[] },
+  ir: CompiledProgram,
+): { readonly signal: string; readonly label: string; readonly reason: string } {
+  if (!insp.ok) {
+    return { signal: 'unknown', label: 'Unbekannt', reason: 'Keine Regel' };
+  }
+  if (insp.outcome.kind === 'AuraSignal') {
+    return insp.outcome;
+  }
+  if (insp.outcome.kind === 'RevealRole') {
+    const roleLabels = target.roles.map((rId) => {
+      const def = ir.roles[rId];
+      return def ? `${def.icon} ${def.name}` : rId;
+    });
+    const label = roleLabels.length > 0 ? roleLabels.join(' + ') : 'Ohne Rolle';
+    return {
+      signal: 'reveal',
+      label,
+      reason: insp.outcome.reason,
+    };
+  }
+  return { signal: 'unknown', label: 'Unbekannt', reason: 'Keine Regel' };
 }
 
 export function addRelationEdge(
@@ -242,11 +293,26 @@ export function classifyEmitCategory(
 function findPromptMetaForEdge(
   ir: CompiledProgram,
   promptId: string,
-): { readonly roleIcon: string; readonly isGroupScope: boolean } | undefined {
+): { readonly icon: string; readonly color: string; readonly isGroupScope: boolean } | undefined {
+  for (const faction of Object.values(ir.factions)) {
+    const prompt = faction.prompts.find((p) => p.id === promptId);
+    if (prompt) {
+      return {
+        icon: faction.icon,
+        color: faction.color,
+        isGroupScope: prompt.scope.kind === 'group',
+      };
+    }
+  }
   for (const role of Object.values(ir.roles)) {
     const prompt = role.prompts.find((p) => p.id === promptId);
     if (prompt) {
-      return { roleIcon: role.icon, isGroupScope: prompt.scope.kind === 'group' };
+      const originFaction = prompt.originFactionId ? ir.factions[prompt.originFactionId] : undefined;
+      return {
+        icon: originFaction?.icon ?? role.icon,
+        color: originFaction?.color ?? role.color,
+        isGroupScope: prompt.scope.kind === 'group',
+      };
     }
   }
   return undefined;
@@ -291,7 +357,8 @@ export function buildNightEdge(
     category: classifyEmitCategory(f.emits, ir),
     label: f.effectType,
     isGroupScope: meta?.isGroupScope,
-    groupIcon: meta?.roleIcon,
+    groupIcon: meta?.icon,
+    groupColor: meta?.color,
     subjectPlayerId,
     pullAnchorHouseId,
   };
@@ -662,10 +729,7 @@ export function expandCycleClaimsAndDefenses(
           if (!tp) continue;
           const auraStruct = getAuraStructForPlayer(tp, ir);
           const insp = dispatchMethod('inspect', [effectType, auraStruct], ir.rules, ir.types);
-          const sig =
-            insp.ok && insp.outcome.kind === 'AuraSignal'
-              ? insp.outcome
-              : { signal: 'unknown', label: 'Unbekannt', reason: 'Keine Regel' };
+          const sig = resolveInspectionOutcome(insp, tp, ir);
           tp.lastInspection = {
             byPlayerId: f.actorId,
             lens: effectType,

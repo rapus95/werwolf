@@ -13,17 +13,22 @@ function esc(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-const PRESET_VAMPIRE_PIRACY = `pack lokale_hausregeln layer houserule
+const PRESET_VAMPIRE_PIRACY = `ruleset lokale_hausregeln extends freiburg
 
 // Beispiel Type Piracy: Heiltrank schützt nicht gegen Vampirbiss
-@layer(houserule)
 rule resolve(Vampirbiss, Heiltrank) => Pierce("Hausregel: Heiltrank wirkt nicht gegen Vampirbiss")
 `;
 
-const PRESET_SEER_BYHOUSE = `pack lokale_hausregeln layer houserule
+const PRESET_SEER_BYHOUSE = `ruleset lokale_hausregeln extends freiburg
 
 // Seherin prüft das Haus statt direkt die Person
 bind TargetMode(SeherLinse) = ByHouse
+`;
+
+const PRESET_SEER_REVEAL = `ruleset lokale_hausregeln extends freiburg
+
+// Full-Reveal Seherin per 2D Multiple Dispatch
+rule inspect(SeherLinse, AuraTag) => RevealRole("Hausregel: Seherin sieht die genaue Rolle")
 `;
 
 export function renderDslView(
@@ -50,6 +55,7 @@ export function renderDslView(
         <div class="btn-row">
           <button type="button" class="btn btn-secondary btn-sm" id="preset-vamp-btn">+ Vampir/Heiltrank</button>
           <button type="button" class="btn btn-secondary btn-sm" id="preset-seer-btn">+ Seher ByHouse</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="preset-seer-reveal-btn">+ Full-Reveal Seher</button>
           <button type="button" class="btn btn-ghost btn-sm" id="export-kreis-btn">⬇ Export</button>
           <button type="button" class="btn btn-ghost btn-sm" id="open-log-from-dsl-btn">≡ Log / Backup</button>
         </div>
@@ -70,7 +76,7 @@ export function renderDslView(
       <section class="card">
         <div class="card-head">
           <h2>Geladene Rollen (${roles.length}) &amp; Regeln (${ir.rules.length})</h2>
-          <span class="badge">${ir.packs.length} Packs</span>
+          <span class="badge">${ir.rulesets.length} Rulesets · ${Object.keys(ir.factions).length} Fraktionen</span>
         </div>
         <div class="roles-catalog">
           ${roles
@@ -79,7 +85,7 @@ export function renderDslView(
             <div class="role-doc">
               <div class="role-doc-head">
                 <span style="color:${r.color}">${esc(r.icon)} <strong>${esc(r.name)}</strong></span>
-                <span class="muted">${esc(r.packId)}</span>
+                <span class="muted">${esc(r.rulesetId)}</span>
               </div>
               <div class="muted small">Traits: ${esc(r.traits.join(', ') || '–')}</div>
               ${
@@ -131,6 +137,13 @@ export function renderDslView(
   container.querySelector('#preset-seer-btn')?.addEventListener('click', () => {
     if (editor) {
       editor.value = PRESET_SEER_BYHOUSE;
+      cb.onApplyHouseRules(editor.value);
+    }
+  });
+
+  container.querySelector('#preset-seer-reveal-btn')?.addEventListener('click', () => {
+    if (editor) {
+      editor.value = PRESET_SEER_REVEAL;
       cb.onApplyHouseRules(editor.value);
     }
   });

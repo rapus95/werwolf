@@ -84,13 +84,20 @@ export function renderRoleInfoBox(ir: CompiledProgram, roleId: string): string {
           .join('')
       : '<li class="muted">Passive Rolle (keine eigene Aufruf-Aktion).</li>';
 
+  const winsWithText =
+    role.winsWith.kind === 'faction'
+      ? `Gewinnt mit: ${ir.factions[role.winsWith.factionId]?.label ?? role.winsWith.factionId}`
+      : 'Gewinnt als Solo (self)';
+
   return `
     <div class="role-info-box" role="region" aria-label="Rollen-Kurzinfo">
       <div class="role-info-head">
-        <span style="color:${esc(role.color)}">${esc(role.icon)} <strong>${esc(role.name)}</strong> <small class="muted">(${esc(role.packId)})</small></span>
+        <span style="color:${esc(role.color)}">${esc(role.icon)} <strong>${esc(role.name)}</strong> <small class="muted">(${esc(role.rulesetId)})</small></span>
         <button type="button" class="btn btn-ghost btn-sm" data-close-role-info="true" aria-label="Info schließen">✕</button>
       </div>
       <div class="role-info-traits">
+        <span class="badge">${esc(winsWithText)}</span>
+        ${role.joins.length > 0 ? `<span class="badge">joins ${esc(role.joins.join(', '))}</span>` : ''}
         <span class="badge">${esc(role.traits.join(' · ') || 'Keine Traits')}</span>
         ${
           role.intrinsicDefense
@@ -129,40 +136,65 @@ export function computeAliveFactionSummary(
   const living = players.filter((p) => p.alive);
   if (living.length === 0) return [];
 
-  let wolves = 0;
-  let vampires = 0;
-  let solo = 0;
-  let village = 0;
+  const factionCounts = new Map<string, number>();
+  const soloBuckets = new Map<string, { icon: string; label: string; count: number }>();
   let lovers = 0;
 
   for (const p of living) {
-    const traits = new Set<string>(p.resolvedTraits);
-    for (const rId of p.roles) {
-      const def = ir.roles[rId];
-      if (def) {
-        for (const t of def.traits) traits.add(t);
-      }
-    }
-    if (traits.has('Faction.Wolf') || p.roles.some((r) => isSubtype(ir.types, r, 'Werwolf'))) {
-      wolves += 1;
-    } else if (traits.has('Faction.Vampire')) {
-      vampires += 1;
-    } else if (traits.has('Faction.Solo')) {
-      solo += 1;
-    } else if (p.roles.length > 0 || traits.has('Faction.Village')) {
-      village += 1;
-    }
-
     if (p.loversWith.some((partnerId) => living.some((o) => o.playerId === partnerId))) {
       lovers += 1;
+    }
+    if (p.roles.length === 0) continue;
+
+    let soloRoleId: string | undefined;
+    const targetFactions: string[] = [];
+
+    for (const rId of p.roles) {
+      const def = ir.roles[rId];
+      if (!def) continue;
+      if (def.winsWith.kind === 'self') {
+        soloRoleId = soloRoleId ?? def.id;
+      } else {
+        targetFactions.push(def.winsWith.factionId);
+      }
+    }
+
+    if (soloRoleId) {
+      const def = ir.roles[soloRoleId]!;
+      const cur = soloBuckets.get(def.id);
+      if (cur) cur.count += 1;
+      else soloBuckets.set(def.id, { icon: def.icon, label: def.name, count: 1 });
+    } else if (targetFactions.length > 0) {
+      const uniqueFactions = Array.from(new Set(targetFactions));
+      const chosen =
+        uniqueFactions.find((fId) => (ir.factions[fId]?.prompts.length ?? 0) > 0) ??
+        uniqueFactions[0]!;
+      factionCounts.set(chosen, (factionCounts.get(chosen) ?? 0) + 1);
     }
   }
 
   const out: FactionCount[] = [];
-  if (wolves > 0) out.push({ icon: '🐺', label: 'Wölfe', count: wolves });
-  if (vampires > 0) out.push({ icon: '🧛', label: 'Vampire', count: vampires });
-  if (solo > 0) out.push({ icon: '🎯', label: 'Solo', count: solo });
-  if (village > 0) out.push({ icon: '🏘️', label: 'Dorf', count: village });
-  if (lovers > 0) out.push({ icon: '💘', label: 'Verliebt', count: lovers });
+  const declaredFactions = Object.values(ir.factions);
+  for (const f of declaredFactions) {
+    if (f.prompts.length === 0) continue;
+    const count = factionCounts.get(f.id) ?? 0;
+    if (count > 0) out.push({ icon: f.icon, label: f.label, count });
+  }
+  for (const f of declaredFactions) {
+    if (f.prompts.length > 0) continue;
+    const count = factionCounts.get(f.id) ?? 0;
+    if (count > 0) out.push({ icon: f.icon, label: f.label, count });
+  }
+  for (const [fId, count] of factionCounts.entries()) {
+    if (!ir.factions[fId] && count > 0) {
+      out.push({ icon: '🛡️', label: fId, count });
+    }
+  }
+  for (const solo of soloBuckets.values()) {
+    out.push({ icon: solo.icon, label: solo.label, count: solo.count });
+  }
+  if (lovers > 0) {
+    out.push({ icon: '💘', label: 'Verliebt', count: lovers });
+  }
   return out;
 }

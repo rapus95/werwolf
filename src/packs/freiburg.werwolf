@@ -1,6 +1,6 @@
-pack freiburg layer pack
+ruleset freiburg extends core
 
-// Zusätzliche Typen dieses Regel-Packs
+// Zusätzliche Typen dieses Rulesets
 struct Vampirbiss       <: NachtAngriff
 struct InquisitorBrand  <: Unblockbar
 struct InquisitorLinse  <: Info
@@ -62,24 +62,25 @@ rule on_drug(Zuhälter) => Action {
 
 rule on_drug(Guard) => GrantDefense(GuardExtraLeben, "Guard auf Drogen: überlebt nächsten Angriff in seiner Guardian-Rolle")
 
-// Vampir-Rudel-Bundle
-bundle VampirePack {
-  traits: [Faction.Vampire, Aura.Vampire, Group.Vampires]
+// Vampir-Fraktion
+faction Vampires {
+  label: "Vampire"
+  icon: "🧛"
+  color: "#dc2626"
+  aura: AuraVampir
 
   prompt vampire_pack_bite {
     label: "Vampire wählen gemeinsam ein Beiß-Haus"
-    scope: group(Group.Vampires)
     at: night(40)
-    select: 1..1 from alive where !has(Faction.Vampire)
+    select: 1..1 from alive where !has(Group.Vampires)
     cadence: every(1)
     emit: [Vampirbiss]
   }
 }
 
-role Drogendealer {
+role Drogendealer joins Village {
   icon: "💊"
   color: "#10b981"
-  traits: [Faction.Village, Aura.Good]
 
   prompt give_drugs {
     label: "Drogendealer verteilt Drogen (erwacht zuerst)"
@@ -91,40 +92,36 @@ role Drogendealer {
   }
 }
 
-role Vampir with VampirePack {
-  icon: "🧛"
-  color: "#dc2626"
+role Vampir joins Vampires {
   intrinsic_defense: VampirImmunität
 
   on Vampirbiss => defer(PostVote)
 }
 
-role WeißerWolf with WolfPack {
+role WeißerWolf joins Wolves {
+  wins_with: self
   icon: "🐺‍❄️"
   color: "#e2e8f0"
-  replace Faction.Wolf -> Faction.Solo
 
   prompt devour_wolf {
     label: "Weißer Wolf frisst optional einen Mitwolf"
     scope: self
     at: night(55)
-    select: 0..1 from alive where has(Group.Pack) && !self
+    select: 0..1 from alive where has(Group.Wolves) && !self
     cadence: every(2, from: 2)
     emit: [Wolfsbiss]
   }
 }
 
-role Gerber {
+role Gerber joins Village {
   icon: "🪓"
   color: "#b45309"
-  traits: [Faction.Solo, Aura.Good]
   win_on: Lynch(day: 1, buff: GerberDrugWin)
 }
 
-role Dorfmatratze {
+role Dorfmatratze joins Village {
   icon: "🛏️"
   color: "#f472b6"
-  traits: [Faction.Village, Aura.Good]
 
   prompt visit_house {
     label: "Dorfmatratze wählt ein Haus zum Übernachten"
@@ -136,10 +133,9 @@ role Dorfmatratze {
   }
 }
 
-role Zuhälter {
+role Zuhälter joins Village {
   icon: "🎩"
   color: "#fb923c"
-  traits: [Faction.Village, Aura.Good]
 
   prompt pimp_designate {
     label: "Zuhälter designiert seine Zwangsprostituierte"
@@ -162,10 +158,9 @@ role Zuhälter {
   }
 }
 
-role Guard {
+role Guard joins Village {
   icon: "🛡️"
   color: "#38bdf8"
-  traits: [Faction.Village, Aura.Good]
 
   prompt guard_protect {
     label: "Guard schützt das Haus einer Person (ByLocation)"
@@ -177,10 +172,9 @@ role Guard {
   }
 }
 
-role Inquisitor {
+role Inquisitor joins Village {
   icon: "🕯️"
   color: "#fbbf24"
-  traits: [Faction.Village, Aura.Good]
 
   prompt inquisitor_burn {
     label: "Inquisitor springt auf: 'Brenn!'"
@@ -193,10 +187,9 @@ role Inquisitor {
   }
 }
 
-role Prinz {
+role Prinz joins Village {
   icon: "👑"
   color: "#facc15"
-  traits: [Faction.Village, Aura.Good]
   intrinsic_defense: PrinzSchutz
 }
 

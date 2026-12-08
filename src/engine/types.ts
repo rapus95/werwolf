@@ -184,6 +184,7 @@ export type NightEdge = {
   readonly label: string;
   readonly isGroupScope?: boolean;
   readonly groupIcon?: string;
+  readonly groupColor?: string;
   readonly subjectPlayerId?: string;
   readonly pullAnchorHouseId?: string;
 };

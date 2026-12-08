@@ -1,4 +1,8 @@
-import { formatEmitsSummary, getAuraStructForPlayer } from '../engine/datalog.ts';
+import {
+  formatEmitsSummary,
+  getAuraStructForPlayer,
+  resolveInspectionOutcome,
+} from '../engine/datalog.ts';
 import { dispatchMethod } from '../engine/dispatch.ts';
 import type { ScheduledPrompt } from '../engine/types.ts';
 import {
@@ -916,9 +920,10 @@ export function renderActionBar(
             state.ir.rules,
             state.ir.types,
           );
-          if (res.ok && res.outcome.kind === 'AuraSignal') {
+          if (res.ok) {
+            const resolved = resolveInspectionOutcome(res, targetPlayer, state.ir);
             const tLabel = getPlayerDisplayName(players, targetPlayer.playerId);
-            liveHint = `${tLabel}: ${res.outcome.label}`;
+            liveHint = `${tLabel}: ${resolved.label}`;
           }
         }
       }

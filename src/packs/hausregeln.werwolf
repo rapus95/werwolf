@@ -1,15 +1,30 @@
-pack hausregeln layer houserule
+ruleset hausregeln extends freiburg
 
-// Lokaler Hausregel-Layer (Type Piracy, TargetMode & on_drug-Überschreibungen)
-// Beispiele (einkommentieren zum Aktivieren):
+// Lokale Hausregel-Erweiterungen (einkommentieren zum Aktivieren):
 //
-// // Seherin prüft das Haus statt direkt die Person:
-// bind TargetMode(SeherLinse) = ByHouse
+// // 1. Full-Reveal Seherin per Multiple Dispatch:
+// rule inspect(SeherLinse, AuraTag) => RevealRole("Hausregel: Seherin sieht die genaue Rolle")
 //
-// // Heiltrank wirkt nicht gegen Vampirbisse:
-// @layer(houserule)
+// // 2. Heiltrank wirkt nicht gegen Vampirbisse:
 // rule resolve(Vampirbiss, Heiltrank) => Pierce("Hausregel: Heiltrank heilt keinen Vampirbiss")
 //
-// // Eigener Drogen-Effekt für den Prinzen:
-// @layer(houserule)
-// rule on_drug(Prinz) => GrantDefense(PrinzSchutz, "Prinz auf Drogen erhält Extraschutz")
+// // 3. Seherin prüft das Haus statt direkt die Person:
+// bind TargetMode(SeherLinse) = ByHouse
+//
+// // 4. Eigene Fraktion + Rolle komplett per .werwolf hinzufügen:
+// struct KultFluch <: NachtAngriff
+// struct AuraKult  <: AuraBöse
+// bind TargetMode(KultFluch) = ByHouse
+// faction Kult {
+//   label: "Kult"
+//   icon: "🔮"
+//   color: "#9333ea"
+//   aura: AuraKult
+//   prompt {
+//     label: "Kult wählt ein Opfer"
+//     at: night(45)
+//     select: 1..1 from alive where !has(Group.Kult)
+//     emit: [KultFluch]
+//   }
+// }
+// role Kultist joins Kult {}

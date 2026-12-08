@@ -36,7 +36,7 @@ export function evaluateWithCache(
   ir: CompiledProgram,
   cache: EvaluationCache,
 ): EvaluationResult {
-  const irKey = `${ir.packs.map((p) => p.id).join(',')}:${ir.rules.length}:${Object.keys(ir.targetModes).length}`;
+  const irKey = `${ir.rulesets.map((r) => r.id).join(',')}:${ir.rules.length}:${Object.keys(ir.targetModes).length}`;
   const key = `${irKey}|${hashFactPrefix(log)}`;
 
   const cached = cache.entries.get(key);

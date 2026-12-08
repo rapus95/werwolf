@@ -22,6 +22,7 @@ export function loadBuiltinProgram(extraHouseRulesSource?: string): CompiledProg
     sources.push({
       file: 'lokale-hausregeln.werwolf',
       source: extraHouseRulesSource,
+      overrideBuiltinIfNoExtends: true,
     });
   }
   return compilePacks(sources);

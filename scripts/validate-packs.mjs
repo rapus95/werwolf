@@ -30,7 +30,7 @@ const sources = collectWerwolfFiles(packsDir);
 const program = compilePacks(sources);
 
 console.log(
-  `Validated ${sources.length} packs: ${Object.keys(program.types).length} types, ` +
+  `Validated ${sources.length} rulesets (${Object.keys(program.factions).length} factions): ${Object.keys(program.types).length} types, ` +
     `${Object.keys(program.roles).length} roles, ${program.rules.length} rules.`,
 );
 

@@ -8,11 +8,15 @@ import type {
 } from '../dsl/ir.ts';
 import type { DispatchOutcome } from './types.ts';
 
-const LAYER_RANK: Readonly<Record<RuleLayer, number>> = {
+const LEGACY_LAYER_RANK: Readonly<Record<string, number>> = {
   core: 0,
   pack: 1,
   houserule: 2,
 };
+
+function getRuleRank(rule: RuleDef): number {
+  return rule.layerRank ?? LEGACY_LAYER_RANK[rule.layer] ?? 0;
+}
 
 export function validateTypeHierarchy(
   types: Readonly<Record<string, TypeNode>>,
@@ -136,11 +140,11 @@ export function dispatchMethod(
 
   let maxRank = -1;
   for (const r of matching) {
-    const rank = LAYER_RANK[r.layer];
+    const rank = getRuleRank(r);
     if (rank > maxRank) maxRank = rank;
   }
 
-  const topLayer = matching.filter((r) => LAYER_RANK[r.layer] === maxRank);
+  const topLayer = matching.filter((r) => getRuleRank(r) === maxRank);
   const minimal = minimalDominantRules(topLayer, types);
 
   if (minimal.length > 1) {
@@ -210,7 +214,7 @@ export function checkAmbiguities(
   if (concreteTypes.length === 0) return [];
 
   const fns: readonly DispatchFnName[] = ['resolve', 'inspect', 'on_drug'];
-  const layers: readonly RuleLayer[] = ['core', 'pack', 'houserule'];
+  const layers = Array.from(new Set(rules.map((r) => r.layer)));
   const found = new Map<string, AmbiguityDiagnostic>();
 
   for (const fn of fns) {

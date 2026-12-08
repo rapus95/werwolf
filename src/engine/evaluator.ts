@@ -17,6 +17,7 @@ import {
   getRelationTargets,
   linkPlayerOutcome,
   resolveCycleClaimsStratum3,
+  resolveInspectionOutcome,
   type LoggedActionEntry,
 } from './datalog.ts';
 import { dispatchMethod, isSubtype } from './dispatch.ts';
@@ -304,10 +305,7 @@ export function evaluateLog(
                   ir.rules,
                   ir.types,
                 );
-                const sig =
-                  insp.ok && insp.outcome.kind === 'AuraSignal'
-                    ? insp.outcome
-                    : { signal: 'unknown', label: 'Unbekannt', reason: 'Keine Regel' };
+                const sig = resolveInspectionOutcome(insp, tp, ir);
                 tp.lastInspection = {
                   byPlayerId: fact.actorId,
                   lens: em.effectType,
@@ -514,10 +512,7 @@ export function evaluateLog(
           if (!tp) continue;
           const auraStruct = getAuraStructForPlayer(tp, ir);
           const insp = dispatchMethod('inspect', [em.effectType, auraStruct], ir.rules, ir.types);
-          const sig =
-            insp.ok && insp.outcome.kind === 'AuraSignal'
-              ? insp.outcome
-              : { signal: 'unknown', label: 'Unbekannt', reason: 'Keine Regel' };
+          const sig = resolveInspectionOutcome(insp, tp, ir);
           tp.lastInspection = {
             byPlayerId: f.actorId,
             lens: em.effectType,

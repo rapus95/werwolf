@@ -312,7 +312,8 @@ export function renderCircleSvg(
             const by = Math.round(
               Math.max(18, Math.min(522, targetPt.y + Math.sin(ang) * (nodeR + 2))),
             );
-            const icon = item.edge.groupIcon ?? '🐺';
+            const icon = item.edge.groupIcon ?? '⚔️';
+            const badgeColor = item.edge.groupColor ?? '#ef4444';
             const op = spotlight ? (item.isCausal ? '1' : '0.15') : '1';
             return `
               <g class="pack-attack-badge"
@@ -322,8 +323,9 @@ export function renderCircleSvg(
                  transform="translate(${bx}, ${by})"
                  opacity="${op}">
                 <title>${escapeXml(item.edge.label)}</title>
-                <circle r="${packBadgeR}" fill="#7f1d1d" stroke="#ef4444" stroke-width="2" />
-                <text x="0" y="4.5" text-anchor="middle" fill="#fee2e2" font-size="12" font-weight="700">${escapeXml(icon)}</text>
+                <circle r="${packBadgeR}" fill="#0f172a" stroke="${escapeXml(badgeColor)}" stroke-width="2" />
+                <circle r="${packBadgeR - 1}" fill="${escapeXml(badgeColor)}" fill-opacity="0.32" />
+                <text x="0" y="4.5" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">${escapeXml(icon)}</text>
               </g>`;
           })
           .join('');
