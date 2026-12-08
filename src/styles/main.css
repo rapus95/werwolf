@@ -157,6 +157,10 @@ body {
   opacity: 0.35;
 }
 
+.seat-node.is-dead {
+  filter: grayscale(0.88);
+}
+
 .seat-node.is-drop-hover circle:first-child {
   stroke: var(--accent);
   stroke-width: 4;

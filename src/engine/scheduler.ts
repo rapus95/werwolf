@@ -218,20 +218,22 @@ export function computePhasePrompts(
   );
 
   let speculativeResultCache: EvaluationResult | null = null;
-  const getPendingKills = (killSupertype: string): readonly string[] => {
+  const getPendingKills = (killSupertype: string, byHouse: boolean): readonly string[] => {
     if (speculativeResultCache === null) {
       speculativeResultCache = evaluateSpeculativeNight(log, ir);
     }
     const aliveBefore = new Set(result.players.filter((p) => p.alive).map((p) => p.playerId));
-    return speculativeResultCache.players
-      .filter(
-        (p) =>
-          aliveBefore.has(p.playerId) &&
-          !p.alive &&
-          p.deathCause !== undefined &&
-          isSubtype(ir.types, p.deathCause, killSupertype),
-      )
-      .map((p) => p.playerId);
+    const victims = speculativeResultCache.players.filter(
+      (p) =>
+        aliveBefore.has(p.playerId) &&
+        !p.alive &&
+        p.deathCause !== undefined &&
+        isSubtype(ir.types, p.deathCause, killSupertype),
+    );
+    if (byHouse) {
+      return Array.from(new Set(victims.map((p) => p.inHouseId)));
+    }
+    return victims.map((p) => p.playerId);
   };
 
   type PromptBucket = {
@@ -362,8 +364,13 @@ export function computePhasePrompts(
     }
 
     const lastTargetIds = getLastTargetIds(b.promptId, b.actor.playerId, b.isGroup, day, log);
+    const primaryEff = b.prompt.emits.find((e) => e.kind === 'effect')?.effectType;
+    const primaryMode = primaryEff ? (ir.targetModes[primaryEff] ?? 'ByHouse') : 'ByPlayer';
+    const pendingByHouse = primaryMode === 'ByHouse' || primaryMode === 'ByLocation';
+    const resolvePending = (killSupertype: string): readonly string[] =>
+      getPendingKills(killSupertype, pendingByHouse);
     const pendingArg = extractPendingArg(b.prompt.select.where);
-    const specVictims = pendingArg ? getPendingKills(pendingArg) : [];
+    const specVictims = pendingArg ? resolvePending(pendingArg) : [];
 
     const allowedTargetIds = result.players
       .filter((cand) => {
@@ -375,7 +382,7 @@ export function computePhasePrompts(
             candidate: cand,
             lastTargetIds,
             playersById,
-            getPendingKills,
+            getPendingKills: resolvePending,
           });
         }
         return true;
@@ -395,11 +402,14 @@ export function computePhasePrompts(
     if (b.prompt.hint.kind === 'speculative_wolf_victims') {
       const victimLabels = specVictims.map((id) => {
         const pl = playersById.get(id);
-        return pl ? playerLabel(pl) : id;
+        const label = pl ? playerLabel(pl) : id;
+        return pendingByHouse ? `Haus ${label}` : label;
       });
       dmHintText =
         victimLabels.length > 0
-          ? `Vorläufiges Wolfsopfer: ${victimLabels.join(', ')}`
+          ? pendingByHouse
+            ? `Wolfsopfer-Haus: ${victimLabels.join(', ')}`
+            : `Vorläufiges Wolfsopfer: ${victimLabels.join(', ')}`
           : 'Aktuell kein ungeschütztes Wolfsopfer.';
     } else if (b.prompt.hint.kind === 'aura_inspect' && logged && logged.targetIds.length > 0) {
       const inspected = result.players.find((p) => p.playerId === logged.targetIds[0]);

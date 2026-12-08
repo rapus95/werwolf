@@ -239,6 +239,64 @@ export function classifyEmitCategory(
   return 'relation';
 }
 
+function findPromptMetaForEdge(
+  ir: CompiledProgram,
+  promptId: string,
+): { readonly roleIcon: string; readonly isGroupScope: boolean } | undefined {
+  for (const role of Object.values(ir.roles)) {
+    const prompt = role.prompts.find((p) => p.id === promptId);
+    if (prompt) {
+      return { roleIcon: role.icon, isGroupScope: prompt.scope.kind === 'group' };
+    }
+  }
+  return undefined;
+}
+
+export function buildNightEdge(
+  db: DatalogState,
+  ir: CompiledProgram,
+  occupancy: Readonly<Record<string, readonly string[]>>,
+  f: GroundFact & { kind: 'ActionLogged' },
+): NightEdge {
+  const firstEffect = f.emits.find((e) => e.kind === 'effect');
+  const meta = findPromptMetaForEdge(ir, f.promptId);
+
+  let subjectPlayerId: string | undefined;
+  let pullAnchorHouseId: string | undefined;
+  for (const em of f.emits) {
+    if (em.kind === 'move') {
+      subjectPlayerId =
+        em.subject === 'self'
+          ? f.actorId
+          : getLivingRelationTargets(db, em.subject.rel, f.actorId)[0];
+    } else if (em.kind === 'pull') {
+      if (em.anchor === 'self') {
+        pullAnchorHouseId = findHouseOfPlayer(occupancy, f.actorId) ?? f.actorId;
+      } else {
+        const relTarget = getLivingRelationTargets(db, em.anchor.rel, f.actorId)[0];
+        if (relTarget) {
+          pullAnchorHouseId = findHouseOfPlayer(occupancy, relTarget) ?? relTarget;
+        }
+      }
+    }
+  }
+
+  return {
+    id: `edge_${f.id}`,
+    at: f.at,
+    fromPlayerId: f.actorId,
+    toTargetIds: f.targetIds,
+    effectType: f.effectType,
+    targetMode: firstEffect ? (ir.targetModes[firstEffect.effectType] ?? 'ByHouse') : 'ByPlayer',
+    category: classifyEmitCategory(f.emits, ir),
+    label: f.effectType,
+    isGroupScope: meta?.isGroupScope,
+    groupIcon: meta?.roleIcon,
+    subjectPlayerId,
+    pullAnchorHouseId,
+  };
+}
+
 export function formatEmitsSummary(emits: readonly EmitSpec[]): string {
   return emits
     .map((e) => {
@@ -546,17 +604,7 @@ export function expandCycleClaimsAndDefenses(
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
 
-    const firstEffect = f.emits.find((e) => e.kind === 'effect');
-    edgesOut.push({
-      id: `edge_${f.id}`,
-      at: f.at,
-      fromPlayerId: f.actorId,
-      toTargetIds: f.targetIds,
-      effectType: f.effectType,
-      targetMode: firstEffect ? (ir.targetModes[firstEffect.effectType] ?? 'ByHouse') : 'ByPlayer',
-      category: classifyEmitCategory(f.emits, ir),
-      label: f.effectType,
-    });
+    edgesOut.push(buildNightEdge(db, ir, finalOcc, f));
 
     for (const em of f.emits) {
       if (em.kind !== 'effect') continue;

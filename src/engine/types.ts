@@ -182,6 +182,10 @@ export type NightEdge = {
   readonly targetMode: TargetModeKind;
   readonly category: 'visit' | 'attack' | 'defense' | 'inspect' | 'relation' | 'drug';
   readonly label: string;
+  readonly isGroupScope?: boolean;
+  readonly groupIcon?: string;
+  readonly subjectPlayerId?: string;
+  readonly pullAnchorHouseId?: string;
 };
 
 export type PhaseReport = {

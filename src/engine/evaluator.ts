@@ -3,7 +3,7 @@ import type { EvaluationCache } from './cache.ts';
 import {
   addRelationEdge,
   assertFact,
-  classifyEmitCategory,
+  buildNightEdge,
   computeNightPositions,
   createDatalogState,
   dispatchJunkieEffects,
@@ -531,21 +531,7 @@ export function evaluateLog(
 
     currentNightEdges = combined
       .filter((e) => !e.fact.skipped && e.fact.targetIds.length > 0)
-      .map((e) => {
-        const f = e.fact;
-        const firstEff = f.emits.find((em) => em.kind === 'effect');
-        const mode = firstEff ? (ir.targetModes[firstEff.effectType] ?? 'ByHouse') : 'ByPlayer';
-        return {
-          id: `edge_${f.id}`,
-          at: f.at,
-          fromPlayerId: f.actorId,
-          toTargetIds: f.targetIds,
-          effectType: f.effectType,
-          targetMode: mode,
-          category: classifyEmitCategory(f.emits, ir),
-          label: f.effectType,
-        };
-      });
+      .map((e) => buildNightEdge(db, ir, currentHouseOccupancy, e.fact));
   }
 
   // Build final immutable PlayerRuntimeState[]

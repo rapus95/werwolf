@@ -64,16 +64,22 @@ function clientToSvg(svg: SVGSVGElement, clientX: number, clientY: number): Poin
   };
 }
 
-function curvedEdgePath(from: Point, to: Point, curveOffset: number, nodeRadius: number): string {
+function curvedEdgePath(
+  from: Point,
+  to: Point,
+  curveOffset: number,
+  padStart: number,
+  padEnd: number,
+): string {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const len = Math.hypot(dx, dy) || 1;
-  const padStart = nodeRadius + 2;
-  const padEnd = nodeRadius + 5;
-  const sx = from.x + (dx / len) * padStart;
-  const sy = from.y + (dy / len) * padStart;
-  const ex = to.x - (dx / len) * padEnd;
-  const ey = to.y - (dy / len) * padEnd;
+  const clampedStart = Math.min(padStart, len * 0.35);
+  const clampedEnd = Math.min(padEnd, len * 0.35);
+  const sx = from.x + (dx / len) * clampedStart;
+  const sy = from.y + (dy / len) * clampedStart;
+  const ex = to.x - (dx / len) * clampedEnd;
+  const ey = to.y - (dy / len) * clampedEnd;
 
   const mx = (sx + ex) / 2;
   const my = (sy + ey) / 2;
@@ -150,10 +156,83 @@ export function renderCircleSvg(
             : '✋ Zur Party ziehen'
           : `${aliveCount}/${count} lebend`;
 
+  const miniR = count <= 10 ? 12.5 : 10.5;
+  const packBadgeR = 13.5;
+
+  const guestBubblePos = new Map<string, Point>();
+  const guestBubblesList: {
+    readonly hostId: string;
+    readonly guestId: string;
+    readonly x: number;
+    readonly y: number;
+    readonly label: string;
+    readonly title: string;
+    readonly isDimmed: boolean;
+  }[] = [];
+
+  if (!isSetupView) {
+    const idxById = new Map<string, number>();
+    players.forEach((pl, i) => idxById.set(pl.playerId, i));
+    const byId = new Map<string, PlayerRuntimeState>(players.map((pl) => [pl.playerId, pl]));
+
+    for (const host of players) {
+      if (host.guestsInOwnHouse.length === 0) continue;
+      const hostPt = posById.get(host.playerId);
+      if (!hostPt) continue;
+      const guests = host.guestsInOwnHouse;
+      guests.forEach((guestId, gIdx) => {
+        const guest = byId.get(guestId);
+        const guestPt = posById.get(guestId) ?? { x: 270, y: 270 };
+        const baseAngle = Math.atan2(guestPt.y - hostPt.y, guestPt.x - hostPt.x);
+        const spread = guests.length > 1 ? (gIdx - (guests.length - 1) / 2) * 0.56 : 0;
+        const angle = baseAngle + spread;
+        const bx = Math.round(Math.max(18, Math.min(522, hostPt.x + Math.cos(angle) * (nodeR + 1))));
+        const by = Math.round(Math.max(18, Math.min(522, hostPt.y + Math.sin(angle) * (nodeR + 1))));
+        guestBubblePos.set(`${guestId}@${host.playerId}`, { x: bx, y: by });
+
+        const gRoleIcon = guest?.roles[0] ? state.ir.roles[guest.roles[0]]?.icon : undefined;
+        const gNum = (idxById.get(guestId) ?? 0) + 1;
+        const label = gRoleIcon ?? `#${gNum}`;
+        const guestName = getPlayerDisplayName(players, guestId);
+        const isRelSpotlight = spotlight
+          ? spotlight.playerIds.has(host.playerId) || spotlight.playerIds.has(guestId)
+          : true;
+
+        guestBubblesList.push({
+          hostId: host.playerId,
+          guestId,
+          x: bx,
+          y: by,
+          label,
+          title: `${guestName} im Haus von ${getPlayerDisplayName(players, host.playerId)}`,
+          isDimmed: Boolean(spotlight && !isRelSpotlight),
+        });
+      });
+    }
+  }
+
+  const packAttackByTarget = new Map<
+    string,
+    { readonly edge: NightEdge; readonly isCausal: boolean }[]
+  >();
+  if (!isSetupView) {
+    for (const edge of edges) {
+      if (edge.isGroupScope && edge.category === 'attack') {
+        const isCausal = spotlight ? spotlight.edgeIds.has(edge.id) : true;
+        for (const tId of edge.toTargetIds) {
+          const list = packAttackByTarget.get(tId) ?? [];
+          list.push({ edge, isCausal });
+          packAttackByTarget.set(tId, list);
+        }
+      }
+    }
+  }
+
   const edgesMarkup = edges
     .map((edge, idx) => {
-      const fromPt = posById.get(edge.fromPlayerId);
-      if (!fromPt) return '';
+      if (!isSetupView && edge.isGroupScope && edge.category === 'attack') {
+        return '';
+      }
       const color = EDGE_COLOR[edge.category];
       const dash =
         edge.category === 'visit'
@@ -166,17 +245,91 @@ export function renderCircleSvg(
       const edgeOpacity = spotlight ? (isCausal ? '1' : '0.07') : '0.9';
       const strokeWidth = spotlight && isCausal ? '3.2' : '2.2';
 
+      if (!isSetupView && edge.category === 'visit') {
+        const subjectId = edge.subjectPlayerId ?? edge.fromPlayerId;
+        return edge.toTargetIds
+          .map((targetId, tIdx) => {
+            const originId = edge.pullAnchorHouseId ? targetId : subjectId;
+            const hostId = edge.pullAnchorHouseId ?? targetId;
+            const fromPt = posById.get(originId);
+            const bubblePt = guestBubblePos.get(`${originId}@${hostId}`);
+            const toPt = bubblePt ?? posById.get(hostId);
+            if (!fromPt || !toPt) return '';
+            const offset = (idx % 2 === 0 ? 1 : -1) * (16 + tIdx * 12);
+            const d = curvedEdgePath(fromPt, toPt, offset, nodeR + 2, bubblePt ? miniR + 3 : nodeR + 5);
+            return `<path data-edge-id="${escapeXml(edge.id)}" data-causal="${isCausal ? 'true' : 'false'}" d="${d}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" ${dash} opacity="${edgeOpacity}" marker-end="url(#arrow-${edge.category})" />`;
+          })
+          .join('');
+      }
+
+      const fromPt = posById.get(edge.fromPlayerId);
+      if (!fromPt) return '';
+
       return edge.toTargetIds
         .map((targetId, tIdx) => {
           const toPt = posById.get(targetId);
           if (!toPt) return '';
           const offset = (idx % 2 === 0 ? 1 : -1) * (18 + tIdx * 14);
-          const d = curvedEdgePath(fromPt, toPt, offset, nodeR);
+          const d = curvedEdgePath(fromPt, toPt, offset, nodeR + 2, nodeR + 5);
           return `<path data-edge-id="${escapeXml(edge.id)}" data-causal="${isCausal ? 'true' : 'false'}" d="${d}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" ${dash} opacity="${edgeOpacity}" marker-end="url(#arrow-${edge.category})" />`;
         })
         .join('');
     })
     .join('');
+
+  const guestBubblesMarkup = `<g class="guest-bubbles-layer" style="pointer-events: none;">
+    ${guestBubblesList
+      .map(
+        (gb) => `
+      <g class="guest-mini-bubble"
+         data-guest-id="${escapeXml(gb.guestId)}"
+         data-host-id="${escapeXml(gb.hostId)}"
+         transform="translate(${gb.x}, ${gb.y})"
+         opacity="${gb.isDimmed ? '0.25' : '1'}">
+        <title>${escapeXml(gb.title)}</title>
+        <circle r="${miniR}" fill="#422006" stroke="#facc15" stroke-width="1.6" />
+        <text x="0" y="4" text-anchor="middle" fill="#fef08a" font-size="11" font-weight="700">${escapeXml(gb.label)}</text>
+      </g>`,
+      )
+      .join('')}
+  </g>`;
+
+  const packAttackMarkup = `<g class="pack-attack-layer" style="pointer-events: none;">
+    ${Array.from(packAttackByTarget.entries())
+      .map(([targetId, list]) => {
+        const targetPt = posById.get(targetId);
+        if (!targetPt) return '';
+        const dx = targetPt.x - 270;
+        const dy = targetPt.y - 270;
+        const outAngle = Math.hypot(dx, dy) < 8 ? -Math.PI / 2 : Math.atan2(dy, dx);
+        return list
+          .map((item, idx) => {
+            const spread = list.length > 1 ? (idx - (list.length - 1) / 2) * 0.54 : 0;
+            const ang = outAngle + spread;
+            const bx = Math.round(
+              Math.max(18, Math.min(522, targetPt.x + Math.cos(ang) * (nodeR + 2))),
+            );
+            const by = Math.round(
+              Math.max(18, Math.min(522, targetPt.y + Math.sin(ang) * (nodeR + 2))),
+            );
+            const icon = item.edge.groupIcon ?? '🐺';
+            const op = spotlight ? (item.isCausal ? '1' : '0.15') : '1';
+            return `
+              <g class="pack-attack-badge"
+                 data-edge-id="${escapeXml(item.edge.id)}"
+                 data-pack-attack="true"
+                 data-causal="${item.isCausal ? 'true' : 'false'}"
+                 transform="translate(${bx}, ${by})"
+                 opacity="${op}">
+                <title>${escapeXml(item.edge.label)}</title>
+                <circle r="${packBadgeR}" fill="#7f1d1d" stroke="#ef4444" stroke-width="2" />
+                <text x="0" y="4.5" text-anchor="middle" fill="#fee2e2" font-size="12" font-weight="700">${escapeXml(icon)}</text>
+              </g>`;
+          })
+          .join('');
+      })
+      .join('')}
+  </g>`;
 
   const sofaMarkup = `<g class="sofa-layer">
     ${state.roomLayout.groups
@@ -245,7 +398,6 @@ export function renderCircleSvg(
         showRolesOnSeat && p.roles.length > 0 ? p.roles.join('+') : isSetupView ? '' : '–';
 
       const statusBadges: string[] = [];
-      if (!p.alive) statusBadges.push('💀');
       if (p.druggedDay === currentPhase.day) statusBadges.push('💊');
       if (p.buffs.includes('GuardExtraLife')) statusBadges.push('✨');
       if (p.pimpId) statusBadges.push('⛓️');
@@ -253,6 +405,7 @@ export function renderCircleSvg(
       if (p.protectedBy) statusBadges.push('🛡️');
       if (p.loversWith.length > 0) statusBadges.push('💘');
 
+      const isDead = !p.alive;
       const ringStroke = isInspected
         ? '#38bdf8'
         : isTargetSelected
@@ -265,7 +418,9 @@ export function renderCircleSvg(
                 ? '#38bdf8'
                 : isTargetAllowed && hasFilterPrompt
                   ? '#34d399'
-                  : '#475569';
+                  : isDead
+                    ? '#3f3f46'
+                    : '#475569';
       const ringWidth =
         isInspected || isTargetSelected || isSetupSelected || isActiveActor || isDelegated || isAnchor
           ? 3.2
@@ -287,51 +442,39 @@ export function renderCircleSvg(
                 ? `<circle r="${nodeR + 5}" fill="none" stroke="#f8fafc" stroke-width="1.8" />`
                 : '';
 
-      const guestChips = p.guestsInOwnHouse
-        .map((guestId, gIdx) => {
-          const gx = -30 + gIdx * 60;
-          const gy = nodeR + 10;
-          const guestLabel = getPlayerDisplayName(players, guestId);
-          return `
-            <g transform="translate(${gx}, ${gy})">
-              <rect x="-28" y="-8" width="56" height="16" rx="8" fill="#422006" stroke="#facc15" stroke-width="1.1"/>
-              <text x="0" y="3" text-anchor="middle" fill="#fef08a" font-size="9" font-weight="600">🏠 ${escapeXml(guestLabel.slice(0, 7))}</text>
-            </g>
-          `;
-        })
-        .join('');
-
-      const emptyTag = isHouseEmpty
-        ? `<g transform="translate(0, ${nodeR + 10})"><rect x="-20" y="-7.5" width="40" height="15" rx="7.5" fill="#1e293b" stroke="#64748b" stroke-width="1"/><text x="0" y="3" text-anchor="middle" fill="#94a3b8" font-size="8.5">leer</text></g>`
-        : '';
+      const seatWatermark = isDead
+        ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="0.28" style="pointer-events: none;">💀</text>`
+        : isHouseEmpty
+          ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.4)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.4)}" opacity="0.26" style="pointer-events: none;">🏚️</text>`
+          : '';
 
       const nameSize = count <= 8 ? 11.5 : 10;
       const roleSize = count <= 8 ? 8.2 : 7.4;
 
       return `
-        <g class="seat-node ${!p.alive ? 'is-dead' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+        <g class="seat-node ${isDead ? 'is-dead' : ''} ${isHouseEmpty ? 'is-empty-house' : ''} ${isDimmed ? 'is-dimmed' : ''}"
            data-player-id="${escapeXml(p.playerId)}"
            data-orig-x="${pt.x}"
            data-orig-y="${pt.y}"
            transform="translate(${pt.x}, ${pt.y})"
            style="${isSeatEdit ? 'cursor: grab; touch-action: none;' : 'cursor: pointer;'}">
           ${glowHalo}
-          <circle r="${nodeR}" fill="#0f172a" fill-opacity="0.96" stroke="${ringStroke}" stroke-width="${ringWidth}" ${outlineDash} />
-          <circle r="${innerR}" fill="${p.alive ? '#1e293b' : '#18181b'}" opacity="${p.alive ? '0.94' : '0.62'}" />
+          <circle r="${nodeR}" fill="${isDead ? '#090b10' : '#0f172a'}" fill-opacity="0.96" stroke="${ringStroke}" stroke-width="${ringWidth}" ${outlineDash} />
+          <circle r="${innerR}" fill="${isDead ? '#14161d' : isHouseEmpty ? '#0b1222' : '#1e293b'}" opacity="${isDead ? '0.68' : isHouseEmpty ? '0.78' : '0.94'}" />
+          ${seatWatermark}
           ${
             hasName
-              ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
-                 <text x="0" y="3" text-anchor="middle" fill="${p.alive ? '#f8fafc' : '#94a3b8'}" font-size="${nameSize}" font-weight="700" ${!p.alive ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
-              : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="#cbd5e1" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
-                 <text x="0" y="${roleIcons ? 4 : 4}" text-anchor="middle" fill="${p.alive ? '#f8fafc' : '#94a3b8'}" font-size="${nameSize + 1.5}" font-weight="700" ${!p.alive ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
+              ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${isDead ? '#71717a' : '#cbd5e1'}" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
+                 <text x="0" y="3" text-anchor="middle" fill="${isDead ? '#71717a' : isHouseEmpty ? '#94a3b8' : '#f8fafc'}" font-size="${nameSize}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
+              : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${isDead ? '#71717a' : '#cbd5e1'}" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
+                 <text x="0" y="${roleIcons ? 4 : 4}" text-anchor="middle" fill="${isDead ? '#71717a' : isHouseEmpty ? '#94a3b8' : '#f8fafc'}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
           }
-          ${roleText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="#94a3b8" font-size="${roleSize}" font-weight="500">${escapeXml(roleText.slice(0, 13))}</text>` : ''}
+          ${roleText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="${isDead ? '#52525b' : '#94a3b8'}" font-size="${roleSize}" font-weight="500">${escapeXml(roleText.slice(0, 13))}</text>` : ''}
           ${
             statusBadges.length > 0
               ? `<text x="${nodeR * 0.72}" y="${-nodeR * 0.65}" text-anchor="middle" font-size="11">${statusBadges.join('')}</text>`
               : ''
           }
-          ${guestChips || emptyTag}
         </g>
       `;
     })
@@ -374,7 +517,7 @@ export function renderCircleSvg(
     ${hudPillMarkup}
     ${inspectToggleMarkup}`;
 
-  const showLegend = !isSeatEdit && edgesMarkup.trim().length > 0;
+  const showLegend = !isSeatEdit && (edgesMarkup.trim().length > 0 || packAttackByTarget.size > 0);
   container.innerHTML = `
     <div class="circle-wrap">
       <svg class="circle-svg" viewBox="0 0 540 540" role="img" aria-label="Werwolf DM Sitzplan">
@@ -383,8 +526,10 @@ export function renderCircleSvg(
         </defs>
         ${backdropMarkup}
         ${sofaMarkup}
-        ${edgesMarkup}
         ${nodesMarkup}
+        ${edgesMarkup}
+        ${guestBubblesMarkup}
+        ${packAttackMarkup}
         <g id="drop-preview-layer" style="pointer-events: none;"></g>
       </svg>
       ${

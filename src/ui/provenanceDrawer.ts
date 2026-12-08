@@ -75,7 +75,8 @@ export function renderProvenancePanel(
             chain.length === 0
               ? '<p class="muted">Keine Ereignisse.</p>'
               : `<ol class="dag-list">
-                  ${chain
+                  ${[...chain]
+                    .reverse()
                     .map(
                       (node) => `
                     <li class="dag-node kind-${esc(node.kind)}">

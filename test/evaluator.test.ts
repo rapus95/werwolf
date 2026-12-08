@@ -799,4 +799,37 @@ role Schütze {
     expect(d2.players.find((p) => p.playerId === 'Opa')?.alive).toBe(false);
     expect(d2.players.find((p) => p.playerId === 'Gerettet')?.alive).toBe(true);
   });
+
+  it('16. Hexe pending(WolfAngriff) targets attacked house V when visitor D (Dorfmatratze) sleeps at immune Vampir V, plus group/visit edge metadata', () => {
+    const log = setupBasePlayers({
+      D: ['Dorfmatratze'],
+      V: ['Vampir'],
+      W1: ['Werwolf'],
+      W2: ['Werwolf'],
+      H: ['Hexe'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'visit_house', 'D', [{ kind: 'move', subject: 'self' }], ['V']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'W1', [eff('Wolfsbiss')], ['V']);
+
+    const nightRes = evaluateLog(log, ir);
+    const visitEdge = nightRes.edges.find((e) => e.category === 'visit')!;
+    expect(visitEdge.subjectPlayerId).toBe('D');
+    const packEdge = nightRes.edges.find((e) => e.category === 'attack')!;
+    expect(packEdge.isGroupScope).toBe(true);
+    expect(packEdge.groupIcon).toBe('🐺');
+
+    const prompts = computePhasePrompts(log, ir, nightRes);
+    const healPrompt = prompts.find((p) => p.promptId === 'witch_heal')!;
+    expect(healPrompt.allowedTargetIds).toEqual(['V']);
+    expect(healPrompt.dmHintText).toContain('Haus V');
+
+    // Healing house V saves visitor D!
+    addAction(log, 1, 'Night', 'witch_heal', 'H', [eff('Heiltrank')], ['V']);
+    addPhase(log, 1, 'Junkie');
+    addPhase(log, 1, 'Dawn');
+    const dawnRes = evaluateLog(log, ir);
+    expect(dawnRes.players.find((p) => p.playerId === 'D')?.alive).toBe(true);
+    expect(dawnRes.players.find((p) => p.playerId === 'V')?.alive).toBe(true);
+  });
 });
