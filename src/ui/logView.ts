@@ -8,6 +8,7 @@ import {
 export type LogViewCallbacks = {
   readonly onDeleteFact: (factId: string) => void;
   readonly onImportLog: (facts: readonly GroundFact[]) => void;
+  readonly onCloseLog: () => void;
 };
 
 function esc(str: string): string {
@@ -64,7 +65,10 @@ export function renderLogView(
     <div class="subview-wrap">
       <section class="card">
         <div class="card-head">
-          <h2>Log (${state.log.length})</h2>
+          <div class="btn-row-compact">
+            <button type="button" class="btn btn-ghost btn-sm" id="close-log-btn">← Zurück</button>
+            <h2>Log (${state.log.length})</h2>
+          </div>
           <div class="btn-row-compact">
             <button type="button" class="btn btn-secondary btn-sm" id="export-log-btn">⬇ Export</button>
             <button type="button" class="btn btn-secondary btn-sm" id="import-log-btn">⬆ Import</button>
@@ -98,6 +102,7 @@ export function renderLogView(
     </div>
   `;
 
+  container.querySelector('#close-log-btn')?.addEventListener('click', cb.onCloseLog);
   container.querySelectorAll<HTMLElement>('[data-del-fact]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.delFact;

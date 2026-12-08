@@ -6,6 +6,10 @@ import { evaluateLog } from '../engine/evaluator.ts';
 import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
 import type { PersistedConfig } from '../storage/idb.ts';
+import {
+  detectCausalConflicts,
+  getTimeTravelContext,
+} from './timeline.ts';
 
 export type AppTab = 'circle' | 'log' | 'dsl';
 export type SetupStep = 'deck' | 'seats';
@@ -52,6 +56,8 @@ export type StoreState = {
   readonly inspectedPlayerId: string | null;
   readonly inspectMode: boolean;
   readonly infoRoleId: string | null;
+  readonly timeTravelFactId: string | null;
+  readonly undoPreApplyPromptKey: string | null;
   readonly selectedSetupPlayerId: string | null;
   readonly activeTab: AppTab;
   readonly lastNotice: string | null;
@@ -407,6 +413,8 @@ export function createInitialStore(
     inspectedPlayerId: null,
     inspectMode: false,
     infoRoleId: null,
+    timeTravelFactId: null,
+    undoPreApplyPromptKey: null,
     selectedSetupPlayerId: null,
     activeTab: 'circle',
     lastNotice: null,
@@ -425,6 +433,8 @@ export function setDmView(state: StoreState, view: DmView): StoreState {
     selectedGroupId: view === 'seats' ? state.selectedGroupId : null,
     inspectedPlayerId: view === 'play' ? state.inspectedPlayerId : null,
     inspectMode: view === 'play' ? state.inspectMode : false,
+    timeTravelFactId: view === 'play' ? state.timeTravelFactId : null,
+    undoPreApplyPromptKey: view === 'play' ? state.undoPreApplyPromptKey : null,
     infoRoleId: null,
   };
 }
@@ -1305,6 +1315,8 @@ export function startNewRoundKeepTable(state: StoreState): StoreState {
     inspectedPlayerId: null,
     inspectMode: false,
     infoRoleId: null,
+    timeTravelFactId: null,
+    undoPreApplyPromptKey: null,
     selectedSetupPlayerId: null,
     activePromptKey: null,
     lastNotice: 'Neue Runde vorbereitet — Sitzplan & Deck behalten.',
@@ -1325,6 +1337,8 @@ export function resetGame(state: StoreState): StoreState {
     inspectedPlayerId: null,
     inspectMode: false,
     infoRoleId: null,
+    timeTravelFactId: null,
+    undoPreApplyPromptKey: null,
     selectedSetupPlayerId: null,
     activePromptKey: null,
     lastNotice: 'Runde zurückgesetzt.',
@@ -1372,6 +1386,8 @@ export function startGame(state: StoreState): StoreState {
     selectedGroupId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
+    timeTravelFactId: null,
+    undoPreApplyPromptKey: null,
     activePromptKey: null,
     lastNotice: 'Nacht 1 gestartet.',
   });
@@ -1407,6 +1423,8 @@ export function advancePhase(
       log: [...state.log, junkieFact, dawnFact],
       selectedTargetIds: [],
       selectedLynchIds: [],
+      timeTravelFactId: null,
+      undoPreApplyPromptKey: null,
       activePromptKey: null,
       infoRoleId: null,
       lastNotice: `Morgengrauen ${current.day} ausgewertet (keine Junkie-Aktionen).`,
@@ -1432,6 +1450,8 @@ export function advancePhase(
       log: [...state.log, dayFact, voteFact],
       selectedTargetIds: [],
       selectedLynchIds: [],
+      timeTravelFactId: null,
+      undoPreApplyPromptKey: null,
       activePromptKey: null,
       infoRoleId: null,
       lastNotice: `Direkt zur Abstimmung ${current.day}.`,
@@ -1451,6 +1471,8 @@ export function advancePhase(
     log: [...state.log, fact],
     selectedTargetIds: [],
     selectedLynchIds: [],
+    timeTravelFactId: null,
+    undoPreApplyPromptKey: null,
     activePromptKey: null,
     infoRoleId: null,
     lastNotice: `Phase gewechselt: ${next.stage} ${next.day}`,
@@ -1464,6 +1486,8 @@ export function selectPrompt(state: StoreState, promptKey: string): StoreState {
   return {
     ...state,
     activePromptKey: promptKey,
+    timeTravelFactId: null,
+    undoPreApplyPromptKey: null,
     selectedTargetIds:
       prompt?.completed && prompt.loggedTargetIds ? [...prompt.loggedTargetIds] : [],
     infoRoleId: null,
@@ -1593,6 +1617,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
       ...state,
       log: nextLog,
       selectedTargetIds: [],
+      undoPreApplyPromptKey: null,
       infoRoleId: null,
       lastNotice:
         existingAssignIdx >= 0
@@ -1652,6 +1677,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     ...state,
     log: nextLog,
     selectedTargetIds: [],
+    undoPreApplyPromptKey: null,
     infoRoleId: null,
     lastNotice:
       existingActionIdx >= 0
@@ -1735,6 +1761,7 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
     ...state,
     log: [...state.log, fact],
     selectedTargetIds: [],
+    undoPreApplyPromptKey: null,
     lastNotice: `${prompt.prompt.label} übersprungen.`,
   });
 
@@ -1837,7 +1864,213 @@ export function applyDMOverride(
   });
 }
 
+export function selectOrAutoCommitTarget(state: StoreState, targetId: string): StoreState {
+  if (state.timeTravelFactId) {
+    const tt = getTimeTravelContext(state);
+    if (!tt || !tt.editable || !tt.allowedTargetIds.includes(targetId)) return state;
+    if (tt.fact.kind === 'Lynched') {
+      return toggleLynchTarget(state, targetId);
+    }
+    return toggleTargetSelection(state, targetId, tt.maxTargets);
+  }
+
+  const prompt = getActivePrompt(state);
+  if (!prompt || prompt.isDeadBluff || prompt.isRevealOnly) return state;
+  if (!prompt.allowedTargetIds.includes(targetId)) return state;
+
+  const isAura = prompt.prompt.hint.kind === 'aura_inspect';
+  const isSingle = prompt.prompt.select.max === 1 && !prompt.completed;
+
+  if (isAura) {
+    if (
+      !prompt.completed &&
+      state.selectedTargetIds.length === 1 &&
+      state.selectedTargetIds[0] === targetId &&
+      state.undoPreApplyPromptKey === null
+    ) {
+      return commitCurrentPrompt({ ...state, undoPreApplyPromptKey: null });
+    }
+    return {
+      ...state,
+      selectedTargetIds: [targetId],
+      undoPreApplyPromptKey: null,
+    };
+  }
+
+  if (isSingle) {
+    if (state.selectedTargetIds.length === 1 && state.selectedTargetIds[0] === targetId) {
+      return {
+        ...state,
+        selectedTargetIds: [],
+        undoPreApplyPromptKey: null,
+      };
+    }
+    return commitCurrentPrompt({
+      ...state,
+      selectedTargetIds: [targetId],
+      undoPreApplyPromptKey: null,
+    });
+  }
+
+  const nextSel = toggleTargetSelection(state, targetId, prompt.prompt.select.max);
+  return {
+    ...nextSel,
+    undoPreApplyPromptKey: null,
+  };
+}
+
+export function enterTimeTravel(state: StoreState, factId: string): StoreState {
+  const fact = state.log.find((f) => f.id === factId);
+  if (!fact) return state;
+  const selectedTargetIds =
+    fact.kind === 'ActionLogged' && !fact.skipped ? [...fact.targetIds] : [];
+  const selectedLynchIds = fact.kind === 'Lynched' ? [fact.targetId] : [];
+  return {
+    ...state,
+    timeTravelFactId: factId,
+    selectedTargetIds,
+    selectedLynchIds,
+    inspectedPlayerId: null,
+    infoRoleId: null,
+    undoPreApplyPromptKey: null,
+  };
+}
+
+export function exitTimeTravel(state: StoreState): StoreState {
+  if (!state.timeTravelFactId) return state;
+  return {
+    ...state,
+    timeTravelFactId: null,
+    selectedTargetIds: [],
+    selectedLynchIds: [],
+    undoPreApplyPromptKey: null,
+  };
+}
+
+export function rebaseTimeTravelFact(state: StoreState): StoreState {
+  const tt = getTimeTravelContext(state);
+  if (!tt || !tt.editable) return state;
+
+  let nextLog: GroundFact[];
+  if (tt.fact.kind === 'Lynched') {
+    if (state.selectedLynchIds.length !== 1) return state;
+    const replacement: GroundFact = { ...tt.fact, targetId: state.selectedLynchIds[0]! };
+    nextLog = [
+      ...state.log.slice(0, tt.factIndex),
+      replacement,
+      ...state.log.slice(tt.factIndex + 1),
+    ];
+  } else if (tt.fact.kind === 'ActionLogged' && tt.fact.actorId === '__assign__' && tt.assignRoles) {
+    if (state.selectedTargetIds.length < tt.minTargets) return state;
+    let seq = nextSeq(state.log);
+    const newFacts: GroundFact[] = [];
+    for (const pId of state.selectedTargetIds) {
+      for (const rId of tt.assignRoles) {
+        newFacts.push({
+          id: makeFactId(seq),
+          seq: seq++,
+          kind: 'RoleAssigned',
+          playerId: pId,
+          roleId: rId,
+        });
+      }
+    }
+    newFacts.push({
+      id: makeFactId(seq),
+      seq: seq++,
+      kind: 'ActionLogged',
+      at: tt.fact.at,
+      promptId: tt.fact.promptId,
+      actorId: '__assign__',
+      emits: [],
+      effectType: 'RoleAssign',
+      targetIds: [...state.selectedTargetIds],
+      skipped: false,
+    });
+    nextLog = [
+      ...state.log.slice(0, tt.blockStartIndex),
+      ...newFacts,
+      ...state.log.slice(tt.factIndex + 1),
+    ];
+  } else if (tt.fact.kind === 'ActionLogged') {
+    if (state.selectedTargetIds.length < tt.minTargets) return state;
+    const replacement: GroundFact = {
+      ...tt.fact,
+      targetIds: [...state.selectedTargetIds],
+      skipped: false,
+    };
+    nextLog = [
+      ...state.log.slice(0, tt.factIndex),
+      replacement,
+      ...state.log.slice(tt.factIndex + 1),
+    ];
+  } else {
+    return state;
+  }
+
+  const rebased = recomputeStore({
+    ...state,
+    log: nextLog,
+    timeTravelFactId: null,
+    selectedTargetIds: [],
+    selectedLynchIds: [],
+    undoPreApplyPromptKey: null,
+    infoRoleId: null,
+  });
+  const conflicts = detectCausalConflicts(rebased.log, rebased.ir, rebased.cache);
+  return {
+    ...rebased,
+    lastNotice:
+      conflicts.size > 0
+        ? `Rebase angewendet — ${conflicts.size} Folge-Konflikt(e) markiert.`
+        : 'Änderung rückwirkend angewendet (Rebase).',
+  };
+}
+
+export function forkFromTimeTravel(state: StoreState): StoreState {
+  const tt = getTimeTravelContext(state);
+  if (!tt) return state;
+  const keepNight1Start =
+    tt.fact.kind === 'PhaseReached' && tt.fact.at.day === 1 && tt.fact.at.stage === 'Night';
+  const cutEnd = keepNight1Start ? tt.factIndex + 1 : tt.blockStartIndex;
+  return recomputeStore({
+    ...state,
+    log: state.log.slice(0, cutEnd),
+    timeTravelFactId: null,
+    activePromptKey: null,
+    selectedTargetIds: [],
+    selectedLynchIds: [],
+    undoPreApplyPromptKey: null,
+    infoRoleId: null,
+    lastNotice: 'Timeline ab diesem Punkt neu gestartet.',
+  });
+}
+
+export function deleteTimeTravelFact(state: StoreState): StoreState {
+  if (!state.timeTravelFactId) return state;
+  const next = deleteFactById(state, state.timeTravelFactId);
+  return {
+    ...next,
+    timeTravelFactId: null,
+    undoPreApplyPromptKey: null,
+  };
+}
+
 export function undoLastFact(state: StoreState): StoreState {
+  if (state.timeTravelFactId) {
+    return {
+      ...exitTimeTravel(state),
+      lastNotice: 'Zurück zum aktuellen Spielstand.',
+    };
+  }
+  if (state.undoPreApplyPromptKey !== null && state.selectedTargetIds.length > 0) {
+    return {
+      ...state,
+      selectedTargetIds: [],
+      undoPreApplyPromptKey: null,
+      lastNotice: 'Auswahl geleert.',
+    };
+  }
   if (state.log.length === 0) return state;
   let cutIdx = state.log.length - 1;
   const last = state.log[cutIdx]!;
@@ -1865,15 +2098,40 @@ export function undoLastFact(state: StoreState): StoreState {
       cutIdx -= 1;
     }
   }
-  return recomputeStore({
+
+  let preApplyKey: string | null = null;
+  let restoredTargets: string[] = [];
+  if (last.kind === 'ActionLogged' && !last.skipped && last.targetIds.length > 0) {
+    preApplyKey = `${last.promptId}:${last.actorId}`;
+    restoredTargets = [...last.targetIds];
+  }
+
+  const next = recomputeStore({
     ...state,
     log: state.log.slice(0, cutIdx),
-    activePromptKey: null,
-    selectedTargetIds: [],
+    activePromptKey: preApplyKey,
+    selectedTargetIds: restoredTargets,
     selectedLynchIds: [],
+    undoPreApplyPromptKey: preApplyKey,
     infoRoleId: null,
-    lastNotice: 'Letzte Eingabe rückgängig gemacht.',
+    lastNotice: preApplyKey
+      ? 'Schritt geöffnet — erneut ↩ Undo leert Auswahl.'
+      : 'Letzte Eingabe rückgängig gemacht.',
   });
+
+  if (
+    preApplyKey &&
+    next.evaluation.reactivePrompts.length === 0 &&
+    !next.scheduledPrompts.some((p) => `${p.promptId}:${p.actorId}` === preApplyKey)
+  ) {
+    return {
+      ...next,
+      selectedTargetIds: [],
+      undoPreApplyPromptKey: null,
+    };
+  }
+
+  return next;
 }
 
 export function isFactDeletableInLog(fact: GroundFact): boolean {

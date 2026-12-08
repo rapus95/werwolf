@@ -1,5 +1,5 @@
 import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
-import type { NightEdge, PlayerRuntimeState, ScheduledPrompt } from '../engine/types.ts';
+import type { EvaluationResult, NightEdge, PlayerRuntimeState, ScheduledPrompt } from '../engine/types.ts';
 import {
   computeCircleSeatPos,
   computeGroupSeatWorldPositions,
@@ -84,13 +84,23 @@ function curvedEdgePath(from: Point, to: Point, curveOffset: number, nodeRadius:
   return `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
 }
 
+export type CirclePreviewContext = {
+  readonly evaluation: EvaluationResult;
+  readonly allowedTargetIds?: readonly string[];
+  readonly isTimeTravel?: boolean;
+  readonly isLynch?: boolean;
+};
+
 export function renderCircleSvg(
   container: HTMLElement,
   state: StoreState,
   activePrompt: ScheduledPrompt | null,
   cb: CircleCallbacks,
+  preview?: CirclePreviewContext,
 ): void {
-  const { players, currentPhase, edges } = state.evaluation;
+  const activeEval = preview?.evaluation ?? state.evaluation;
+  const { players, currentPhase, edges } = activeEval;
+  const isTimeTravel = Boolean(preview?.isTimeTravel);
   const isSeatEdit = state.activeView === 'seats';
   const isSetupView = isSeatEdit || currentPhase.day === 0;
   const count = players.length;
@@ -105,30 +115,40 @@ export function renderCircleSvg(
   });
 
   const spotlight = state.inspectedPlayerId
-    ? getCausalSpotlightForPlayer(state.evaluation, state.inspectedPlayerId)
+    ? getCausalSpotlightForPlayer(activeEval, state.inspectedPlayerId)
     : null;
 
-  const allowedSet = new Set(activePrompt?.allowedTargetIds ?? []);
-  const selectedSet = new Set(state.selectedTargetIds);
-  const activeActorSet = new Set(activePrompt?.actorIds ?? []);
+  const allowedTargets = preview?.allowedTargetIds ?? activePrompt?.allowedTargetIds ?? [];
+  const hasFilterPrompt = isTimeTravel
+    ? allowedTargets.length > 0
+    : Boolean(activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly);
+  const allowedSet = new Set(allowedTargets);
+  const selectedSet = new Set(
+    preview?.isLynch || (!activePrompt && currentPhase.stage === 'Vote')
+      ? state.selectedLynchIds
+      : state.selectedTargetIds,
+  );
+  const activeActorSet = new Set(isTimeTravel ? [] : activePrompt?.actorIds ?? []);
   const delegatedSubjectId =
-    activePrompt?.subjectPlayerId && !activeActorSet.has(activePrompt.subjectPlayerId)
+    !isTimeTravel && activePrompt?.subjectPlayerId && !activeActorSet.has(activePrompt.subjectPlayerId)
       ? activePrompt.subjectPlayerId
       : undefined;
-  const anchorHouseId = activePrompt?.anchorHouseId;
-  const hasMoveEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'move') ?? false;
-  const hasPullEmit = activePrompt?.prompt.emits.some((e) => e.kind === 'pull') ?? false;
+  const anchorHouseId = isTimeTravel ? undefined : activePrompt?.anchorHouseId;
+  const hasMoveEmit = !isTimeTravel && (activePrompt?.prompt.emits.some((e) => e.kind === 'move') ?? false);
+  const hasPullEmit = !isTimeTravel && (activePrompt?.prompt.emits.some((e) => e.kind === 'pull') ?? false);
 
   const aliveCount = players.filter((p) => p.alive).length;
   const centerSub = spotlight
     ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
-    : state.inspectMode
-      ? '🔍 Prüf-Modus'
-      : (hasMoveEmit || hasPullEmit)
-        ? hasMoveEmit
-          ? '✋ Auf Ziel ziehen'
-          : '✋ Zur Party ziehen'
-        : `${aliveCount}/${count} lebend`;
+    : isTimeTravel
+      ? '⏪ Vorschau'
+      : state.inspectMode
+        ? '🔍 Prüf-Modus'
+        : hasMoveEmit || hasPullEmit
+          ? hasMoveEmit
+            ? '✋ Auf Ziel ziehen'
+            : '✋ Zur Party ziehen'
+          : `${aliveCount}/${count} lebend`;
 
   const edgesMarkup = edges
     .map((edge, idx) => {
@@ -198,7 +218,7 @@ export function renderCircleSvg(
       const pt = posById.get(p.playerId)!;
       const isSetupSelected = isSeatEdit && state.selectedSetupPlayerId === p.playerId;
       const isTargetSelected = selectedSet.has(p.playerId);
-      const isTargetAllowed = activePrompt ? allowedSet.has(p.playerId) : true;
+      const isTargetAllowed = hasFilterPrompt ? allowedSet.has(p.playerId) : true;
       const isActiveActor = activeActorSet.has(p.playerId);
       const isDelegated = delegatedSubjectId === p.playerId;
       const isAnchor = anchorHouseId === p.playerId;
@@ -207,9 +227,7 @@ export function renderCircleSvg(
       const isDimmed =
         (spotlight && !isSpotlightRelevant) ||
         (!spotlight &&
-          activePrompt &&
-          !activePrompt.isDeadBluff &&
-          !activePrompt.isRevealOnly &&
+          hasFilterPrompt &&
           !isTargetAllowed &&
           !isTargetSelected &&
           !isActiveActor &&
@@ -245,7 +263,7 @@ export function renderCircleSvg(
               ? '#facc15'
               : isSetupSelected
                 ? '#38bdf8'
-                : isTargetAllowed && activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly
+                : isTargetAllowed && hasFilterPrompt
                   ? '#34d399'
                   : '#475569';
       const ringWidth =
@@ -330,7 +348,7 @@ export function renderCircleSvg(
 
   const showCircleGuide = !state.roomLayout.customPositioned;
   const showInspectToggle =
-    !isSeatEdit && (Boolean(activePrompt) || currentPhase.stage === 'Vote');
+    !isSeatEdit && !isTimeTravel && (Boolean(activePrompt) || currentPhase.stage === 'Vote');
   const inspectToggleMarkup = showInspectToggle
     ? `<g class="room-mode-toggle" data-toggle-inspect-mode="true" transform="translate(426, 20)" style="cursor: pointer;">
          <rect x="0" y="0" width="94" height="26" rx="8" fill="${state.inspectMode ? '#0c4a6e' : '#0f172a'}" fill-opacity="0.94" stroke="${state.inspectMode ? '#38bdf8' : '#475569'}" stroke-width="1.2" />
@@ -339,15 +357,15 @@ export function renderCircleSvg(
     : '';
   const hudPillMarkup = !isSeatEdit
     ? `<g class="room-hud" transform="translate(20, 20)" style="pointer-events: none;">
-         <rect x="0" y="0" width="136" height="26" rx="8" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="1" />
-         <text x="10" y="16.5" id="room-hud-sub" fill="#e2e8f0" font-size="10.5" font-weight="600">${escapeXml(centerSub)}</text>
+         <rect x="0" y="0" width="136" height="26" rx="8" fill="#0f172a" fill-opacity="0.9" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="1" />
+         <text x="10" y="16.5" id="room-hud-sub" fill="${isTimeTravel ? '#7dd3fc' : '#e2e8f0'}" font-size="10.5" font-weight="600">${escapeXml(centerSub)}</text>
        </g>`
     : `<g class="room-hud" id="seat-drag-hud" transform="translate(20, 20)" style="pointer-events: none; display: none;">
          <rect x="0" y="0" width="168" height="26" rx="8" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1" />
          <text x="10" y="16.5" id="room-hud-sub" fill="#e0f2fe" font-size="10.5" font-weight="600"></text>
        </g>`;
   const backdropMarkup = `
-    <rect x="10" y="10" width="520" height="520" rx="18" fill="rgba(15, 23, 42, 0.35)" stroke="#334155" stroke-width="1.1" stroke-dasharray="5 5" />
+    <rect x="10" y="10" width="520" height="520" rx="18" fill="rgba(15, 23, 42, 0.35)" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="${isTimeTravel ? '1.8' : '1.1'}" stroke-dasharray="5 5" />
     ${
       showCircleGuide
         ? `<circle cx="270" cy="270" r="200" fill="none" stroke="#334155" stroke-width="1.1" stroke-dasharray="4 6" opacity="0.65" />`

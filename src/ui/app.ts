@@ -21,6 +21,10 @@ import {
   createInitialStore,
   decrementDeckSlot,
   deleteFactById,
+  deleteTimeTravelFact,
+  enterTimeTravel,
+  exitTimeTravel,
+  forkFromTimeTravel,
   getActivePrompt,
   incrementDeckSlot,
   joinSeatGroup,
@@ -32,6 +36,7 @@ import {
   moveDeckSlot,
   moveSeatGroup,
   moveSeatToFreeSpace,
+  rebaseTimeTravelFact,
   removeLastSeat,
   removePlayer,
   removeRole,
@@ -40,6 +45,7 @@ import {
   reorderSeatPosition,
   resetGame,
   resetSeatsToCircle,
+  selectOrAutoCommitTarget,
   selectPrompt,
   selectSeatGroup,
   setDmView,
@@ -54,7 +60,6 @@ import {
   toggleInspectMode,
   toggleLynchTarget,
   toggleSinkInactive,
-  toggleTargetSelection,
   undoLastFact,
   undoLayoutChange,
   ungroupSeatGroup,
@@ -63,11 +68,13 @@ import {
   type DmView,
   type StoreState,
 } from '../store/gameStore.ts';
+import { getTimeTravelContext } from '../store/timeline.ts';
 import { renderActionBar } from './actionBar.ts';
 import { renderCircleSvg } from './circleSvg.ts';
 import { renderDslView } from './dslView.ts';
 import { renderLogView } from './logView.ts';
 import { renderProvenancePanel } from './provenanceDrawer.ts';
+import { renderTimelineRail } from './timelineRail.ts';
 
 function esc(str: string): string {
   return str
@@ -183,7 +190,6 @@ export function mountApp(root: HTMLElement): void {
           </div>
           <nav class="tab-nav" aria-label="Bereiche">
             <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Tisch</button>
-            <button type="button" class="tab-btn ${state.activeTab === 'log' ? 'is-active' : ''}" data-tab="log">Log (${state.log.length})</button>
             <button type="button" class="tab-btn ${state.activeTab === 'dsl' ? 'is-active' : ''}" data-tab="dsl">DSL</button>
           </nav>
         </header>
@@ -318,8 +324,10 @@ export function mountApp(root: HTMLElement): void {
         onUndo: () => update(undoLastFact(state)),
         onSelectPrompt: (key: string) => update(selectPrompt(state, key), { saveLog: false }),
         onClearCompletedPrompt: (key: string) => update(clearCompletedPrompt(state, key)),
-        onToggleTarget: (tId: string, max: number) =>
-          update(toggleTargetSelection(state, tId, max), { saveLog: false }),
+        onToggleTarget: (tId: string) => {
+          const next = selectOrAutoCommitTarget(state, tId);
+          update(next, { saveLog: next.log !== state.log });
+        },
         onCommitPrompt: () => update(commitCurrentPrompt(state)),
         onSkipPrompt: () => update(skipCurrentPrompt(state)),
         onToggleLynch: (tId: string) => update(toggleLynchTarget(state, tId), { saveLog: false }),
@@ -329,6 +337,10 @@ export function mountApp(root: HTMLElement): void {
           update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
         onSetInfoRole: (rId: string | null) =>
           update(setInfoRoleId(state, rId), { saveLog: false }),
+        onRebaseTimeTravel: () => update(rebaseTimeTravelFact(state)),
+        onForkTimeTravel: () => update(forkFromTimeTravel(state)),
+        onDeleteTimeTravel: () => update(deleteTimeTravelFact(state)),
+        onExitTimeTravel: () => update(exitTimeTravel(state), { saveLog: false }),
         dayTimer: {
           remainingSec: timerRemainingSec,
           running: timerRunning,
@@ -379,32 +391,97 @@ export function mountApp(root: HTMLElement): void {
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
         renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
       } else {
-        // Phase 1 (Sitzplan) & Phase 3 (Spiel): Room/Circle + ActionBar / Inspector
+        const isPlayView = state.activeView === 'play';
+        const ttCtx = isPlayView ? getTimeTravelContext(state) : null;
+
         mainEl.innerHTML = `
           ${stepperHtml}
           ${syncBarHtml}
           <div class="circle-layout">
-            <div class="circle-pane" id="circle-pane"></div>
+            ${
+              isPlayView
+                ? `<div class="circle-pane is-play-stage">
+                     <div class="play-stage-grid">
+                       <aside class="timeline-rail" id="timeline-rail" aria-label="Verlauf"></aside>
+                       <div class="circle-stage" id="circle-pane"></div>
+                     </div>
+                   </div>`
+                : `<div class="circle-pane" id="circle-pane"></div>`
+            }
             <aside class="sidebar-pane" id="sidebar-pane"></aside>
           </div>
         `;
 
         wireTopSyncControls();
 
+        if (isPlayView) {
+          const railEl = mainEl.querySelector<HTMLElement>('#timeline-rail')!;
+          renderTimelineRail(railEl, state, {
+            onSelectPastFact: (factId) => update(enterTimeTravel(state, factId), { saveLog: false }),
+            onSelectOpenPrompt: (key) => update(selectPrompt(state, key), { saveLog: false }),
+            onReturnToHead: () => update(exitTimeTravel(state), { saveLog: false }),
+            onOpenRawLog: () => update({ ...state, activeTab: 'log' }, { saveLog: false }),
+          });
+        }
+
         const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
-        const isPlayView = state.activeView === 'play';
 
-        renderCircleSvg(circlePane, state, isPlayView ? activePrompt : null, {
-          onSelectPlayer: (playerId) => {
-            if (!isPlayView) {
-              update(
-                { ...state, selectedSetupPlayerId: playerId, selectedGroupId: null },
-                { saveLog: false },
-              );
-              return;
-            }
-            if (state.inspectMode || state.inspectedPlayerId) {
+        renderCircleSvg(
+          circlePane,
+          state,
+          isPlayView && !ttCtx ? activePrompt : null,
+          {
+            onSelectPlayer: (playerId) => {
+              if (!isPlayView) {
+                update(
+                  { ...state, selectedSetupPlayerId: playerId, selectedGroupId: null },
+                  { saveLog: false },
+                );
+                return;
+              }
+              if (ttCtx) {
+                if (ttCtx.editable && ttCtx.allowedTargetIds.includes(playerId)) {
+                  const next = selectOrAutoCommitTarget(state, playerId);
+                  update(next, { saveLog: next.log !== state.log });
+                } else {
+                  update(
+                    {
+                      ...state,
+                      inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
+                    },
+                    { saveLog: false },
+                  );
+                }
+                return;
+              }
+              if (state.inspectMode || state.inspectedPlayerId) {
+                update(
+                  {
+                    ...state,
+                    inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
+                  },
+                  { saveLog: false },
+                );
+                return;
+              }
+              if (activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) {
+                if (activePrompt.allowedTargetIds.includes(playerId)) {
+                  const next = selectOrAutoCommitTarget(state, playerId);
+                  update(next, { saveLog: next.log !== state.log });
+                }
+                return;
+              }
+              if (currentPhase.stage === 'Vote') {
+                const p = state.evaluation.players.find((pl) => pl.playerId === playerId);
+                if (p?.alive) {
+                  update(toggleLynchTarget(state, playerId), { saveLog: false });
+                  return;
+                }
+              }
+              update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
+            },
+            onInspectPlayer: (playerId) => {
               update(
                 {
                   ...state,
@@ -412,61 +489,42 @@ export function mountApp(root: HTMLElement): void {
                 },
                 { saveLog: false },
               );
-              return;
-            }
-            if (activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) {
-              if (activePrompt.allowedTargetIds.includes(playerId)) {
-                update(
-                  toggleTargetSelection(state, playerId, activePrompt.prompt.select.max),
-                  { saveLog: false },
-                );
+            },
+            onToggleInspectMode: () => update(toggleInspectMode(state), { saveLog: false }),
+            onSwapSeats: (a, b) => {
+              update(swapTwoSeats(state, a, b));
+            },
+            onJoinSeatGroup: (playerId, targetGroupId, insertIndex) => {
+              update(joinSeatGroup(state, playerId, targetGroupId, insertIndex), { saveLog: false });
+            },
+            onMoveSeatToFreeSpace: (playerId, x, y) => {
+              update(moveSeatToFreeSpace(state, playerId, x, y), { saveLog: false });
+            },
+            onMoveSeatGroup: (groupId, x, y) => {
+              update(moveSeatGroup(state, groupId, x, y), { saveLog: false });
+            },
+            onSetSeatGroupRotation: (groupId, degrees) => {
+              update(setSeatGroupRotation(state, groupId, degrees), { saveLog: false });
+            },
+            onSelectSeatGroup: (groupId) => {
+              update(selectSeatGroup(state, groupId), { saveLog: false });
+            },
+            onDropSlotOnPlayer: (playerId, slotId) => {
+              update(assignSlotToPlayer(state, playerId, slotId));
+            },
+            onSpatialDrop: (targetId, commitImmediately) => {
+              update(commitSpatialDrop(state, targetId, commitImmediately));
+            },
+          },
+          ttCtx
+            ? {
+                evaluation: ttCtx.evalAfter,
+                allowedTargetIds: ttCtx.editable ? ttCtx.allowedTargetIds : [],
+                isTimeTravel: true,
+                isLynch: ttCtx.fact.kind === 'Lynched',
               }
-              return;
-            }
-            if (currentPhase.stage === 'Vote') {
-              const p = state.evaluation.players.find((pl) => pl.playerId === playerId);
-              if (p?.alive) {
-                update(toggleLynchTarget(state, playerId), { saveLog: false });
-                return;
-              }
-            }
-            update({ ...state, inspectedPlayerId: playerId }, { saveLog: false });
-          },
-          onInspectPlayer: (playerId) => {
-            update(
-              {
-                ...state,
-                inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
-              },
-              { saveLog: false },
-            );
-          },
-          onToggleInspectMode: () => update(toggleInspectMode(state), { saveLog: false }),
-          onSwapSeats: (a, b) => {
-            update(swapTwoSeats(state, a, b));
-          },
-          onJoinSeatGroup: (playerId, targetGroupId, insertIndex) => {
-            update(joinSeatGroup(state, playerId, targetGroupId, insertIndex), { saveLog: false });
-          },
-          onMoveSeatToFreeSpace: (playerId, x, y) => {
-            update(moveSeatToFreeSpace(state, playerId, x, y), { saveLog: false });
-          },
-          onMoveSeatGroup: (groupId, x, y) => {
-            update(moveSeatGroup(state, groupId, x, y), { saveLog: false });
-          },
-          onSetSeatGroupRotation: (groupId, degrees) => {
-            update(setSeatGroupRotation(state, groupId, degrees), { saveLog: false });
-          },
-          onSelectSeatGroup: (groupId) => {
-            update(selectSeatGroup(state, groupId), { saveLog: false });
-          },
-          onDropSlotOnPlayer: (playerId, slotId) => {
-            update(assignSlotToPlayer(state, playerId, slotId));
-          },
-          onSpatialDrop: (targetId, commitImmediately) => {
-            update(commitSpatialDrop(state, targetId, commitImmediately));
-          },
-        });
+            : undefined,
+        );
 
         const showingInspector =
           isPlayView &&
@@ -497,11 +555,13 @@ export function mountApp(root: HTMLElement): void {
               roomLayout: state.roomLayout,
             }),
           ),
+        onCloseLog: () => update({ ...state, activeTab: 'circle' }, { saveLog: false }),
       });
     } else {
       renderDslView(mainEl, state, {
         onApplyHouseRules: (src) =>
           update(updateHouseRules(state, src), { saveLog: false, saveRules: true }),
+        onOpenLogView: () => update({ ...state, activeTab: 'log' }, { saveLog: false }),
       });
     }
 

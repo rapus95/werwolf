@@ -9,6 +9,7 @@ import {
   type SetupStep,
   type StoreState,
 } from '../store/gameStore.ts';
+import { getTimeTravelContext } from '../store/timeline.ts';
 import { computeAliveFactionSummary, renderRoleInfoBox } from './roleInfo.ts';
 
 export type ActionBarCallbacks = {
@@ -65,6 +66,10 @@ export type ActionBarCallbacks = {
   readonly onSkipLynch: () => void;
   readonly onInspectPlayer: (playerId: string) => void;
   readonly onSetInfoRole: (roleId: string | null) => void;
+  readonly onRebaseTimeTravel: () => void;
+  readonly onForkTimeTravel: () => void;
+  readonly onDeleteTimeTravel: () => void;
+  readonly onExitTimeTravel: () => void;
   readonly dayTimer: {
     readonly remainingSec: number;
     readonly running: boolean;
@@ -95,8 +100,7 @@ export function renderActionBar(
   activePrompt: ScheduledPrompt | null,
   cb: ActionBarCallbacks,
 ): void {
-  const { currentPhase, players, latestReport, voteQuota, lynchesUsedToday, morningAnnouncements } =
-    state.evaluation;
+  const { currentPhase, players, voteQuota, lynchesUsedToday } = state.evaluation;
   const hasStarted = currentPhase.day > 0;
 
   if (state.activeView !== 'play') {
@@ -760,66 +764,54 @@ export function renderActionBar(
       p.roles.some((rId) => state.ir.roles[rId]?.prompts.some((pr) => pr.at.phase === 'day')),
   );
 
-  const firstOpenIdx = state.scheduledPrompts.findIndex((p) => !p.completed);
   const openPromptsCount = state.scheduledPrompts.filter((p) => !p.completed).length;
-
-  const promptsQueueHtml =
-    state.scheduledPrompts.length > 0
-      ? `<div class="queue-list">
-          ${state.scheduledPrompts
-            .map((sp, idx) => {
-              const key = `${sp.promptId}:${sp.actorId}`;
-              const isActive =
-                activePrompt &&
-                !activePrompt.reactive &&
-                `${activePrompt.promptId}:${activePrompt.actorId}` === key;
-              const isLocked =
-                currentPhase.stage === 'Night' &&
-                firstOpenIdx >= 0 &&
-                idx > firstOpenIdx &&
-                !sp.completed;
-
-              const statusIcon = sp.completed
-                ? sp.skipped
-                  ? '⏭'
-                  : '✓'
-                : sp.isRoleAssign
-                  ? '🎭'
-                  : sp.isDeadBluff
-                    ? '💀'
-                    : sp.isRevealOnly
-                      ? '👁️'
-                      : '•';
-
-              const titleText = sp.isRoleAssign
-                ? sp.completed && sp.loggedTargetIds && sp.loggedTargetIds.length > 0
-                  ? `${(sp.assignRoles ?? [sp.roleId]).join(' + ')} → ${sp.loggedTargetIds.map((id) => getPlayerDisplayName(players, id)).join(', ')}`
-                  : `Zuweisen: ${(sp.assignRoles ?? [sp.roleId]).join(' + ')}`
-                : `${sp.roleId}: ${
-                    sp.isDeadBluff
-                      ? 'tot'
-                      : sp.isRevealOnly
-                        ? `N1 (${sp.actorIds.map((id) => getPlayerDisplayName(players, id)).join(', ')})`
-                        : sp.actorIds.length > 1
-                          ? `Rudel (${sp.actorIds.map((id) => getPlayerDisplayName(players, id)).join(', ')})`
-                          : getPlayerDisplayName(players, sp.actorId)
-                  }`;
-
-              return `
-                <button type="button"
-                        class="queue-item ${isActive ? 'is-active' : ''} ${sp.completed ? 'is-done' : ''} ${sp.isDeadBluff || sp.isRevealOnly ? 'is-bluff' : ''} ${isLocked ? 'is-locked' : ''}"
-                        data-prompt-key="${esc(key)}"
-                        ${isLocked ? 'disabled' : ''}>
-                  <span class="q-status">${statusIcon}</span>
-                  <span class="q-title">${esc(titleText)}</span>
-                </button>`;
-            })
-            .join('')}
-        </div>`
-      : '';
+  const ttCtx = getTimeTravelContext(state);
 
   let activePromptHtml = '';
-  if (activePrompt) {
+  if (ttCtx) {
+    const isLynch = ttCtx.fact.kind === 'Lynched';
+    const selList = isLynch ? state.selectedLynchIds : state.selectedTargetIds;
+    const canRebase = selList.length >= ttCtx.minTargets;
+    const roleId = ttCtx.roleId;
+    activePromptHtml = `
+      <section class="card prompt-card is-timetravel-card">
+        <div class="card-head">
+          <h3>${esc(ttCtx.icon)} ${esc(ttCtx.title)}</h3>
+          <div class="btn-row-compact">
+            ${ttCtx.hasConflict ? '<span class="badge badge-err">⚠ Konflikt</span>' : ''}
+            <span class="badge is-tt-badge">⏪ Vorschau</span>
+            ${
+              roleId
+                ? `<button type="button" class="btn-mini ${state.infoRoleId === roleId ? 'is-active' : ''}" data-role-info="${esc(roleId)}" title="Rollen-Info">?</button>`
+                : ''
+            }
+          </div>
+        </div>
+        ${roleId && state.infoRoleId === roleId ? renderRoleInfoBox(state.ir, roleId) : ''}
+        ${
+          ttCtx.editable
+            ? `<div class="target-chips">
+                 ${ttCtx.allowedTargetIds
+                   .map((tId) => {
+                     const isSel = selList.includes(tId);
+                     return `<button type="button" class="target-chip ${isLynch ? 'danger ' : ''}${isSel ? 'is-selected' : ''}" data-tt-target="${esc(tId)}">${esc(getPlayerDisplayName(ttCtx.evalAfter.players, tId))}</button>`;
+                   })
+                   .join('')}
+               </div>
+               <div class="btn-row">
+                 <button type="button" class="btn btn-primary" id="tt-rebase-btn" ${!canRebase ? 'disabled' : ''}>✓ Rebase</button>
+                 <button type="button" class="btn btn-secondary" id="tt-fork-btn">✂️ Ab hier neu</button>
+                 <button type="button" class="btn btn-ghost" id="tt-exit-btn">▶ Jetzt</button>
+               </div>`
+            : `<div class="btn-row">
+                 <button type="button" class="btn btn-secondary" id="tt-fork-btn">✂️ Ab hier neu</button>
+                 ${ttCtx.deletable ? '<button type="button" class="btn btn-ghost" id="tt-delete-btn">✕ Löschen</button>' : ''}
+                 <button type="button" class="btn btn-ghost" id="tt-exit-btn">▶ Jetzt</button>
+               </div>`
+        }
+      </section>
+    `;
+  } else if (activePrompt) {
     if (activePrompt.isRoleAssign) {
       const roles = activePrompt.assignRoles ?? [activePrompt.roleId];
       const primaryRole = roles[0] ?? activePrompt.roleId;
@@ -1011,8 +1003,11 @@ export function renderActionBar(
     `;
   }
 
+  const effEval = ttCtx ? ttCtx.evalAfter : state.evaluation;
+  const effPhase = effEval.currentPhase;
+  const effPlayers = effEval.players;
   const displayReport = (() => {
-    const rep = latestReport;
+    const rep = effEval.latestReport;
     if (
       rep &&
       rep.at.stage === 'PostVote' &&
@@ -1022,19 +1017,20 @@ export function renderActionBar(
       rep.announcements.length === 0 &&
       rep.winAlerts.length === 0
     ) {
-      const voteRep = [...state.evaluation.phaseReports]
+      const voteRep = [...effEval.phaseReports]
         .reverse()
-        .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Vote');
+        .find((r) => r.at.day === effPhase.day && r.at.stage === 'Vote');
       return voteRep ?? rep;
     }
     return rep;
   })();
 
   let reportHtml = '';
-  const hasAnnouncements = morningAnnouncements.length > 0 && (currentPhase.stage === 'Dawn' || currentPhase.stage === 'Day');
+  const hasAnnouncements =
+    effEval.morningAnnouncements.length > 0 && (effPhase.stage === 'Dawn' || effPhase.stage === 'Day');
   const repAnnouncements = displayReport?.announcements.map((a) => a.text) ?? [];
   const mergedAnnouncements = Array.from(
-    new Set([...(hasAnnouncements ? morningAnnouncements : []), ...repAnnouncements]),
+    new Set([...(hasAnnouncements ? effEval.morningAnnouncements : []), ...repAnnouncements]),
   );
   if (
     hasAnnouncements ||
@@ -1049,7 +1045,7 @@ export function renderActionBar(
     reportHtml = `
       <section class="card report-card">
         <div class="card-head">
-          <h3>📜 ${rep ? `${esc(reportStageNames[rep.at.stage] ?? rep.at.stage)} ${rep.at.day}` : `Tag ${currentPhase.day}`}</h3>
+          <h3>📜 ${rep ? `${esc(reportStageNames[rep.at.stage] ?? rep.at.stage)} ${rep.at.day}` : `Tag ${effPhase.day}`}</h3>
         </div>
         ${
           mergedAnnouncements.length > 0
@@ -1068,7 +1064,7 @@ export function renderActionBar(
                 <div class="report-pills">
                   ${rep.deaths
                     .map(
-                      (d) => `<button type="button" class="report-pill dead" data-report-player="${esc(d.playerId)}">💀 ${esc(getPlayerDisplayName(players, d.playerId))} (${esc(d.cause)})</button>`,
+                      (d) => `<button type="button" class="report-pill dead" data-report-player="${esc(d.playerId)}">💀 ${esc(getPlayerDisplayName(effPlayers, d.playerId))} (${esc(d.cause)})</button>`,
                     )
                     .join('')}
                 </div>
@@ -1082,7 +1078,7 @@ export function renderActionBar(
                 <div class="report-pills">
                   ${rep.saved
                     .map(
-                      (s) => `<button type="button" class="report-pill saved" data-report-player="${esc(s.playerId)}">🛡️ ${esc(getPlayerDisplayName(players, s.playerId))} (${esc(s.by)})</button>`,
+                      (s) => `<button type="button" class="report-pill saved" data-report-player="${esc(s.playerId)}">🛡️ ${esc(getPlayerDisplayName(effPlayers, s.playerId))} (${esc(s.by)})</button>`,
                     )
                     .join('')}
                 </div>
@@ -1096,7 +1092,7 @@ export function renderActionBar(
                 <div class="report-pills">
                   ${rep.emptyMisses
                     .map(
-                      (m) => `<button type="button" class="report-pill miss" data-report-player="${esc(m.houseId)}">🏚️ Haus ${esc(getPlayerDisplayName(players, m.houseId))} (${esc(m.effectType)})</button>`,
+                      (m) => `<button type="button" class="report-pill miss" data-report-player="${esc(m.houseId)}">🏚️ Haus ${esc(getPlayerDisplayName(effPlayers, m.houseId))} (${esc(m.effectType)})</button>`,
                     )
                     .join('')}
                 </div>
@@ -1107,15 +1103,14 @@ export function renderActionBar(
     `;
   }
 
-  const factions = computeAliveFactionSummary(state.ir, players);
-  const doneCount = state.scheduledPrompts.filter((p) => p.completed).length;
-  const totalCount = state.scheduledPrompts.length;
+  const factions = computeAliveFactionSummary(state.ir, effPlayers);
   const advanceBlocked =
+    Boolean(ttCtx) ||
     state.evaluation.reactivePrompts.length > 0 ||
     (currentPhase.stage === 'Night' && openPromptsCount > 0);
-  const showDirectVoteBtn = currentPhase.stage === 'Dawn' && !hasDayPrompts && !advanceBlocked;
+  const showDirectVoteBtn = !ttCtx && currentPhase.stage === 'Dawn' && !hasDayPrompts && !advanceBlocked;
   const dayTimerHtml =
-    currentPhase.stage === 'Day'
+    !ttCtx && currentPhase.stage === 'Day'
       ? `<section class="card day-timer-card">
            <div class="card-head">
              <h3>⏱️ Timer</h3>
@@ -1135,7 +1130,7 @@ export function renderActionBar(
       <section class="card phase-header-card">
         <div class="card-head">
           <div>
-            <h2>${esc(stageTextMap[currentPhase.stage] ?? currentPhase.stage)}</h2>
+            <h2>${esc(stageTextMap[effPhase.stage] ?? effPhase.stage)}</h2>
             ${
               factions.length > 0
                 ? `<div class="faction-hud">${factions.map((f) => `<span class="faction-pill" title="${esc(f.label)}">${f.icon} ${f.count}</span>`).join('')}</div>`
@@ -1167,17 +1162,6 @@ export function renderActionBar(
 
       ${dayTimerHtml}
       ${reportHtml}
-
-      ${
-        promptsQueueHtml
-          ? `<section class="card queue-card">
-               <div class="card-head">
-                 <h3>Schritte (${doneCount}/${totalCount})</h3>
-               </div>
-               ${promptsQueueHtml}
-             </section>`
-          : ''
-      }
     </div>
   `;
 
@@ -1199,14 +1183,18 @@ export function renderActionBar(
     cb.onSetInfoRole(null);
   });
 
-  container.querySelectorAll<HTMLElement>('[data-prompt-key]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const k = btn.dataset.promptKey;
-      if (k) cb.onSelectPrompt(k);
+  if (ttCtx) {
+    container.querySelectorAll<HTMLElement>('[data-tt-target]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tId = btn.dataset.ttTarget;
+        if (tId) cb.onToggleTarget(tId, ttCtx.maxTargets);
+      });
     });
-  });
-
-  if (activePrompt) {
+    container.querySelector('#tt-rebase-btn')?.addEventListener('click', cb.onRebaseTimeTravel);
+    container.querySelector('#tt-fork-btn')?.addEventListener('click', cb.onForkTimeTravel);
+    container.querySelector('#tt-delete-btn')?.addEventListener('click', cb.onDeleteTimeTravel);
+    container.querySelector('#tt-exit-btn')?.addEventListener('click', cb.onExitTimeTravel);
+  } else if (activePrompt) {
     container.querySelectorAll<HTMLElement>('[data-target-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tId = btn.dataset.targetId;

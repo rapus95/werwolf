@@ -15,6 +15,9 @@ import {
   createInitialStore,
   decrementDeckSlot,
   deleteFactById,
+  enterTimeTravel,
+  exitTimeTravel,
+  forkFromTimeTravel,
   getActivePrompt,
   getPlayerDisplayName,
   incrementDeckSlot,
@@ -25,6 +28,7 @@ import {
   mergeDeckSlots,
   moveSeatGroup,
   moveSeatToFreeSpace,
+  rebaseTimeTravelFact,
   removeLastSeat,
   removePlayer,
   renamePlayer,
@@ -32,6 +36,7 @@ import {
   reorderSeatPosition,
   resetSeatsToCircle,
   rotateSeatGroup,
+  selectOrAutoCommitTarget,
   selectPrompt,
   setDmView,
   setSeatGroupRotation,
@@ -46,6 +51,10 @@ import {
   ungroupSeatGroup,
   willJunkieHavePrompts,
 } from '../src/store/gameStore.ts';
+import {
+  buildTimelineNodes,
+  getTimeTravelContext,
+} from '../src/store/timeline.ts';
 
 describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () => {
   it('pre-populates all 15 roles at 0x in canonical order, supports swipe +1/-1 and 0x-on-0x Kombi-merge', () => {
@@ -241,10 +250,14 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = commitCurrentPrompt(s);
     expect(s.evaluation.players.find((p) => p.playerId === 'A')?.roles).toEqual(['Drogendealer']);
 
-    // Verify atomic Undo of Assign removes both RoleAssigned and ActionLogged
+    // Verify 2-stage atomic Undo of Assign: Stage 1 removes RoleAssigned+ActionLogged & restores pre-apply selection, Stage 2 clears selection
     s = undoLastFact(s);
     expect(s.evaluation.players.find((p) => p.playerId === 'A')?.roles).toEqual([]);
     expect(getActivePrompt(s)?.promptId).toBe('assign:slot_Drogendealer');
+    expect(s.selectedTargetIds).toEqual(['A']);
+
+    s = undoLastFact(s);
+    expect(s.selectedTargetIds).toEqual([]);
 
     // Re-assign A as Drogendealer and finish give_drugs
     s = toggleTargetSelection(s, 'A', 1);
@@ -599,5 +612,90 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
       'seat_1',
       'seat_2',
     ]);
+  });
+
+  it('supports 1-tap auto-commit, 2-tap aura inspect, timeline graph projection, time-travel rebase with causal conflict detection, and fork', () => {
+    let s = createInitialStore();
+    for (const name of ['Dealer', 'Wolf', 'Seher', 'Bauer']) {
+      s = addPlayer(s, name);
+    }
+    s = assignRole(s, 'Dealer', 'Drogendealer');
+    s = assignRole(s, 'Wolf', 'Werwolf');
+    s = assignRole(s, 'Seher', 'Seher');
+    s = assignRole(s, 'Bauer', 'Dorfbewohner');
+    s = startGame(s);
+
+    // 1. Non-aura 1..1 prompt (Drogendealer -> Bauer) auto-commits on 1 single tap!
+    expect(getActivePrompt(s)?.promptId).toBe('give_drugs');
+    s = selectOrAutoCommitTarget(s, 'Bauer');
+    expect(getActivePrompt(s)?.promptId).toBe('pack_hunt');
+
+    // 2-stage undo after auto-commit: Stage 1 restores Bauer selected, Stage 2 clears it, 1 tap re-commits
+    s = undoLastFact(s);
+    expect(getActivePrompt(s)?.promptId).toBe('give_drugs');
+    expect(s.selectedTargetIds).toEqual(['Bauer']);
+    s = undoLastFact(s);
+    expect(s.selectedTargetIds).toEqual([]);
+    s = selectOrAutoCommitTarget(s, 'Bauer');
+    expect(getActivePrompt(s)?.promptId).toBe('pack_hunt');
+
+    // 2. Pack hunt auto-commits -> moves to Seher
+    s = selectOrAutoCommitTarget(s, 'Bauer');
+    expect(getActivePrompt(s)?.promptId).toBe('seer_check');
+
+    // 3. Aura prompt (Seher) does NOT auto-commit on 1st tap; 2nd tap on same seat commits!
+    s = selectOrAutoCommitTarget(s, 'Wolf');
+    expect(getActivePrompt(s)?.promptId).toBe('seer_check');
+    expect(s.selectedTargetIds).toEqual(['Wolf']);
+    s = selectOrAutoCommitTarget(s, 'Wolf');
+    expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
+
+    // Advance Night 1 -> Dawn 1 -> Day 1 -> Vote 1 (no lynch -> PostVote 1) -> Night 2
+    s = advancePhase(s); // Night -> Dawn (empty Junkie skipped)
+    s = advancePhase(s); // Day 1
+    s = advancePhase(s); // Vote 1
+    s = commitLynchVotes(s, []); // PostVote 1
+    s = advancePhase(s); // Night 2
+    expect(s.evaluation.currentPhase).toEqual({ day: 2, stage: 'Night' });
+
+    // Seher is alive in Night 2 and inspects Dealer
+    s = selectPrompt(s, 'seer_check:Seher');
+    s = selectOrAutoCommitTarget(s, 'Dealer');
+    s = selectOrAutoCommitTarget(s, 'Dealer');
+    const night2SeerFact = s.log.find(
+      (f) => f.kind === 'ActionLogged' && f.at.day === 2 && f.promptId === 'seer_check',
+    )!;
+    const night1WolfFact = s.log.find(
+      (f) => f.kind === 'ActionLogged' && f.at.day === 1 && f.promptId === 'pack_hunt',
+    )!;
+
+    // 4. Time-Travel Preview to Night 1 Werwolf attack -> Rebase target from Bauer to Seher!
+    s = enterTimeTravel(s, night1WolfFact.id);
+    const tt = getTimeTravelContext(s)!;
+    expect(tt.editable).toBe(true);
+    expect(tt.evalAfter.currentPhase).toEqual({ day: 1, stage: 'Night' });
+    s = selectOrAutoCommitTarget(s, 'Seher');
+    expect(s.selectedTargetIds).toEqual(['Seher']);
+
+    s = rebaseTimeTravelFact(s);
+    expect(s.timeTravelFactId).toBeNull();
+    // Seher died at Dawn 1 after Rebase, Bauer survived!
+    expect(s.evaluation.players.find((p) => p.playerId === 'Seher')?.alive).toBe(false);
+    expect(s.evaluation.players.find((p) => p.playerId === 'Bauer')?.alive).toBe(true);
+
+    // Causal conflict detector flags Night 2 Seher action in timeline nodes!
+    const nodes = buildTimelineNodes(s);
+    const night2Node = nodes.find((n) => n.factId === night2SeerFact.id)!;
+    expect(night2Node.hasConflict).toBe(true);
+
+    // 5. Fork from Night 1 Seher -> truncates Dawn 1..Night 2 cleanly!
+    const night1SeerFact = s.log.find(
+      (f) => f.kind === 'ActionLogged' && f.at.day === 1 && f.promptId === 'seer_check',
+    )!;
+    s = enterTimeTravel(s, night1SeerFact.id);
+    s = forkFromTimeTravel(s);
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+    expect(s.log.some((f) => f.id === night2SeerFact.id)).toBe(false);
+    expect(exitTimeTravel(s).timeTravelFactId).toBeNull();
   });
 });

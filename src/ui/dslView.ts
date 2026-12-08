@@ -2,6 +2,7 @@ import type { StoreState } from '../store/gameStore.ts';
 
 export type DslViewCallbacks = {
   readonly onApplyHouseRules: (source: string) => void;
+  readonly onOpenLogView: () => void;
 };
 
 function esc(str: string): string {
@@ -50,6 +51,7 @@ export function renderDslView(
           <button type="button" class="btn btn-secondary btn-sm" id="preset-vamp-btn">+ Vampir/Heiltrank</button>
           <button type="button" class="btn btn-secondary btn-sm" id="preset-seer-btn">+ Seher ByHouse</button>
           <button type="button" class="btn btn-ghost btn-sm" id="export-kreis-btn">⬇ Export</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="open-log-from-dsl-btn">≡ Log / Backup</button>
         </div>
         <textarea id="houserules-editor" class="code-editor" spellcheck="false" placeholder="// .werwolf-Regeln">${esc(state.customHouseRules)}</textarea>
         <div class="btn-row">
@@ -143,4 +145,6 @@ export function renderDslView(
     a.click();
     URL.revokeObjectURL(url);
   });
+
+  container.querySelector('#open-log-from-dsl-btn')?.addEventListener('click', cb.onOpenLogView);
 }
