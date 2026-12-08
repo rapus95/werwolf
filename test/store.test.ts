@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addFurniture,
   addPlayer,
   addRoleFromCatalog,
   addSeat,
@@ -10,31 +9,33 @@ import {
   clearSeats,
   commitCurrentPrompt,
   commitLynchVotes,
+  computeGroupSeatWorldPositions,
   createInitialStore,
   decrementDeckSlot,
   getActivePrompt,
   getPlayerDisplayName,
   incrementDeckSlot,
+  joinSeatGroup,
   loadFreiburgDeckPreset,
   matchSeatsToDeckCount,
   mergeDeckSlots,
-  moveFurniture,
-  removeFurniture,
+  moveSeatGroup,
+  moveSeatToFreeSpace,
   removeLastSeat,
   renamePlayer,
   reorderDeckSlot,
   reorderSeatPosition,
-  rotateFurniture,
+  resetSeatsToCircle,
+  rotateSeatGroup,
   selectPrompt,
   setDmView,
-  setLayoutMode,
-  setSeatPosition,
   startGame,
   toggleCallDeadRoles,
   toggleLynchTarget,
   toggleSinkInactive,
   toggleTargetSelection,
   undoLastFact,
+  ungroupSeatGroup,
 } from '../src/store/gameStore.ts';
 
 describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () => {
@@ -283,28 +284,99 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
   });
 
-  it('supports unnamed +/- seats, matchSeatsToDeckCount, non-destructive view switching and free room layout', () => {
+  it('supports unnamed +/- seats, dynamic Chair->Sofa grouping, detach-to-shrink, and non-destructive phase switching (1. Sitzplan -> 2. Rollen -> 3. Spiel)', () => {
     let s = createInitialStore();
-    s = addRoleFromCatalog(s, 'Drogendealer');
-    s = addRoleFromCatalog(s, 'Werwolf');
-    s = addRoleFromCatalog(s, 'Werwolf');
-    expect(s.setupDeck.reduce((acc, sl) => acc + sl.count, 0)).toBe(3);
+    // Fresh store opens on 1. Sitzplan ('seats') first!
+    expect(s.activeView).toBe('seats');
 
-    // +/- unnamed seats
+    // +/- unnamed seats -> 4 standalone 1-seat chairs on circle
     s = addSeat(s);
     s = addSeat(s);
     s = addSeat(s);
     s = addSeat(s);
-    expect(s.evaluation.players.map((p) => p.playerId)).toEqual(['seat_1', 'seat_2', 'seat_3', 'seat_4']);
+    expect(s.evaluation.players.map((p) => p.playerId)).toEqual([
+      'seat_1',
+      'seat_2',
+      'seat_3',
+      'seat_4',
+    ]);
     expect(s.evaluation.players.every((p) => p.name === '')).toBe(true);
     expect(getPlayerDisplayName(s.evaluation.players, 'seat_1')).toBe('#1');
+    expect(s.roomLayout.groups.length).toBe(4);
+    expect(s.roomLayout.groups.every((g) => g.seatIds.length === 1)).toBe(true);
 
     s = removeLastSeat(s);
     expect(s.evaluation.players.length).toBe(3);
 
-    s = addSeat(s);
-    s = matchSeatsToDeckCount(s);
-    expect(s.evaluation.players.length).toBe(3);
+    // Drag seat_2 onto seat_1 -> aligned 2er-Sofa!
+    const grp1Id = s.roomLayout.groups.find((g) => g.seatIds.includes('seat_1'))!.id;
+    s = joinSeatGroup(s, 'seat_2', grp1Id, 1);
+    const sofa2 = s.roomLayout.groups.find((g) => g.id === grp1Id)!;
+    expect(sofa2.seatIds).toEqual(['seat_1', 'seat_2']);
+    expect(s.roomLayout.customPositioned).toBe(true);
+
+    const pos2 = computeGroupSeatWorldPositions(s.roomLayout.groups, 3);
+    expect(pos2['seat_1']!.y).toBe(pos2['seat_2']!.y);
+    expect(pos2['seat_1']!.x).toBeLessThan(pos2['seat_2']!.x);
+
+    // Drag seat_3 onto index 0 of the sofa -> grows to aligned 3er-Sofa!
+    s = joinSeatGroup(s, 'seat_3', grp1Id, 0);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.seatIds).toEqual([
+      'seat_3',
+      'seat_1',
+      'seat_2',
+    ]);
+
+    // Reorder inside the same sofa -> move seat_3 to index 2
+    s = joinSeatGroup(s, 'seat_3', grp1Id, 2);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.seatIds).toEqual([
+      'seat_1',
+      'seat_2',
+      'seat_3',
+    ]);
+
+    // Rotate 90° -> aligns seats vertically with same X
+    s = rotateSeatGroup(s, grp1Id, 90);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.rotation).toBe(90);
+    const posRot = computeGroupSeatWorldPositions(s.roomLayout.groups, 3);
+    expect(posRot['seat_1']!.x).toBe(posRot['seat_2']!.x);
+    expect(posRot['seat_1']!.y).toBeLessThan(posRot['seat_2']!.y);
+
+    // Move entire sofa cleanly
+    s = moveSeatGroup(s, grp1Id, 300, 220);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.x).toBe(300);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.y).toBe(220);
+
+    // Detach seat_2 out of sofa -> sofa shrinks 3 -> 2, seat_2 becomes standalone chair at (120, 400)
+    s = moveSeatToFreeSpace(s, 'seat_2', 120, 400);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.seatIds).toEqual(['seat_1', 'seat_3']);
+    const chair2 = s.roomLayout.groups.find((g) => g.seatIds.includes('seat_2'))!;
+    expect(chair2.seatIds).toEqual(['seat_2']);
+    expect(chair2.x).toBe(120);
+    expect(chair2.y).toBe(400);
+
+    // Detach seat_3 -> old sofa shrinks 2 -> 1 (becomes standalone chair!)
+    s = moveSeatToFreeSpace(s, 'seat_3', 420, 400);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.seatIds).toEqual(['seat_1']);
+    expect(s.roomLayout.groups.length).toBe(3);
+
+    // Rebuild 2er-Sofa for seat_1 + seat_2, then ungroupSeatGroup splits cleanly back to 3 chairs
+    s = joinSeatGroup(s, 'seat_2', grp1Id, 1);
+    expect(s.roomLayout.groups.find((g) => g.id === grp1Id)?.seatIds).toEqual(['seat_1', 'seat_2']);
+    s = ungroupSeatGroup(s, grp1Id);
+    expect(s.roomLayout.groups.every((g) => g.seatIds.length === 1)).toBe(true);
+
+    // Rebuild 2er-Sofa before going to 2. Rollen
+    const nextGrp1 = s.roomLayout.groups.find((g) => g.seatIds.includes('seat_1'))!.id;
+    s = joinSeatGroup(s, 'seat_2', nextGrp1, 1);
+
+    // Switch to 2. Rollen and build 3-card deck
+    s = setDmView(s, 'deck');
+    expect(s.activeView).toBe('deck');
+    s = addRoleFromCatalog(s, 'Drogendealer');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    expect(s.setupDeck.reduce((acc, sl) => acc + sl.count, 0)).toBe(3);
 
     // Start Night 1 WITHOUT any player names
     s = startGame(s);
@@ -312,43 +384,27 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
     expect(getActivePrompt(s)?.promptId).toBe('assign:slot_Drogendealer');
 
-    // Assign seat_1 as Drogendealer -> advances immediately to give_drugs on seat_1
+    // Assign seat_1 -> advances to give_drugs on seat_1
     s = toggleTargetSelection(s, 'seat_1', 1);
     s = commitCurrentPrompt(s);
     expect(getActivePrompt(s)?.promptId).toBe('give_drugs');
     expect(getActivePrompt(s)?.actorId).toBe('seat_1');
 
-    // Non-destructive switch to 2. Sitzkreis mid-game: rename seat_1, switch to free room + furniture
+    // Non-destructive switch 3. Spiel -> 1. Sitzplan -> 2. Rollen -> 3. Spiel
     s = setDmView(s, 'seats');
     expect(s.activeView).toBe('seats');
-    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
-
     s = renamePlayer(s, 'seat_1', 'Alex');
     expect(getPlayerDisplayName(s.evaluation.players, 'seat_1')).toBe('Alex');
-    expect(getPlayerDisplayName(s.evaluation.players, 'seat_2')).toBe('#2');
 
-    s = setLayoutMode(s, 'free');
-    expect(s.roomLayout.mode).toBe('free');
-    expect(s.roomLayout.seatPositions['seat_1']).toBeDefined();
-    s = setSeatPosition(s, 'seat_1', 10, 600);
-    expect(s.roomLayout.seatPositions['seat_1']).toEqual({ x: 36, y: 504 });
-
-    s = addFurniture(s, 'sofa3');
-    const furnId = s.roomLayout.furniture[0]!.id;
-    s = moveFurniture(s, furnId, 200, 150);
-    s = rotateFurniture(s, furnId, 45);
-    expect(s.roomLayout.furniture[0]?.x).toBe(200);
-    expect(s.roomLayout.furniture[0]?.y).toBe(150);
-    expect(s.roomLayout.furniture[0]?.rotation).toBe(45);
-
-    // Switch back to Play: Night 1 progress + roles + room layout are 100% intact!
+    s = setDmView(s, 'deck');
+    expect(s.activeView).toBe('deck');
     s = setDmView(s, 'play');
     expect(s.activeView).toBe('play');
     expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
     expect(s.evaluation.players.find((p) => p.playerId === 'seat_1')?.roles).toEqual(['Drogendealer']);
     expect(s.evaluation.players.find((p) => p.playerId === 'seat_1')?.name).toBe('Alex');
     expect(getActivePrompt(s)?.promptId).toBe('give_drugs');
-    expect(getActivePrompt(s)?.actorId).toBe('seat_1');
+    expect(s.roomLayout.groups.some((g) => g.seatIds.length === 2)).toBe(true);
 
     // PersistedConfig restores roomLayout + activeView cleanly
     const rehydrated = createInitialStore(s.log, '', {
@@ -357,12 +413,19 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
       roomLayout: s.roomLayout,
     });
     expect(rehydrated.activeView).toBe('play');
-    expect(rehydrated.roomLayout.furniture.length).toBe(1);
-    expect(rehydrated.roomLayout.seatPositions['seat_1']).toEqual({ x: 36, y: 504 });
+    expect(rehydrated.roomLayout.groups.some((g) => g.seatIds.length === 2)).toBe(true);
 
-    // Remove furniture cleans selection
-    const afterDel = removeFurniture(s, furnId);
-    expect(afterDel.roomLayout.furniture).toEqual([]);
-    expect(afterDel.selectedFurnitureId).toBeNull();
+    // matchSeatsToDeckCount + resetSeatsToCircle
+    let fresh = createInitialStore();
+    fresh = addRoleFromCatalog(fresh, 'Werwolf');
+    fresh = addRoleFromCatalog(fresh, 'Hexe');
+    fresh = addRoleFromCatalog(fresh, 'Seher');
+    fresh = matchSeatsToDeckCount(fresh);
+    expect(fresh.evaluation.players.length).toBe(3);
+    fresh = joinSeatGroup(fresh, 'seat_2', fresh.roomLayout.groups[0]!.id, 1);
+    expect(fresh.roomLayout.customPositioned).toBe(true);
+    fresh = resetSeatsToCircle(fresh);
+    expect(fresh.roomLayout.customPositioned).toBe(false);
+    expect(fresh.roomLayout.groups.every((g) => g.seatIds.length === 1)).toBe(true);
   });
 });

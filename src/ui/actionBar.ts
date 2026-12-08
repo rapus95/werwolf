@@ -4,8 +4,6 @@ import type { ScheduledPrompt } from '../engine/types.ts';
 import {
   getPlayerDisplayName,
   type DmView,
-  type FurnitureKind,
-  type LayoutMode,
   type SetupStep,
   type StoreState,
 } from '../store/gameStore.ts';
@@ -33,11 +31,9 @@ export type ActionBarCallbacks = {
   readonly onRemoveLastSeat: () => void;
   readonly onMatchSeatsToDeck: () => void;
   readonly onRenamePlayer: (playerId: string, name: string) => void;
-  readonly onSetLayoutMode: (mode: LayoutMode) => void;
   readonly onResetSeatsToCircle: () => void;
-  readonly onAddFurniture: (kind: FurnitureKind) => void;
-  readonly onRotateFurniture: (furnitureId: string) => void;
-  readonly onRemoveFurniture: (furnitureId: string) => void;
+  readonly onRotateSeatGroup: (groupId: string) => void;
+  readonly onUngroupSeatGroup: (groupId: string) => void;
   readonly onAddPlayer: (name: string) => void;
   readonly onRemovePlayer: (playerId: string) => void;
   readonly onReorderSeat: (
@@ -94,9 +90,15 @@ export function renderActionBar(
       players.length >= 2 &&
       diagCount === 0 &&
       (totalDeckCards > 0 || players.some((p) => p.roles.length > 0));
-    const isFreeMode = state.roomLayout.mode === 'free';
-    const selectedFurniture = state.selectedFurnitureId
-      ? state.roomLayout.furniture.find((f) => f.id === state.selectedFurnitureId) ?? null
+    const multiSofas = state.roomLayout.groups.filter((g) => g.seatIds.length >= 2);
+    const sofaNumberByPlayer = new Map<string, number>();
+    multiSofas.forEach((g, idx) => {
+      for (const sId of g.seatIds) {
+        sofaNumberByPlayer.set(sId, idx + 1);
+      }
+    });
+    const selectedGroup = state.selectedGroupId
+      ? multiSofas.find((g) => g.id === state.selectedGroupId) ?? null
       : null;
 
     const renderDeckRow = (slot: StoreState['setupDeck'][number], activeNum: number | null): string => {
@@ -146,7 +148,7 @@ export function renderActionBar(
             ? `
           <section class="card">
             <div class="card-head">
-              <h2>Rollen &amp; Reihenfolge (${totalDeckCards} Karten)</h2>
+              <h2>Rollen &amp; Reihenfolge (${totalDeckCards}${players.length > 0 ? ` / ${players.length} Plätze` : ' Karten'})</h2>
               <button type="button"
                       class="badge-btn ${diagCount === 0 ? 'badge-ok' : 'badge-err'}"
                       id="conflicts-pill-btn"
@@ -154,7 +156,15 @@ export function renderActionBar(
                 ${diagCount === 0 ? '✓ 0 Konflikte' : `⚠ ${diagCount} Konflikte`}
               </button>
             </div>
+            ${
+              players.length > 0
+                ? totalDeckCards === players.length
+                  ? `<div class="deck-match-ok">✓ Passend zum Sitzplan (${totalDeckCards}/${players.length} Plätze)</div>`
+                  : `<p class="muted small">Sitzplan: <strong>${players.length} Plätze</strong> · Gewählt: <strong>${totalDeckCards} Karten</strong></p>`
+                : ''
+            }
             <div class="btn-row">
+              <button type="button" class="btn btn-secondary btn-sm" id="back-to-seats-btn">← 1. Sitzplan (${players.length})</button>
               <button type="button" class="btn btn-secondary btn-sm" id="load-freiburg-deck-btn">Freiburg-Deck</button>
               <button type="button" class="btn btn-ghost btn-sm" id="clear-deck-btn">Leeren</button>
             </div>
@@ -174,15 +184,22 @@ export function renderActionBar(
             </div>
           </section>
 
-          <button type="button" class="btn btn-accent btn-lg" id="goto-seats-btn">
-            ${hasStarted ? '▶ Zurück zum Spiel →' : `Weiter zum Sitzkreis (${totalDeckCards} Karten) →`}
+          <button type="button"
+                  class="btn btn-accent btn-lg"
+                  id="start-game-btn"
+                  ${!hasStarted && !canStartGame ? 'disabled' : ''}>
+            ${
+              hasStarted
+                ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
+                : `▶ Nacht 1 starten (${players.length} Plätze · ${totalDeckCards} Karten)`
+            }
           </button>
           `
             : `
           <section class="card">
             <div class="card-head">
-              <h2>Sitzordnung (${players.length} Plätze)</h2>
-              <button type="button" class="btn btn-ghost btn-sm" id="back-to-deck-btn">← Rollen (${totalDeckCards})</button>
+              <h2>Sitzplan (${players.length} Plätze)</h2>
+              <button type="button" class="btn btn-ghost btn-sm" id="goto-deck-top-btn">2. Rollen (${totalDeckCards}) →</button>
             </div>
 
             <div class="seat-counter-bar">
@@ -193,7 +210,7 @@ export function renderActionBar(
                       ${players.length === 0 || hasStarted ? 'disabled' : ''}>−</button>
               <div class="counter-readout">
                 <strong>${players.length}</strong> Plätze
-                <span class="muted small">(${totalDeckCards} Karten)</span>
+                ${totalDeckCards > 0 ? `<span class="muted small">(${totalDeckCards} Karten)</span>` : ''}
               </div>
               <button type="button"
                       class="btn btn-primary counter-btn"
@@ -211,68 +228,42 @@ export function renderActionBar(
               }
             </div>
 
-            <div class="layout-mode-bar">
-              <div class="layout-toggle" role="group" aria-label="Raum-Layout">
-                <button type="button"
-                        class="btn btn-sm ${!isFreeMode ? 'btn-primary' : 'btn-ghost'}"
-                        id="layout-circle-btn">⭕ Kreis</button>
-                <button type="button"
-                        class="btn btn-sm ${isFreeMode ? 'btn-primary' : 'btn-ghost'}"
-                        id="layout-free-btn">🛋️ Frei (Raum)</button>
-              </div>
-            </div>
-
             ${
-              isFreeMode
-                ? `<div class="furniture-toolbar">
-                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="sofa3">+ 🛋️ 3er-Sofa</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="sofa2">+ 🛋️ 2er-Sofa</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="chair">+ 🪑 Stuhl</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-add-furniture="table">+ 🪵 Tisch</button>
-                    ${
-                      players.length > 0
-                        ? `<button type="button" class="btn btn-ghost btn-sm" id="reset-seats-circle-btn">↺ Sitze in Kreis</button>`
-                        : ''
-                    }
+              players.length > 0
+                ? `<div class="btn-row">
+                    <button type="button" class="btn btn-secondary btn-sm" id="reset-seats-circle-btn">↺ Als Kreis anordnen</button>
                   </div>`
                 : ''
             }
 
             ${
-              isFreeMode && selectedFurniture
+              selectedGroup
                 ? `<div class="furniture-selected-bar">
-                    <span class="muted small">Ausgewählt: <strong>${
-                      selectedFurniture.kind === 'sofa3'
-                        ? '3er-Sofa'
-                        : selectedFurniture.kind === 'sofa2'
-                          ? '2er-Sofa'
-                          : selectedFurniture.kind === 'chair'
-                            ? 'Stuhl'
-                            : 'Tisch'
-                    }</strong> (${selectedFurniture.rotation}°)</span>
+                    <span class="muted small">🛋️ <strong>${selectedGroup.seatIds.length}er-Sofa</strong> (${esc(selectedGroup.seatIds.map((id) => getPlayerDisplayName(players, id)).join(', '))} · ${selectedGroup.rotation}°)</span>
                     <div class="btn-row-compact">
-                      <button type="button" class="btn btn-secondary btn-sm" id="rotate-furniture-btn">↻ 45°</button>
-                      <button type="button" class="btn btn-danger btn-sm" id="remove-furniture-btn">🗑 Entfernen</button>
+                      <button type="button" class="btn btn-secondary btn-sm" id="rotate-group-btn">↻ 45°</button>
+                      <button type="button" class="btn btn-danger btn-sm" id="ungroup-btn">↺ Auflösen</button>
                     </div>
                   </div>`
                 : ''
             }
 
             <p class="muted small">
-              Namen sind optional und können jederzeit (auch später in Nacht/Tag) ergänzt werden.
-              ${isFreeMode ? ' Sitze &amp; Möbel einfach im Raum ziehen.' : ' ☰ Ziehen oder Sitze im Kreis tauschen.'}
+              Sitz auf Sitz ziehen = <strong>Sofa</strong> (Einfüge-Position wird markiert) · Aus Sofa rausziehen = schrumpft · Sofa-Rahmen ziehen = gemeinsam verschieben. Namen sind optional.
             </p>
             ${
               players.length > 0
                 ? `<div class="seat-order-list" id="seat-order-list">
                     ${players
-                      .map(
-                        (p, idx) => `
+                      .map((p, idx) => {
+                        const sofaNum = sofaNumberByPlayer.get(p.playerId);
+                        return `
                       <div class="seat-row ${selectedPlayer?.playerId === p.playerId ? 'is-active' : ''}"
                            data-seat-player="${esc(p.playerId)}"
                            data-seat-label="${esc(getPlayerDisplayName(players, p.playerId))}">
                         <span class="drag-handle" data-seat-drag-handle="${esc(p.playerId)}" aria-label="Sitzplatz verschieben">☰</span>
                         <span class="seat-row-idx">#${idx + 1}</span>
+                        ${sofaNum ? `<span class="sofa-badge" title="Sofa ${sofaNum}">🛋️${sofaNum}</span>` : ''}
                         <input type="text"
                                class="seat-name-input"
                                value="${esc(p.name)}"
@@ -284,22 +275,21 @@ export function renderActionBar(
                                 data-remove-player="${esc(p.playerId)}"
                                 title="Entfernen"
                                 ${hasStarted ? 'disabled' : ''}>×</button>
-                      </div>`,
-                      )
+                      </div>`;
+                      })
                       .join('')}
                   </div>`
-                : '<p class="muted">Tippe oben auf <strong>+</strong> (oder <strong>= Deck</strong>), um Plätze hinzuzufügen.</p>'
+                : '<p class="muted">Tippe oben auf <strong>+</strong>, um Plätze für die Runde anzulegen.</p>'
             }
           </section>
 
           <button type="button"
                   class="btn btn-accent btn-lg"
-                  id="start-game-btn"
-                  ${!hasStarted && !canStartGame ? 'disabled' : ''}>
+                  id="goto-deck-btn">
             ${
               hasStarted
                 ? `▶ Zurück zum Spiel (${currentPhase.stage} ${currentPhase.day})`
-                : `▶ Nacht 1 starten (${players.length} Plätze)`
+                : `Weiter zu 2. Rollen (${players.length} Plätze) →`
             }
           </button>
           `
@@ -308,30 +298,23 @@ export function renderActionBar(
     `;
 
     container.querySelector('#conflicts-pill-btn')?.addEventListener('click', cb.onOpenDslTab);
+    container.querySelector('#back-to-seats-btn')?.addEventListener('click', () => cb.onSetDmView('seats'));
+    container.querySelector('#goto-deck-top-btn')?.addEventListener('click', () => cb.onSetDmView('deck'));
+    container.querySelector('#goto-deck-btn')?.addEventListener('click', () =>
+      hasStarted ? cb.onSetDmView('play') : cb.onSetDmView('deck'),
+    );
     container.querySelector('#load-freiburg-deck-btn')?.addEventListener('click', cb.onLoadFreiburgDeck);
     container.querySelector('#clear-deck-btn')?.addEventListener('click', cb.onClearDeck);
-    container.querySelector('#goto-seats-btn')?.addEventListener('click', () =>
-      cb.onSetDmView(hasStarted ? 'play' : 'seats'),
-    );
-    container.querySelector('#back-to-deck-btn')?.addEventListener('click', () => cb.onSetDmView('deck'));
     container.querySelector('#inc-seat-btn')?.addEventListener('click', cb.onAddSeat);
     container.querySelector('#dec-seat-btn')?.addEventListener('click', cb.onRemoveLastSeat);
     container.querySelector('#match-deck-seats-btn')?.addEventListener('click', cb.onMatchSeatsToDeck);
     container.querySelector('#clear-seats-btn')?.addEventListener('click', cb.onClearSeats);
-    container.querySelector('#layout-circle-btn')?.addEventListener('click', () => cb.onSetLayoutMode('circle'));
-    container.querySelector('#layout-free-btn')?.addEventListener('click', () => cb.onSetLayoutMode('free'));
     container.querySelector('#reset-seats-circle-btn')?.addEventListener('click', cb.onResetSeatsToCircle);
-    container.querySelectorAll<HTMLElement>('[data-add-furniture]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const kind = btn.dataset.addFurniture as FurnitureKind;
-        if (kind) cb.onAddFurniture(kind);
-      });
+    container.querySelector('#rotate-group-btn')?.addEventListener('click', () => {
+      if (selectedGroup) cb.onRotateSeatGroup(selectedGroup.id);
     });
-    container.querySelector('#rotate-furniture-btn')?.addEventListener('click', () => {
-      if (selectedFurniture) cb.onRotateFurniture(selectedFurniture.id);
-    });
-    container.querySelector('#remove-furniture-btn')?.addEventListener('click', () => {
-      if (selectedFurniture) cb.onRemoveFurniture(selectedFurniture.id);
+    container.querySelector('#ungroup-btn')?.addEventListener('click', () => {
+      if (selectedGroup) cb.onUngroupSeatGroup(selectedGroup.id);
     });
     container.querySelector('#start-game-btn')?.addEventListener('click', () =>
       hasStarted ? cb.onSetDmView('play') : cb.onStartGame(),
@@ -814,7 +797,7 @@ export function renderActionBar(
             <span class="badge">${esc(icons)} ${esc(slotLabel)} (${need}×)</span>
           </div>
           <p class="prompt-label">Wer ist als <strong>${esc(slotLabel)}</strong> aufgewacht?</p>
-          <p class="muted">Tippe ${need} Platz/Plätze im Sitzkreis oder unten an (${state.selectedTargetIds.length}/${max} gewählt).</p>
+          <p class="muted">Tippe ${need} Platz/Plätze im Sitzplan oder unten an (${state.selectedTargetIds.length}/${max} gewählt).</p>
           <div class="target-chips">
             ${activePrompt.allowedTargetIds
               .map((tId) => {

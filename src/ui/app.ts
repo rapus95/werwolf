@@ -5,7 +5,6 @@ import {
   persistLog,
 } from '../storage/idb.ts';
 import {
-  addFurniture,
   addPlayer,
   addRoleFromCatalog,
   addSeat,
@@ -23,14 +22,15 @@ import {
   deleteFactById,
   getActivePrompt,
   incrementDeckSlot,
+  joinSeatGroup,
   loadFreiburgDeckPreset,
   loadFreiburgExamplePreset,
   matchSeatsToDeckCount,
   mergeDeckSlots,
   mergeCatalogRoleIntoSlot,
   moveDeckSlot,
-  moveFurniture,
-  removeFurniture,
+  moveSeatGroup,
+  moveSeatToFreeSpace,
   removeLastSeat,
   removePlayer,
   removeRole,
@@ -39,12 +39,10 @@ import {
   reorderSeatPosition,
   resetGame,
   resetSeatsToCircle,
-  rotateFurniture,
-  selectFurniture,
+  rotateSeatGroup,
   selectPrompt,
+  selectSeatGroup,
   setDmView,
-  setLayoutMode,
-  setSeatPosition,
   setSetupStep,
   skipCurrentPrompt,
   startGame,
@@ -54,11 +52,10 @@ import {
   toggleSinkInactive,
   toggleTargetSelection,
   undoLastFact,
+  ungroupSeatGroup,
   updateHouseRules,
   type AppTab,
   type DmView,
-  type FurnitureKind,
-  type LayoutMode,
   type StoreState,
 } from '../store/gameStore.ts';
 import { renderActionBar } from './actionBar.ts';
@@ -116,9 +113,7 @@ export function mountApp(root: HTMLElement): void {
     const activePrompt = getActivePrompt(state);
     const { currentPhase, players } = state.evaluation;
     const hasStarted = currentPhase.day > 0;
-    const dmPhase: 1 | 2 | 3 =
-      state.activeView === 'deck' ? 1 : state.activeView === 'seats' ? 2 : 3;
-    const viewKey = `${state.activeTab}:${dmPhase}`;
+    const viewKey = `${state.activeTab}:${state.activeView}`;
     const prevScrollY = window.scrollY;
     const activeDom = document.activeElement as HTMLElement | null;
     const focusedRenamePlayerId = activeDom?.dataset?.renamePlayer ?? null;
@@ -170,17 +165,17 @@ export function mountApp(root: HTMLElement): void {
       const stepperHtml = `
         <nav class="phase-stepper" aria-label="DM-Phasen">
           <button type="button"
-                  class="phase-pill ${dmPhase === 1 ? 'is-active' : ''}"
-                  data-dm-view="deck">
-            1. Rollen (${totalDeckCards})
-          </button>
-          <button type="button"
-                  class="phase-pill ${dmPhase === 2 ? 'is-active' : ''}"
+                  class="phase-pill ${state.activeView === 'seats' ? 'is-active' : ''}"
                   data-dm-view="seats">
-            2. Sitzkreis (${players.length})
+            1. Sitzplan (${players.length})
           </button>
           <button type="button"
-                  class="phase-pill ${dmPhase === 3 ? 'is-active' : ''}"
+                  class="phase-pill ${state.activeView === 'deck' ? 'is-active' : ''}"
+                  data-dm-view="deck">
+            2. Rollen (${totalDeckCards})
+          </button>
+          <button type="button"
+                  class="phase-pill ${state.activeView === 'play' ? 'is-active' : ''}"
                   data-dm-view="play"
                   ${!canStartOrEnterPlay ? 'disabled' : ''}>
             3. Spiel
@@ -216,13 +211,11 @@ export function mountApp(root: HTMLElement): void {
         onMatchSeatsToDeck: () => update(matchSeatsToDeckCount(state)),
         onRenamePlayer: (playerId: string, name: string) =>
           update(renamePlayer(state, playerId, name)),
-        onSetLayoutMode: (mode: LayoutMode) =>
-          update(setLayoutMode(state, mode), { saveLog: false }),
         onResetSeatsToCircle: () => update(resetSeatsToCircle(state), { saveLog: false }),
-        onAddFurniture: (kind: FurnitureKind) =>
-          update(addFurniture(state, kind), { saveLog: false }),
-        onRotateFurniture: (id: string) => update(rotateFurniture(state, id, 45), { saveLog: false }),
-        onRemoveFurniture: (id: string) => update(removeFurniture(state, id), { saveLog: false }),
+        onRotateSeatGroup: (groupId: string) =>
+          update(rotateSeatGroup(state, groupId, 45), { saveLog: false }),
+        onUngroupSeatGroup: (groupId: string) =>
+          update(ungroupSeatGroup(state, groupId), { saveLog: false }),
         onAddPlayer: (name: string) =>
           update(addPlayer(state, name), { keepNameInputFocus: true }),
         onRemovePlayer: (id: string) => update(removePlayer(state, id)),
@@ -231,7 +224,7 @@ export function mountApp(root: HTMLElement): void {
         onClearSeats: () => update(clearSeats(state)),
         onSelectSetupPlayer: (id: string) =>
           update(
-            { ...state, selectedSetupPlayerId: id, selectedFurnitureId: null },
+            { ...state, selectedSetupPlayerId: id, selectedGroupId: null },
             { saveLog: false },
           ),
         onAssignSlotToPlayer: (pId: string, slotId: string) =>
@@ -254,8 +247,8 @@ export function mountApp(root: HTMLElement): void {
           update({ ...state, inspectedPlayerId: pId }, { saveLog: false }),
       };
 
-      if (dmPhase === 1) {
-        // Phase 1: Pure Roles & Order deck builder WITHOUT circle pane
+      if (state.activeView === 'deck') {
+        // Phase 2: Pure Roles & Order deck builder WITHOUT circle pane
         mainEl.innerHTML = `
           ${stepperHtml}
           <div class="phase1-wrap" id="sidebar-pane"></div>
@@ -269,7 +262,7 @@ export function mountApp(root: HTMLElement): void {
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
         renderActionBar(sidebarPane, state, activePrompt, actionBarCallbacks);
       } else {
-        // Phase 2 (Sitzkreis / Raum-Layout) & Phase 3 (Spiel): Circle/Room + ActionBar / Inspector
+        // Phase 1 (Sitzplan) & Phase 3 (Spiel): Room/Circle + ActionBar / Inspector
         mainEl.innerHTML = `
           ${stepperHtml}
           <div class="circle-layout">
@@ -287,12 +280,13 @@ export function mountApp(root: HTMLElement): void {
 
         const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
+        const isPlayView = state.activeView === 'play';
 
-        renderCircleSvg(circlePane, state, dmPhase === 3 ? activePrompt : null, {
+        renderCircleSvg(circlePane, state, isPlayView ? activePrompt : null, {
           onSelectPlayer: (playerId) => {
-            if (dmPhase === 2) {
+            if (!isPlayView) {
               update(
-                { ...state, selectedSetupPlayerId: playerId, selectedFurnitureId: null },
+                { ...state, selectedSetupPlayerId: playerId, selectedGroupId: null },
                 { saveLog: false },
               );
               return;
@@ -337,14 +331,20 @@ export function mountApp(root: HTMLElement): void {
           onSwapSeats: (a, b) => {
             update(swapTwoSeats(state, a, b));
           },
-          onSetSeatPosition: (playerId, x, y) => {
-            update(setSeatPosition(state, playerId, x, y), { saveLog: false });
+          onJoinSeatGroup: (playerId, targetGroupId, insertIndex) => {
+            update(joinSeatGroup(state, playerId, targetGroupId, insertIndex), { saveLog: false });
           },
-          onSelectFurniture: (id) => {
-            update(selectFurniture(state, id), { saveLog: false });
+          onMoveSeatToFreeSpace: (playerId, x, y) => {
+            update(moveSeatToFreeSpace(state, playerId, x, y), { saveLog: false });
           },
-          onMoveFurniture: (id, x, y) => {
-            update(moveFurniture(state, id, x, y), { saveLog: false });
+          onMoveSeatGroup: (groupId, x, y) => {
+            update(moveSeatGroup(state, groupId, x, y), { saveLog: false });
+          },
+          onRotateSeatGroup: (groupId) => {
+            update(rotateSeatGroup(state, groupId, 45), { saveLog: false });
+          },
+          onSelectSeatGroup: (groupId) => {
+            update(selectSeatGroup(state, groupId), { saveLog: false });
           },
           onDropSlotOnPlayer: (playerId, slotId) => {
             update(assignSlotToPlayer(state, playerId, slotId));
@@ -355,7 +355,7 @@ export function mountApp(root: HTMLElement): void {
         });
 
         const showingInspector =
-          dmPhase === 3 &&
+          isPlayView &&
           renderProvenancePanel(sidebarPane, state, {
             onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
             onDMOverride: (action, targetId, reason, tag) =>
@@ -366,7 +366,7 @@ export function mountApp(root: HTMLElement): void {
           });
 
         if (!showingInspector) {
-          renderActionBar(sidebarPane, state, dmPhase === 3 ? activePrompt : null, actionBarCallbacks);
+          renderActionBar(sidebarPane, state, isPlayView ? activePrompt : null, actionBarCallbacks);
         }
       }
     } else if (state.activeTab === 'log') {

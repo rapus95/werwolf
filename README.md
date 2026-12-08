@@ -4,10 +4,10 @@ Lokale, offline-fähige **Spielleiter-PWA** für Werwolf und andere Social-Deduc
 
 ## Kernfunktionen
 
-- **3 DM-Phasen & vereinigtes Rollen-Deck (Touch-First):**
-  - **1. Rollen (ohne Stuhlkreis):** Einheitliche Liste aus Katalog (`0×`, ausgegraut) + aktivem Deck nach `.werwolf`-`wake_order`; `Tap`/`Swipe-Rechts` (`+1`), `Swipe-Links` (`−1`), `☰`-Drag-Handle (mit Rand-Auto-Scroll: oben/unten = Sortieren, Mitte = Kombi mergen, auch `0×` auf `0×`), plus non-destruktiver `0× nach unten`-Filter, `callDeadRoles`-Toggle und klickbarem Konflikte-Badge.
-  - **2. Sitzkreis:** Plätze per `+/−` ohne Namenszwang anlegen (`#1..#N`), optional jederzeit umbenennen, per `☰`-Drag umsortieren und wahlweise als **Kreis** oder **Freies Raum-Layout** (`3er-Sofa`, `2er-Sofa`, `Stuhl`, `Tisch`) anordnen — jederzeit verlustfrei mit laufendem Spiel wechselbar.
-  - **3. Spiel:** Geführter Nacht-1-Ablauf (`Assign → Play` pro aktivem Slot in gewählter Reihenfolge), Nacht-, Junkie-, Tag- und sequenzielle Abstimmungsrunden.
+- **3 DM-Phasen (`1. Sitzplan` → `2. Rollen` → `3. Spiel`):**
+  - **1. Sitzplan:** Plätze per `+/−` ohne Namenszwang anlegen (`#1..#N`), jederzeit umbenennen und frei anordnen: ein Sitz = Stuhl, Sitz auf Sitz ziehen = ausgerichtetes **Sofa** (mit Live-Einfüge-Signal), herausziehen = Sofa schrumpft automatisch, Sofa-Rahmen drehen (`45°`) oder gemeinsam verschieben.
+  - **2. Rollen (ohne Raumansicht):** Einheitliche Liste aus Katalog (`0×`, ausgegraut) + aktivem Deck nach `.werwolf`-`wake_order` inkl. Deck-vs.-Plätze-Abgleich; `Tap`/`Swipe-Rechts` (`+1`), `Swipe-Links` (`−1`), `☰`-Drag-Handle (Rand = Sortieren, Mitte = Kombi mergen).
+  - **3. Spiel:** Verlustfreier Phasenwechsel (`1 ↔ 2 ↔ 3`), geführter Nacht-1-Ablauf (`Assign → Play` pro aktivem Slot in gewählter Reihenfolge), Nacht-, Junkie-, Tag- und sequenzielle Abstimmungsrunden.
 - **Kausales Backtracking & Diagramm-Spotlight:** Antippen einer Person verfolgt exakt deren kausale Elternkette zurück, dockt den Inspektor nicht-blockierend daneben an und blendet unbeteiligte Pfeile auf ~7 % Transparenz aus.
 - **Smartphone-Stuhlkreis mit Outline-Status & Pfeil-Farben:** Kompakter `540×540`-SVG-Kreis (auf Smartphones sticky oben angedockt). Aktive Akteure, Designierte, Auswahl und Inspektor werden über **Sitz-Outlines** markiert, Interaktionspfeile über klare Farben (Gelb = Besuch/Pull, Pink = Drogen, Grün = Schutz/Heilung, Rot = Angriff, Cyan = Scan, Violett = Paar/Relation).
 - **Lineare 5-Step-Nacht-Engine & strikt UTF-8 `.werwolf`-DSL:** `Positions (Move → Pull) → Attacks → Defenses → Poison → Dawn` über generischem `GroundFact`-Log, 1D-`on_drug(Rolle)`-Dispatch, Multi-Emit (z. B. `Inquisitor`: `[InquisitorLinse, InquisitorBrand]`), generischen Relationen `rel(...)`, `ConsumeAndBlock`/`RevealAndBlock` (`GuardExtraLeben`, `PrinzSchutz`) und sequenziellen `VoteQuota`-Abstimmungen.

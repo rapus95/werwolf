@@ -9,26 +9,18 @@ import type { PersistedConfig } from '../storage/idb.ts';
 export type AppTab = 'circle' | 'log' | 'dsl';
 export type SetupStep = 'deck' | 'seats';
 export type DmView = 'deck' | 'seats' | 'play';
-export type LayoutMode = 'circle' | 'free';
-export type FurnitureKind = 'sofa3' | 'sofa2' | 'chair' | 'table';
 
-export type SeatPosition = {
-  readonly x: number;
-  readonly y: number;
-};
-
-export type RoomFurniture = {
+export type SeatGroup = {
   readonly id: string;
-  readonly kind: FurnitureKind;
+  readonly seatIds: readonly string[];
   readonly x: number;
   readonly y: number;
   readonly rotation: number;
 };
 
 export type RoomLayout = {
-  readonly mode: LayoutMode;
-  readonly seatPositions: Readonly<Record<string, SeatPosition>>;
-  readonly furniture: readonly RoomFurniture[];
+  readonly groups: readonly SeatGroup[];
+  readonly customPositioned?: boolean;
 };
 
 export type DeckSlot = {
@@ -47,7 +39,7 @@ export type StoreState = {
   readonly setupStep: SetupStep;
   readonly activeView: DmView;
   readonly roomLayout: RoomLayout;
-  readonly selectedFurnitureId: string | null;
+  readonly selectedGroupId: string | null;
   readonly ir: CompiledProgram;
   readonly cache: EvaluationCache;
   readonly evaluation: EvaluationResult;
@@ -61,7 +53,10 @@ export type StoreState = {
   readonly lastNotice: string | null;
 };
 
-export function computeCircleSeatPos(index: number, count: number): SeatPosition {
+export function computeCircleSeatPos(
+  index: number,
+  count: number,
+): { readonly x: number; readonly y: number } {
   const cx = 270;
   const cy = 270;
   const r = 200;
@@ -69,6 +64,135 @@ export function computeCircleSeatPos(index: number, count: number): SeatPosition
   return {
     x: Math.round(cx + r * Math.cos(angle)),
     y: Math.round(cy + r * Math.sin(angle)),
+  };
+}
+
+export function getSeatNodeRadius(playerCount: number): number {
+  return playerCount <= 8 ? 35 : playerCount <= 12 ? 30 : 26;
+}
+
+export function getSeatStep(nodeR: number): number {
+  return nodeR * 2 + 8;
+}
+
+export function getGroupBoxDimensions(
+  seatCount: number,
+  nodeR: number,
+): { readonly width: number; readonly height: number } {
+  const step = getSeatStep(nodeR);
+  return {
+    width: (Math.max(seatCount, 1) - 1) * step + nodeR * 2 + 24,
+    height: nodeR * 2 + 26,
+  };
+}
+
+export function computeGroupSeatWorldPositions(
+  groups: readonly SeatGroup[],
+  playerCount: number,
+): Readonly<
+  Record<
+    string,
+    {
+      readonly x: number;
+      readonly y: number;
+      readonly groupId: string;
+      readonly indexInGroup: number;
+    }
+  >
+> {
+  const nodeR = getSeatNodeRadius(playerCount);
+  const step = getSeatStep(nodeR);
+  const result: Record<
+    string,
+    {
+      readonly x: number;
+      readonly y: number;
+      readonly groupId: string;
+      readonly indexInGroup: number;
+    }
+  > = {};
+
+  for (const g of groups) {
+    const n = g.seatIds.length;
+    const rad = (g.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    g.seatIds.forEach((seatId, idx) => {
+      const localX = (idx - (n - 1) / 2) * step;
+      result[seatId] = {
+        x: Math.round(g.x + localX * cos),
+        y: Math.round(g.y + localX * sin),
+        groupId: g.id,
+        indexInGroup: idx,
+      };
+    });
+  }
+  return result;
+}
+
+function makeGroupId(): string {
+  return `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function syncRoomLayout(
+  layout: RoomLayout,
+  players: readonly { readonly playerId: string }[],
+): RoomLayout {
+  const validIds = new Set(players.map((p) => p.playerId));
+  const seen = new Set<string>();
+  const cleanedGroups: SeatGroup[] = [];
+
+  for (const g of layout.groups) {
+    const nextIds: string[] = [];
+    for (const id of g.seatIds) {
+      if (validIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        nextIds.push(id);
+      }
+    }
+    if (nextIds.length > 0) {
+      cleanedGroups.push({
+        ...g,
+        seatIds: nextIds,
+        rotation: nextIds.length === 1 ? 0 : g.rotation,
+      });
+    }
+  }
+
+  if (!layout.customPositioned && cleanedGroups.every((g) => g.seatIds.length === 1)) {
+    return {
+      groups: players.map((p, idx) => ({
+        id: `grp_${p.playerId}`,
+        seatIds: [p.playerId],
+        ...computeCircleSeatPos(idx, players.length),
+        rotation: 0,
+      })),
+      customPositioned: false,
+    };
+  }
+
+  const missing = players.filter((p) => !seen.has(p.playerId));
+  if (missing.length === 0) {
+    return cleanedGroups.length === layout.groups.length
+      ? { groups: cleanedGroups, customPositioned: layout.customPositioned }
+      : { groups: cleanedGroups, customPositioned: layout.customPositioned };
+  }
+
+  const added: SeatGroup[] = missing.map((p) => {
+    const idx = players.findIndex((pl) => pl.playerId === p.playerId);
+    const pos = computeCircleSeatPos(idx, Math.max(players.length, 6));
+    return {
+      id: `grp_${p.playerId}`,
+      seatIds: [p.playerId],
+      x: pos.x,
+      y: pos.y,
+      rotation: 0,
+    };
+  });
+
+  return {
+    groups: [...cleanedGroups, ...added],
+    customPositioned: layout.customPositioned,
   };
 }
 
@@ -193,6 +317,11 @@ export function recomputeStore(state: StoreState): StoreState {
     setupDeck: state.setupDeck,
   });
 
+  const roomLayout = syncRoomLayout(state.roomLayout, evaluation.players);
+  const selectedGroupExists =
+    state.selectedGroupId !== null &&
+    roomLayout.groups.some((g) => g.id === state.selectedGroupId && g.seatIds.length >= 2);
+
   let activePromptKey = state.activePromptKey;
   const stillExists = scheduledPrompts.some(
     (p) => `${p.promptId}:${p.actorId}` === activePromptKey,
@@ -205,9 +334,22 @@ export function recomputeStore(state: StoreState): StoreState {
   return {
     ...state,
     evaluation,
+    roomLayout,
+    selectedGroupId: selectedGroupExists ? state.selectedGroupId : null,
     scheduledPrompts,
     activePromptKey,
   };
+}
+
+function migratePersistedRoomLayout(raw: unknown): RoomLayout {
+  if (raw && typeof raw === 'object' && 'groups' in raw && Array.isArray((raw as RoomLayout).groups)) {
+    const r = raw as RoomLayout;
+    return {
+      groups: r.groups,
+      customPositioned: Boolean(r.customPositioned),
+    };
+  }
+  return { groups: [], customPositioned: false };
 }
 
 export function createInitialStore(
@@ -233,13 +375,11 @@ export function createInitialStore(
   const evaluation = evaluateWithCache(initialLog, ir, cache);
   const hasStarted = evaluation.currentPhase.day > 0;
   const restoredView: DmView =
-    config.activeView ??
-    (hasStarted ? 'play' : (config.setupStep ?? (initialLog.length > 0 ? 'seats' : 'deck')));
-  const restoredRoomLayout: RoomLayout = config.roomLayout ?? {
-    mode: 'circle',
-    seatPositions: {},
-    furniture: [],
-  };
+    config.activeView ?? (hasStarted ? 'play' : (config.setupStep ?? 'seats'));
+  const restoredRoomLayout = syncRoomLayout(
+    migratePersistedRoomLayout(config.roomLayout),
+    evaluation.players,
+  );
 
   const base: StoreState = {
     log: initialLog,
@@ -251,7 +391,7 @@ export function createInitialStore(
     setupStep: restoredView === 'deck' ? 'deck' : 'seats',
     activeView: restoredView,
     roomLayout: restoredRoomLayout,
-    selectedFurnitureId: null,
+    selectedGroupId: null,
     ir,
     cache,
     evaluation,
@@ -275,7 +415,7 @@ export function setDmView(state: StoreState, view: DmView): StoreState {
     ...state,
     activeView: view,
     setupStep: view === 'deck' ? 'deck' : view === 'seats' ? 'seats' : state.setupStep,
-    selectedFurnitureId: view === 'seats' ? state.selectedFurnitureId : null,
+    selectedGroupId: view === 'seats' ? state.selectedGroupId : null,
     inspectedPlayerId: view === 'play' ? state.inspectedPlayerId : null,
   };
 }
@@ -551,12 +691,9 @@ export function removePlayer(state: StoreState, playerId: string): StoreState {
     }
     return true;
   });
-  const restPositions = { ...state.roomLayout.seatPositions };
-  delete restPositions[playerId];
   return recomputeStore({
     ...state,
     log: filtered,
-    roomLayout: { ...state.roomLayout, seatPositions: restPositions },
     selectedSetupPlayerId:
       state.selectedSetupPlayerId === playerId ? null : state.selectedSetupPlayerId,
     inspectedPlayerId: state.inspectedPlayerId === playerId ? null : state.inspectedPlayerId,
@@ -580,16 +717,9 @@ export function addSeat(state: StoreState): StoreState {
     seatIndex: seatCountBefore,
   };
 
-  let nextSeatPositions = state.roomLayout.seatPositions;
-  if (state.roomLayout.mode === 'free') {
-    const pos = computeCircleSeatPos(seatCountBefore, Math.max(seatCountBefore + 1, 6));
-    nextSeatPositions = { ...nextSeatPositions, [playerId]: pos };
-  }
-
   return recomputeStore({
     ...state,
     log: [...state.log, fact],
-    roomLayout: { ...state.roomLayout, seatPositions: nextSeatPositions },
     selectedSetupPlayerId: playerId,
     lastNotice: `Platz #${seatCountBefore + 1} hinzugefügt.`,
   });
@@ -658,161 +788,224 @@ export function renamePlayer(state: StoreState, playerId: string, rawName: strin
   };
 }
 
-function seedMissingSeatPositions(state: StoreState): Readonly<Record<string, SeatPosition>> {
-  const players = state.evaluation.players;
-  const next: Record<string, SeatPosition> = { ...state.roomLayout.seatPositions };
-  players.forEach((p, idx) => {
-    if (!next[p.playerId]) {
-      next[p.playerId] = computeCircleSeatPos(idx, players.length);
-    }
-  });
-  return next;
-}
-
-export function setLayoutMode(state: StoreState, mode: LayoutMode): StoreState {
-  if (state.roomLayout.mode === mode) return state;
-  const nextPositions =
-    mode === 'free' ? seedMissingSeatPositions(state) : state.roomLayout.seatPositions;
-  return {
-    ...state,
-    roomLayout: {
-      ...state.roomLayout,
-      mode,
-      seatPositions: nextPositions,
-    },
-    selectedFurnitureId: null,
-    lastNotice:
-      mode === 'free'
-        ? 'Freie Raum-Anordnung aktiv (Sitze & Möbel frei platzieren).'
-        : 'Kreis-Anordnung aktiv.',
-  };
-}
-
 function clampCoord(val: number, min: number, max: number): number {
   return Math.round(Math.max(min, Math.min(max, val)));
 }
 
-export function setSeatPosition(
+export function joinSeatGroup(
+  state: StoreState,
+  playerId: string,
+  targetGroupId: string,
+  insertIndex?: number,
+): StoreState {
+  const players = state.evaluation.players;
+  if (!players.some((p) => p.playerId === playerId)) return state;
+  const targetExists = state.roomLayout.groups.some((g) => g.id === targetGroupId);
+  if (!targetExists) return state;
+
+  const worldBefore = computeGroupSeatWorldPositions(state.roomLayout.groups, players.length);
+  const nextGroups: SeatGroup[] = [];
+
+  for (const g of state.roomLayout.groups) {
+    const remaining = g.seatIds.filter((id) => id !== playerId);
+    if (g.id === targetGroupId) {
+      const idx =
+        insertIndex === undefined
+          ? remaining.length
+          : Math.max(0, Math.min(remaining.length, insertIndex));
+      const inserted = [...remaining.slice(0, idx), playerId, ...remaining.slice(idx)];
+      nextGroups.push({
+        ...g,
+        seatIds: inserted,
+        rotation: inserted.length === 1 ? 0 : g.rotation,
+      });
+    } else if (remaining.length > 0) {
+      if (remaining.length === 1 && g.seatIds.length >= 2) {
+        const loneId = remaining[0]!;
+        const w = worldBefore[loneId];
+        nextGroups.push({
+          ...g,
+          seatIds: remaining,
+          x: w ? clampCoord(w.x, 44, 496) : g.x,
+          y: w ? clampCoord(w.y, 44, 496) : g.y,
+          rotation: 0,
+        });
+      } else {
+        nextGroups.push({ ...g, seatIds: remaining });
+      }
+    }
+  }
+
+  const targetAfter = nextGroups.find((g) => g.id === targetGroupId)!;
+  const pLabel = getPlayerDisplayName(players, playerId);
+  return {
+    ...state,
+    roomLayout: {
+      groups: nextGroups,
+      customPositioned: true,
+    },
+    selectedGroupId: targetAfter.seatIds.length >= 2 ? targetGroupId : null,
+    selectedSetupPlayerId: playerId,
+    lastNotice: `${pLabel} auf Sofa (${targetAfter.seatIds.length} Plätze) gesetzt.`,
+  };
+}
+
+export function moveSeatToFreeSpace(
   state: StoreState,
   playerId: string,
   x: number,
   y: number,
 ): StoreState {
-  const nextPositions = {
-    ...(state.roomLayout.mode === 'free'
-      ? seedMissingSeatPositions(state)
-      : state.roomLayout.seatPositions),
-    [playerId]: { x: clampCoord(x, 36, 504), y: clampCoord(y, 36, 504) },
-  };
-  return {
-    ...state,
-    roomLayout: {
-      ...state.roomLayout,
-      mode: 'free',
-      seatPositions: nextPositions,
-    },
-  };
-}
-
-export function resetSeatsToCircle(state: StoreState): StoreState {
   const players = state.evaluation.players;
-  const seatPositions: Record<string, SeatPosition> = {};
-  players.forEach((p, idx) => {
-    seatPositions[p.playerId] = computeCircleSeatPos(idx, players.length);
-  });
-  return {
-    ...state,
-    roomLayout: {
-      ...state.roomLayout,
-      seatPositions,
-    },
-    lastNotice: 'Sitze wieder kreisförmig ausgerichtet.',
-  };
-}
+  if (!players.some((p) => p.playerId === playerId)) return state;
+  const cx = clampCoord(x, 44, 496);
+  const cy = clampCoord(y, 44, 496);
+  const worldBefore = computeGroupSeatWorldPositions(state.roomLayout.groups, players.length);
+  const sourceGroup = state.roomLayout.groups.find((g) => g.seatIds.includes(playerId));
 
-export function addFurniture(state: StoreState, kind: FurnitureKind): StoreState {
-  const existingCount = state.roomLayout.furniture.length;
-  const offset = (existingCount % 5) * 18 - 36;
-  const item: RoomFurniture = {
-    id: `furn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-    kind,
-    x: clampCoord(270 + offset, 60, 480),
-    y: clampCoord(270 + (existingCount % 3) * 16 - 16, 60, 480),
+  if (sourceGroup && sourceGroup.seatIds.length === 1) {
+    const nextGroups = state.roomLayout.groups.map((g) =>
+      g.id === sourceGroup.id ? { ...g, x: cx, y: cy, rotation: 0 } : g,
+    );
+    return {
+      ...state,
+      roomLayout: { groups: nextGroups, customPositioned: true },
+      selectedGroupId: null,
+      selectedSetupPlayerId: playerId,
+    };
+  }
+
+  const nextGroups: SeatGroup[] = [];
+  for (const g of state.roomLayout.groups) {
+    const remaining = g.seatIds.filter((id) => id !== playerId);
+    if (remaining.length > 0) {
+      if (remaining.length === 1 && g.seatIds.length >= 2) {
+        const loneId = remaining[0]!;
+        const w = worldBefore[loneId];
+        nextGroups.push({
+          ...g,
+          seatIds: remaining,
+          x: w ? clampCoord(w.x, 44, 496) : g.x,
+          y: w ? clampCoord(w.y, 44, 496) : g.y,
+          rotation: 0,
+        });
+      } else {
+        nextGroups.push({ ...g, seatIds: remaining });
+      }
+    }
+  }
+
+  nextGroups.push({
+    id: makeGroupId(),
+    seatIds: [playerId],
+    x: cx,
+    y: cy,
     rotation: 0,
-  };
-  const nextPositions = seedMissingSeatPositions(state);
-  const labelMap: Record<FurnitureKind, string> = {
-    sofa3: '3er-Sofa',
-    sofa2: '2er-Sofa',
-    chair: 'Stuhl',
-    table: 'Tisch',
-  };
+  });
+
+  const pLabel = getPlayerDisplayName(players, playerId);
+  const selStillMulti =
+    state.selectedGroupId !== null &&
+    nextGroups.some((g) => g.id === state.selectedGroupId && g.seatIds.length >= 2);
+
   return {
     ...state,
-    roomLayout: {
-      mode: 'free',
-      seatPositions: nextPositions,
-      furniture: [...state.roomLayout.furniture, item],
-    },
-    selectedFurnitureId: item.id,
-    lastNotice: `${labelMap[kind]} hinzugefügt — ziehen zum Platzieren.`,
+    roomLayout: { groups: nextGroups, customPositioned: true },
+    selectedGroupId: selStillMulti ? state.selectedGroupId : null,
+    selectedSetupPlayerId: playerId,
+    lastNotice: `${pLabel} vom Sofa gelöst (Stuhl).`,
   };
 }
 
-export function moveFurniture(
+export function moveSeatGroup(
   state: StoreState,
-  furnitureId: string,
+  groupId: string,
   x: number,
   y: number,
 ): StoreState {
+  const cx = clampCoord(x, 44, 496);
+  const cy = clampCoord(y, 44, 496);
   return {
     ...state,
     roomLayout: {
-      ...state.roomLayout,
-      furniture: state.roomLayout.furniture.map((f) =>
-        f.id === furnitureId
-          ? { ...f, x: clampCoord(x, 40, 500), y: clampCoord(y, 40, 500) }
-          : f,
+      groups: state.roomLayout.groups.map((g) =>
+        g.id === groupId ? { ...g, x: cx, y: cy } : g,
       ),
+      customPositioned: true,
     },
   };
 }
 
-export function rotateFurniture(
+export function rotateSeatGroup(
   state: StoreState,
-  furnitureId: string,
+  groupId: string,
   deltaDeg = 45,
 ): StoreState {
   return {
     ...state,
     roomLayout: {
-      ...state.roomLayout,
-      furniture: state.roomLayout.furniture.map((f) =>
-        f.id === furnitureId
-          ? { ...f, rotation: (f.rotation + deltaDeg + 360) % 360 }
-          : f,
+      groups: state.roomLayout.groups.map((g) =>
+        g.id === groupId
+          ? { ...g, rotation: (g.rotation + deltaDeg + 360) % 360 }
+          : g,
       ),
+      customPositioned: true,
     },
   };
 }
 
-export function removeFurniture(state: StoreState, furnitureId: string): StoreState {
+export function ungroupSeatGroup(state: StoreState, groupId: string): StoreState {
+  const target = state.roomLayout.groups.find((g) => g.id === groupId);
+  if (!target || target.seatIds.length < 2) return state;
+
+  const world = computeGroupSeatWorldPositions(
+    state.roomLayout.groups,
+    state.evaluation.players.length,
+  );
+  const splitGroups: SeatGroup[] = target.seatIds.map((seatId) => {
+    const pos = world[seatId] ?? { x: target.x, y: target.y };
+    return {
+      id: `grp_${seatId}`,
+      seatIds: [seatId],
+      x: clampCoord(pos.x, 44, 496),
+      y: clampCoord(pos.y, 44, 496),
+      rotation: 0,
+    };
+  });
+
+  const nextGroups = state.roomLayout.groups.flatMap((g) =>
+    g.id === groupId ? splitGroups : [g],
+  );
+
   return {
     ...state,
-    roomLayout: {
-      ...state.roomLayout,
-      furniture: state.roomLayout.furniture.filter((f) => f.id !== furnitureId),
-    },
-    selectedFurnitureId:
-      state.selectedFurnitureId === furnitureId ? null : state.selectedFurnitureId,
+    roomLayout: { groups: nextGroups, customPositioned: true },
+    selectedGroupId: null,
+    lastNotice: 'Sofa in einzelne Stühle aufgelöst.',
   };
 }
 
-export function selectFurniture(state: StoreState, furnitureId: string | null): StoreState {
+export function selectSeatGroup(state: StoreState, groupId: string | null): StoreState {
   return {
     ...state,
-    selectedFurnitureId: furnitureId,
-    selectedSetupPlayerId: furnitureId ? null : state.selectedSetupPlayerId,
+    selectedGroupId: groupId,
+    selectedSetupPlayerId: groupId ? null : state.selectedSetupPlayerId,
+  };
+}
+
+export function resetSeatsToCircle(state: StoreState): StoreState {
+  const players = state.evaluation.players;
+  const groups: SeatGroup[] = players.map((p, idx) => ({
+    id: `grp_${p.playerId}`,
+    seatIds: [p.playerId],
+    ...computeCircleSeatPos(idx, players.length),
+    rotation: 0,
+  }));
+  return {
+    ...state,
+    roomLayout: { groups, customPositioned: false },
+    selectedGroupId: null,
+    lastNotice: 'Plätze wieder als Kreis angeordnet.',
   };
 }
 
@@ -871,8 +1064,8 @@ export function clearSeats(state: StoreState): StoreState {
     log: [],
     setupStep: 'seats',
     activeView: 'seats',
-    roomLayout: { ...state.roomLayout, seatPositions: {} },
-    selectedFurnitureId: null,
+    roomLayout: { groups: [], customPositioned: false },
+    selectedGroupId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,
@@ -1010,10 +1203,10 @@ export function resetGame(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     log: [],
-    setupStep: 'deck',
-    activeView: 'deck',
-    roomLayout: { ...state.roomLayout, seatPositions: {} },
-    selectedFurnitureId: null,
+    setupStep: 'seats',
+    activeView: 'seats',
+    roomLayout: { groups: [], customPositioned: false },
+    selectedGroupId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     inspectedPlayerId: null,
@@ -1039,7 +1232,7 @@ export function startGame(state: StoreState): StoreState {
     ...state,
     log: [...state.log, fact],
     activeView: 'play',
-    selectedFurnitureId: null,
+    selectedGroupId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
     activePromptKey: null,
