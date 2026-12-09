@@ -157,8 +157,16 @@ body {
   opacity: 0.35;
 }
 
-.seat-node.is-dead {
+.seat-node.is-dead:not(.is-fresh-death) {
   filter: grayscale(0.88);
+}
+
+.seat-node.is-fresh-death {
+  filter: drop-shadow(0 0 10px rgba(239, 68, 68, 0.8));
+}
+
+.seat-node.is-fresh-saved {
+  filter: drop-shadow(0 0 8px rgba(34, 197, 94, 0.6));
 }
 
 .seat-node.is-drop-hover circle:first-child {

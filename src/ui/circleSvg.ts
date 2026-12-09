@@ -511,9 +511,9 @@ export function renderCircleSvg(
               : isSetupSelected
                 ? '#38bdf8'
                 : isFreshDeath
-                  ? '#ef4444'
+                  ? '#ff4d4f'
                   : isFreshSaved
-                    ? '#22c55e'
+                    ? '#4ade80'
                     : isTargetAllowed && hasFilterPrompt
                       ? '#34d399'
                       : isFreshMiss
@@ -522,19 +522,20 @@ export function renderCircleSvg(
                           ? '#3f3f46'
                           : '#475569';
       const ringWidth =
-        isInspected ||
-        isTargetSelected ||
-        isSetupSelected ||
-        isActiveActor ||
-        isDelegated ||
-        isAnchor ||
         isFreshDeath
-          ? 3.2
-          : isFreshSaved
-            ? 2.6
-            : isFreshMiss
-              ? 2.2
-              : 1.6;
+          ? 3.8
+          : isInspected ||
+              isTargetSelected ||
+              isSetupSelected ||
+              isActiveActor ||
+              isDelegated ||
+              isAnchor
+            ? 3.2
+            : isFreshSaved
+              ? 2.8
+              : isFreshMiss
+                ? 2.2
+                : 1.6;
       const outlineDash = isDelegated
         ? 'stroke-dasharray="5 3"'
         : isHouseEmpty
@@ -551,13 +552,13 @@ export function renderCircleSvg(
               : isTargetSelected
                 ? `<circle r="${nodeR + 5}" fill="none" stroke="#f8fafc" stroke-width="1.8" />`
                 : isFreshDeath
-                  ? `<circle r="${nodeR + 6}" fill="none" stroke="#ef4444" stroke-width="2.4" class="glow-pulse" />`
+                  ? `<circle r="${nodeR + 7}" fill="rgba(239, 68, 68, 0.28)" stroke="#ff4d4f" stroke-width="2.8" class="glow-pulse" />`
                   : isFreshSaved
-                    ? `<circle r="${nodeR + 5}" fill="none" stroke="#22c55e" stroke-width="1.8" stroke-dasharray="4 3" />`
+                    ? `<circle r="${nodeR + 6}" fill="rgba(34, 197, 94, 0.2)" stroke="#4ade80" stroke-width="2.2" stroke-dasharray="4 3" />`
                     : '';
 
       const seatWatermark = isDead
-        ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="${isFreshDeath ? '0.34' : '0.28'}" style="pointer-events: none;">💀</text>`
+        ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="${isFreshDeath ? '0.28' : '0.28'}" style="pointer-events: none;">💀</text>`
         : isHouseEmpty
           ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.4)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.4)}" opacity="0.26" style="pointer-events: none;">🏚️</text>`
           : '';
@@ -565,40 +566,40 @@ export function renderCircleSvg(
       const nameSize = count <= 8 ? 11.5 : 10;
       const roleSize = count <= 8 ? 8.2 : 7.4;
       const outerFill = isFreshDeath
-        ? '#450a0a'
+        ? '#7f1d1d'
         : isFreshSaved
-          ? '#052e16'
+          ? '#065f46'
           : isDead
             ? '#090b10'
             : '#0f172a';
       const innerFill = isFreshDeath
-        ? '#991b1b'
+        ? '#b91c1c'
         : isFreshSaved
-          ? '#14532d'
+          ? '#15803d'
           : isDead
             ? '#14161d'
             : isHouseEmpty
               ? '#0b1222'
               : '#1e293b';
       const innerOpacity = isFreshDeath
-        ? '0.88'
+        ? '0.95'
         : isFreshSaved
-          ? '0.86'
+          ? '0.92'
           : isDead
             ? '0.68'
             : isHouseEmpty
               ? '0.78'
               : '0.94';
-      const topFill = isFreshDeath ? '#fecaca' : isDead ? '#71717a' : '#cbd5e1';
+      const topFill = isFreshDeath ? '#fee2e2' : isDead ? '#71717a' : '#cbd5e1';
       const mainFill = isFreshDeath
-        ? '#fef2f2'
+        ? '#ffffff'
         : isDead
           ? '#71717a'
           : isHouseEmpty
             ? '#94a3b8'
             : '#f8fafc';
       const bottomText = isFreshDeath ? `💀 ${freshDeaths!.join(', ')}` : roleText;
-      const bottomFill = isFreshDeath ? '#fecaca' : isDead ? '#52525b' : '#94a3b8';
+      const bottomFill = isFreshDeath ? '#fef2f2' : isDead ? '#52525b' : '#94a3b8';
       const seatTooltipParts: string[] = [];
       if (isFreshDeath && freshDeaths) {
         seatTooltipParts.push(`Gestorben: ${freshDeaths.join(', ')}`);
@@ -628,9 +629,9 @@ export function renderCircleSvg(
           ${
             hasName
               ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
-                 <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
+                 <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
               : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
-                 <text x="0" y="4" text-anchor="middle" fill="${mainFill}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
+                 <text x="0" y="4" text-anchor="middle" fill="${mainFill}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
           }
           ${bottomText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="${bottomFill}" font-size="${roleSize}" font-weight="${isFreshDeath ? '600' : '500'}">${escapeXml(bottomText.slice(0, 13))}</text>` : ''}
           ${
