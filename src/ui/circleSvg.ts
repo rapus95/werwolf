@@ -1,3 +1,5 @@
+import { getAuraStructForPlayer, resolveInspectionOutcome } from '../engine/datalog.ts';
+import { dispatchMethod } from '../engine/dispatch.ts';
 import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
 import type {
   EvaluationResult,
@@ -21,6 +23,10 @@ export type CircleCallbacks = {
   readonly onSelectPlayer: (playerId: string) => void;
   readonly onInspectPlayer: (playerId: string) => void;
   readonly onToggleInspectMode: () => void;
+  readonly onSkipPrompt?: () => void;
+  readonly onCommitPrompt?: () => void;
+  readonly onSkipLynch?: () => void;
+  readonly onSetInfoRole?: (roleId: string | null) => void;
   readonly onSwapSeats: (playerA: string, playerB: string) => void;
   readonly onJoinSeatGroup: (
     playerId: string,
@@ -163,27 +169,10 @@ export function renderCircleSvg(
           );
         }
         if (currentPhase.stage === 'Nightfall') {
-          const nf = [...activeEval.phaseReports]
-            .reverse()
-            .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Nightfall');
-          if (
-            nf &&
-            nf.deaths.length === 0 &&
-            nf.saved.length === 0 &&
-            nf.emptyMisses.length === 0
-          ) {
-            return (
-              [...activeEval.phaseReports]
-                .reverse()
-                .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Vote') ?? nf
-            );
-          }
           return (
-            nf ??
             [...activeEval.phaseReports]
               .reverse()
-              .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Vote') ??
-            null
+              .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Nightfall') ?? null
           );
         }
         if (isTimeTravel && currentPhase.stage === 'Vote') {
@@ -218,6 +207,124 @@ export function renderCircleSvg(
     }
   }
 
+  const auraReveal: {
+    readonly targetId: string;
+    readonly signal: string;
+    readonly label: string;
+    readonly icon: string;
+    readonly outerFill: string;
+    readonly innerFill: string;
+    readonly ringColor: string;
+  } | null = (() => {
+    if (
+      isSetupView ||
+      isTimeTravel ||
+      !activePrompt ||
+      activePrompt.prompt.hint.kind !== 'aura_inspect' ||
+      state.selectedTargetIds.length !== 1
+    ) {
+      return null;
+    }
+    const targetId = state.selectedTargetIds[0]!;
+    const targetPlayer = players.find((pl) => pl.playerId === targetId);
+    if (!targetPlayer) return null;
+
+    const aura = getAuraStructForPlayer(
+      {
+        playerId: targetPlayer.playerId,
+        name: targetPlayer.name,
+        seatIndex: targetPlayer.seatIndex,
+        alive: targetPlayer.alive,
+        roles: [...targetPlayer.roles],
+        tags: [...targetPlayer.tags],
+      },
+      state.ir,
+    );
+    const res = dispatchMethod(
+      'inspect',
+      [activePrompt.prompt.hint.lens, aura],
+      state.ir.rules,
+      state.ir.types,
+    );
+    if (!res.ok) return null;
+
+    const resolved = resolveInspectionOutcome(res, targetPlayer, state.ir);
+    if (resolved.signal === 'role') {
+      const primaryRole = targetPlayer.roles[0] ? state.ir.roles[targetPlayer.roles[0]] : undefined;
+      return {
+        targetId,
+        signal: resolved.signal,
+        label: resolved.label,
+        icon: primaryRole?.icon ?? '👁️',
+        outerFill: '#0c4a6e',
+        innerFill: '#0369a1',
+        ringColor: '#38bdf8',
+      };
+    }
+    if (resolved.signal === 'good') {
+      return {
+        targetId,
+        signal: resolved.signal,
+        label: resolved.label,
+        icon: '🏘️',
+        outerFill: '#065f46',
+        innerFill: '#15803d',
+        ringColor: '#4ade80',
+      };
+    }
+    if (resolved.signal === 'evil' || resolved.signal === 'vampire') {
+      return {
+        targetId,
+        signal: resolved.signal,
+        label: resolved.label,
+        icon: resolved.signal === 'vampire' ? '🧛' : '🐺',
+        outerFill: '#7f1d1d',
+        innerFill: '#b91c1c',
+        ringColor: '#ff4d4f',
+      };
+    }
+    return {
+      targetId,
+      signal: resolved.signal,
+      label: resolved.label,
+      icon: '👁️',
+      outerFill: '#78350f',
+      innerFill: '#b45309',
+      ringColor: '#fbbf24',
+    };
+  })();
+
+  let hudPrimaryRole: string | null = null;
+  const activeHudLabel: string | null = (() => {
+    if (isSeatEdit || isTimeTravel || spotlight || state.inspectMode) return null;
+    if (activePrompt) {
+      if (activePrompt.isRoleAssign) {
+        const roles = activePrompt.assignRoles ?? [activePrompt.roleId];
+        hudPrimaryRole = roles[0] ?? activePrompt.roleId;
+        const icons = roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join('');
+        const max = activePrompt.prompt.select.max;
+        return `➕ ${icons} ${roles.join('+')} (${state.selectedTargetIds.length}/${max})`;
+      }
+      hudPrimaryRole = activePrompt.roleId;
+      if (activePrompt.isDeadBluff) {
+        return `💀 ${activePrompt.roleId} (tot)`;
+      }
+      if (activePrompt.isRevealOnly) {
+        return `👁️ ${activePrompt.roleId}`;
+      }
+      const roleIcon = state.ir.roles[activePrompt.roleId]?.icon ?? '🎭';
+      const prefix = activePrompt.promptId.startsWith('on_drug:') ? '💊' : roleIcon;
+      const max = activePrompt.prompt.select.max;
+      return `${prefix} ${activePrompt.roleId}${max > 1 ? ` (${state.selectedTargetIds.length}/${max})` : ''}`;
+    }
+    if (currentPhase.stage === 'Vote') {
+      const q = Math.max(1, activeEval.voteQuota);
+      const u = activeEval.lynchesUsedToday;
+      return `⚖️ Abstimmung${q > 1 ? ` ${Math.min(q, u + 1)}/${q}` : ''}`;
+    }
+    return null;
+  })();
+
   const aliveCount = players.filter((p) => p.alive).length;
   const centerSub = spotlight
     ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
@@ -229,13 +336,13 @@ export function renderCircleSvg(
           ? hasMoveEmit
             ? '✋ Auf Ziel ziehen'
             : '✋ Zur Party ziehen'
-          : stageReport && (currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall')
-            ? freshDeathByPlayer.size > 0
-              ? `💀 ${freshDeathByPlayer.size} gestorben`
-              : currentPhase.stage === 'Dawn'
-                ? '✓ Niemand gestorben'
-                : `${aliveCount}/${count} lebend`
-            : `${aliveCount}/${count} lebend`;
+          : activeHudLabel
+            ? activeHudLabel
+            : currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall'
+              ? freshDeathByPlayer.size > 0
+                ? `💀 ${freshDeathByPlayer.size} gestorben`
+                : '✓ Niemand gestorben'
+              : `${aliveCount}/${count} lebend`;
 
   const miniR = count <= 10 ? 12.5 : 10.5;
   const packBadgeR = 13.5;
@@ -489,6 +596,7 @@ export function renderCircleSvg(
       if (p.loversWith.length > 0) statusBadges.push('💘');
 
       const isDead = !p.alive;
+      const isAuraReveal = auraReveal?.targetId === p.playerId;
       const freshDeaths = freshDeathByPlayer.get(p.playerId);
       const isFreshDeath = Boolean(freshDeaths && freshDeaths.length > 0 && isDead);
       const freshSaves = freshSavedByPlayer.get(p.playerId);
@@ -500,29 +608,31 @@ export function renderCircleSvg(
         statusBadges.push('🛡️');
       }
 
-      const ringStroke = isInspected
-        ? '#38bdf8'
-        : isTargetSelected
-          ? '#f8fafc'
-          : isActiveActor || isDelegated
+      const ringStroke = isAuraReveal
+        ? auraReveal!.ringColor
+        : isInspected
+          ? '#38bdf8'
+          : isTargetSelected
             ? '#f8fafc'
-            : isAnchor
-              ? '#facc15'
-              : isSetupSelected
-                ? '#38bdf8'
-                : isFreshDeath
-                  ? '#ff4d4f'
-                  : isFreshSaved
-                    ? '#4ade80'
-                    : isTargetAllowed && hasFilterPrompt
-                      ? '#34d399'
-                      : isFreshMiss
-                        ? '#f59e0b'
-                        : isDead
-                          ? '#3f3f46'
-                          : '#475569';
+            : isActiveActor || isDelegated
+              ? '#f8fafc'
+              : isAnchor
+                ? '#facc15'
+                : isSetupSelected
+                  ? '#38bdf8'
+                  : isFreshDeath
+                    ? '#ff4d4f'
+                    : isFreshSaved
+                      ? '#4ade80'
+                      : isTargetAllowed && hasFilterPrompt
+                        ? '#34d399'
+                        : isFreshMiss
+                          ? '#f59e0b'
+                          : isDead
+                            ? '#3f3f46'
+                            : '#475569';
       const ringWidth =
-        isFreshDeath
+        isAuraReveal || isFreshDeath
           ? 3.8
           : isInspected ||
               isTargetSelected ||
@@ -542,8 +652,9 @@ export function renderCircleSvg(
           ? 'stroke-dasharray="4 3"'
           : '';
 
-      const glowHalo =
-        isActiveActor || isInspected
+      const glowHalo = isAuraReveal
+        ? `<circle r="${nodeR + 7}" fill="none" stroke="${auraReveal!.ringColor}" stroke-width="2.6" class="glow-pulse" />`
+        : isActiveActor || isInspected
           ? `<circle r="${nodeR + 6}" fill="none" stroke="${isInspected ? '#38bdf8' : '#f8fafc'}" stroke-width="2" class="glow-pulse" />`
           : isDelegated
             ? `<circle r="${nodeR + 6}" fill="none" stroke="#f8fafc" stroke-width="2" stroke-dasharray="4 3" class="glow-pulse" />`
@@ -557,50 +668,78 @@ export function renderCircleSvg(
                     ? `<circle r="${nodeR + 6}" fill="rgba(34, 197, 94, 0.2)" stroke="#4ade80" stroke-width="2.2" stroke-dasharray="4 3" />`
                     : '';
 
-      const seatWatermark = isDead
-        ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="${isFreshDeath ? '0.28' : '0.28'}" style="pointer-events: none;">💀</text>`
-        : isHouseEmpty
-          ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.4)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.4)}" opacity="0.26" style="pointer-events: none;">🏚️</text>`
-          : '';
+      const seatWatermark = isAuraReveal
+        ? `<text class="seat-bg-icon is-aura-icon" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.44)}" opacity="0.32" style="pointer-events: none;">${escapeXml(auraReveal!.icon)}</text>`
+        : isDead
+          ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="${isFreshDeath ? '0.28' : '0.28'}" style="pointer-events: none;">💀</text>`
+          : isHouseEmpty
+            ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.4)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.4)}" opacity="0.26" style="pointer-events: none;">🏚️</text>`
+            : '';
 
       const nameSize = count <= 8 ? 11.5 : 10;
       const roleSize = count <= 8 ? 8.2 : 7.4;
-      const outerFill = isFreshDeath
-        ? '#7f1d1d'
-        : isFreshSaved
-          ? '#065f46'
+      const outerFill = isAuraReveal
+        ? auraReveal!.outerFill
+        : isFreshDeath
+          ? '#7f1d1d'
+          : isFreshSaved
+            ? '#065f46'
+            : isDead
+              ? '#090b10'
+              : '#0f172a';
+      const innerFill = isAuraReveal
+        ? auraReveal!.innerFill
+        : isFreshDeath
+          ? '#b91c1c'
+          : isFreshSaved
+            ? '#15803d'
+            : isDead
+              ? '#14161d'
+              : isHouseEmpty
+                ? '#0b1222'
+                : '#1e293b';
+      const innerOpacity = isAuraReveal
+        ? '0.96'
+        : isFreshDeath
+          ? '0.95'
+          : isFreshSaved
+            ? '0.92'
+            : isDead
+              ? '0.68'
+              : isHouseEmpty
+                ? '0.78'
+                : '0.94';
+      const topFill = isAuraReveal
+        ? '#f8fafc'
+        : isFreshDeath
+          ? '#fee2e2'
           : isDead
-            ? '#090b10'
-            : '#0f172a';
-      const innerFill = isFreshDeath
-        ? '#b91c1c'
-        : isFreshSaved
-          ? '#15803d'
+            ? '#71717a'
+            : '#cbd5e1';
+      const mainFill =
+        isAuraReveal || isFreshDeath
+          ? '#ffffff'
           : isDead
-            ? '#14161d'
+            ? '#71717a'
             : isHouseEmpty
-              ? '#0b1222'
-              : '#1e293b';
-      const innerOpacity = isFreshDeath
-        ? '0.95'
-        : isFreshSaved
-          ? '0.92'
+              ? '#94a3b8'
+              : '#f8fafc';
+      const bottomText = isAuraReveal
+        ? '✓ Tippen'
+        : isFreshDeath
+          ? `💀 ${freshDeaths!.join(', ')}`
+          : roleText;
+      const bottomFill = isAuraReveal
+        ? '#e2e8f0'
+        : isFreshDeath
+          ? '#fef2f2'
           : isDead
-            ? '0.68'
-            : isHouseEmpty
-              ? '0.78'
-              : '0.94';
-      const topFill = isFreshDeath ? '#fee2e2' : isDead ? '#71717a' : '#cbd5e1';
-      const mainFill = isFreshDeath
-        ? '#ffffff'
-        : isDead
-          ? '#71717a'
-          : isHouseEmpty
-            ? '#94a3b8'
-            : '#f8fafc';
-      const bottomText = isFreshDeath ? `💀 ${freshDeaths!.join(', ')}` : roleText;
-      const bottomFill = isFreshDeath ? '#fef2f2' : isDead ? '#52525b' : '#94a3b8';
+            ? '#52525b'
+            : '#94a3b8';
       const seatTooltipParts: string[] = [];
+      if (isAuraReveal) {
+        seatTooltipParts.push(`Prüfung: ${auraReveal!.label}`);
+      }
       if (isFreshDeath && freshDeaths) {
         seatTooltipParts.push(`Gestorben: ${freshDeaths.join(', ')}`);
       }
@@ -611,12 +750,17 @@ export function renderCircleSvg(
         seatTooltipParts.push(`Leeres Haus: ${freshMisses.join(', ')}`);
       }
 
+      const auraMainLabel = isAuraReveal
+        ? `${auraReveal!.icon} ${auraReveal!.label}`.slice(0, 13)
+        : '';
+
       return `
-        <g class="seat-node ${isDead ? 'is-dead' : ''} ${isFreshDeath ? 'is-fresh-death' : ''} ${isFreshSaved ? 'is-fresh-saved' : ''} ${isFreshMiss ? 'is-fresh-miss' : ''} ${isHouseEmpty ? 'is-empty-house' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+        <g class="seat-node ${isDead ? 'is-dead' : ''} ${isFreshDeath ? 'is-fresh-death' : ''} ${isFreshSaved ? 'is-fresh-saved' : ''} ${isFreshMiss ? 'is-fresh-miss' : ''} ${isAuraReveal ? 'is-aura-reveal' : ''} ${isHouseEmpty ? 'is-empty-house' : ''} ${isDimmed ? 'is-dimmed' : ''}"
            data-player-id="${escapeXml(p.playerId)}"
            ${isFreshDeath ? 'data-fresh-death="true"' : ''}
            ${isFreshSaved ? 'data-fresh-saved="true"' : ''}
            ${isFreshMiss ? 'data-fresh-miss="true"' : ''}
+           ${isAuraReveal ? `data-aura-reveal="true" data-aura-label="${escapeXml(auraReveal!.label)}"` : ''}
            data-orig-x="${pt.x}"
            data-orig-y="${pt.y}"
            transform="translate(${pt.x}, ${pt.y})"
@@ -627,13 +771,16 @@ export function renderCircleSvg(
           <circle r="${innerR}" fill="${innerFill}" opacity="${innerOpacity}" />
           ${seatWatermark}
           ${
-            hasName
-              ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
-                 <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
-              : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
-                 <text x="0" y="4" text-anchor="middle" fill="${mainFill}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
+            isAuraReveal
+              ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}${hasName ? ` ${escapeXml(trimmedName.slice(0, 8))}` : ''}</text>
+                 <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize - 0.5}" font-weight="700">${escapeXml(auraMainLabel)}</text>`
+              : hasName
+                ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
+                   <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
+                : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
+                   <text x="0" y="4" text-anchor="middle" fill="${mainFill}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
           }
-          ${bottomText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="${bottomFill}" font-size="${roleSize}" font-weight="${isFreshDeath ? '600' : '500'}">${escapeXml(bottomText.slice(0, 13))}</text>` : ''}
+          ${bottomText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="${bottomFill}" font-size="${roleSize}" font-weight="${isAuraReveal || isFreshDeath ? '600' : '500'}">${escapeXml(bottomText.slice(0, 13))}</text>` : ''}
           ${
             statusBadges.length > 0
               ? `<text x="${nodeR * 0.72}" y="${-nodeR * 0.65}" text-anchor="middle" font-size="11">${statusBadges.join('')}</text>`
@@ -662,11 +809,20 @@ export function renderCircleSvg(
          <text x="47" y="16.5" text-anchor="middle" fill="${state.inspectMode ? '#e0f2fe' : '#cbd5e1'}" font-size="10.5" font-weight="700">${state.inspectMode ? '🔍 Prüfen' : '🎯 Wählen'}</text>
        </g>`
     : '';
+  const hudWidth = Math.min(340, Math.max(152, Math.round(centerSub.length * 6.8 + 24)));
   const hudPillMarkup = !isSeatEdit
     ? `<g class="room-hud" transform="translate(20, 20)" style="pointer-events: none;">
-         <rect x="0" y="0" width="152" height="26" rx="8" fill="#0f172a" fill-opacity="0.9" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="1" />
+         <rect x="0" y="0" width="${hudWidth}" height="26" rx="8" fill="#0f172a" fill-opacity="0.92" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="1" />
          <text x="10" y="16.5" id="room-hud-sub" fill="${isTimeTravel ? '#7dd3fc' : '#e2e8f0'}" font-size="10.5" font-weight="600">${escapeXml(centerSub)}</text>
-       </g>`
+       </g>
+       ${
+         hudPrimaryRole && cb.onSetInfoRole
+           ? `<g class="svg-role-info-btn" data-svg-role-info="${escapeXml(hudPrimaryRole)}" transform="translate(${20 + hudWidth + 6}, 20)" style="cursor: pointer;">
+                <rect x="0" y="0" width="26" height="26" rx="8" fill="${state.infoRoleId === hudPrimaryRole ? '#0c4a6e' : '#0f172a'}" fill-opacity="0.94" stroke="${state.infoRoleId === hudPrimaryRole ? '#38bdf8' : '#475569'}" stroke-width="1.2" />
+                <text x="13" y="16.5" text-anchor="middle" fill="${state.infoRoleId === hudPrimaryRole ? '#e0f2fe' : '#cbd5e1'}" font-size="11" font-weight="700">?</text>
+              </g>`
+           : ''
+       }`
     : `<g class="room-hud" id="seat-drag-hud" transform="translate(20, 20)" style="pointer-events: none; display: none;">
          <rect x="0" y="0" width="168" height="26" rx="8" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1" />
          <text x="10" y="16.5" id="room-hud-sub" fill="#e0f2fe" font-size="10.5" font-weight="600"></text>
@@ -681,6 +837,41 @@ export function renderCircleSvg(
     ${hudPillMarkup}
     ${inspectToggleMarkup}`;
 
+  const svgOverlayActionsMarkup = (() => {
+    if (isSeatEdit || isTimeTravel || state.inspectMode) return '';
+    const btns: string[] = [];
+    if (activePrompt && (activePrompt.isDeadBluff || activePrompt.isRevealOnly)) {
+      btns.push(`
+        <g class="svg-action-btn is-primary" data-svg-commit="true" transform="translate(394, 492)" style="cursor: pointer;">
+          <rect x="0" y="0" width="126" height="28" rx="9" fill="#0c4a6e" fill-opacity="0.96" stroke="#38bdf8" stroke-width="1.4" />
+          <text x="63" y="18" text-anchor="middle" fill="#e0f2fe" font-size="11" font-weight="700">✓ Weiter</text>
+        </g>`);
+    } else if (activePrompt && !activePrompt.completed) {
+      const min = activePrompt.prompt.select.min;
+      const max = activePrompt.prompt.select.max;
+      const selCount = state.selectedTargetIds.length;
+      if (max > 1 && selCount >= min && selCount > 0 && selCount < max) {
+        btns.push(`
+          <g class="svg-action-btn is-confirm" data-svg-commit="true" transform="translate(260, 492)" style="cursor: pointer;">
+            <rect x="0" y="0" width="126" height="28" rx="9" fill="#14532d" fill-opacity="0.96" stroke="#4ade80" stroke-width="1.4" />
+            <text x="63" y="18" text-anchor="middle" fill="#dcfce7" font-size="11" font-weight="700">✓ Bestätigen (${selCount}/${max})</text>
+          </g>`);
+      }
+      btns.push(`
+        <g class="svg-action-btn is-skip" data-svg-skip="true" transform="translate(394, 492)" style="cursor: pointer;">
+          <rect x="0" y="0" width="126" height="28" rx="9" fill="#1e293b" fill-opacity="0.96" stroke="#475569" stroke-width="1.3" />
+          <text x="63" y="18" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">⏭ Überspringen</text>
+        </g>`);
+    } else if (!activePrompt && currentPhase.stage === 'Vote') {
+      btns.push(`
+        <g class="svg-action-btn is-skip" data-svg-skip-lynch="true" transform="translate(394, 492)" style="cursor: pointer;">
+          <rect x="0" y="0" width="126" height="28" rx="9" fill="#1e293b" fill-opacity="0.96" stroke="#475569" stroke-width="1.3" />
+          <text x="63" y="18" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">⏭ Niemand</text>
+        </g>`);
+    }
+    return btns.length > 0 ? `<g class="svg-overlay-controls">${btns.join('')}</g>` : '';
+  })();
+
   const showLegend = !isSeatEdit && (edgesMarkup.trim().length > 0 || packAttackByTarget.size > 0);
   container.innerHTML = `
     <div class="circle-wrap">
@@ -694,6 +885,7 @@ export function renderCircleSvg(
         ${edgesMarkup}
         ${guestBubblesMarkup}
         ${packAttackMarkup}
+        ${svgOverlayActionsMarkup}
         <g id="drop-preview-layer" style="pointer-events: none;"></g>
       </svg>
       ${
@@ -741,6 +933,22 @@ export function renderCircleSvg(
   svg.querySelector('[data-toggle-inspect-mode]')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     cb.onToggleInspectMode();
+  });
+
+  svg.querySelectorAll<HTMLElement>('[data-svg-skip], [data-svg-commit], [data-svg-skip-lynch], [data-svg-role-info]').forEach((el) => {
+    el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (el.dataset.svgSkip === 'true') {
+        cb.onSkipPrompt?.();
+      } else if (el.dataset.svgCommit === 'true') {
+        cb.onCommitPrompt?.();
+      } else if (el.dataset.svgSkipLynch === 'true') {
+        cb.onSkipLynch?.();
+      } else if (el.dataset.svgRoleInfo) {
+        cb.onSetInfoRole?.(el.dataset.svgRoleInfo);
+      }
+    });
   });
 
   // Direct SVG rotate drag handle (Phase 1 Sitzplan)

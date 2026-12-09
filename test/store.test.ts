@@ -22,6 +22,7 @@ import {
   getActivePrompt,
   getPassiveFillSlot,
   getPlayerDisplayName,
+  hasNightfallRoleInGame,
   incrementDeckSlot,
   isFactDeletableInLog,
   joinSeatGroup,
@@ -57,6 +58,7 @@ import {
   buildTimelineNodes,
   getTimeTravelContext,
 } from '../src/store/timeline.ts';
+import { detectSoleWinningFaction } from '../src/ui/roleInfo.ts';
 
 describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () => {
   it('pre-populates all 15 roles at 0x in canonical order, supports swipe +1/-1 and 0x-on-0x Kombi-merge', () => {
@@ -184,12 +186,12 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(p1?.alive).toBe(true);
     expect(p1?.tags).toContain('Prinz-enthüllt');
 
-    // Turn 2: lynch Prinz again -> dies & advances to Nightfall
+    // Turn 2: lynch Prinz again -> dies & (without Vampire/Nightfall role) skips empty Nightfall straight to Night 2
     s = toggleLynchTarget(s, 'P');
     s = commitLynchVotes(s);
     const p2 = s.evaluation.players.find((p) => p.playerId === 'P');
     expect(p2?.alive).toBe(false);
-    expect(s.evaluation.currentPhase.stage).toBe('Nightfall');
+    expect(s.evaluation.currentPhase).toEqual({ day: 2, stage: 'Night' });
   });
 
   it('restores persisted config and supports pure seat list reordering and clearing', () => {
@@ -823,18 +825,68 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(s.evaluation.players.find((p) => p.playerId === 'seat_2')?.alive).toBe(false); // Lover cascade!
     expect(s.evaluation.morningAnnouncements.some((m) => m.includes('Spritzenproblem'))).toBe(true);
 
-    // Separate check: Vote with no lynch stops in Nightfall when Vampirbiss is pending
+    // Separate check 1: With Vampir in play, Vote with Niemand lynched STILL stops in Nightfall
     let vs = createInitialStore();
-    for (const n of ['Vamp', 'Opfer', 'Dorfi']) vs = addPlayer(vs, n);
+    for (const n of ['Vamp', 'Wolf', 'Dorfi']) vs = addPlayer(vs, n);
     vs = assignRole(vs, 'Vamp', 'Vampir');
-    vs = assignRole(vs, 'Opfer', 'Dorfbewohner');
+    vs = assignRole(vs, 'Wolf', 'Werwolf');
     vs = assignRole(vs, 'Dorfi', 'Dorfbewohner');
+    expect(hasNightfallRoleInGame(vs)).toBe(true);
     vs = startGame(vs);
-    vs = selectOrAutoCommitTarget(vs, 'Opfer'); // Vampirbiss -> auto-advances to Dawn 1
+    vs = selectOrAutoCommitTarget(vs, 'Dorfi'); // Vampirbiss
+    vs = selectOrAutoCommitTarget(vs, 'Dorfi'); // Wolfsbiss -> Dawn 1 (Dorfi dies at Dawn)
     vs = advancePhase(vs); // Day 1
     vs = advancePhase(vs); // Vote 1
-    vs = commitLynchVotes(vs, []); // Stops in Nightfall 1 because Vampirbiss kills Opfer!
+    vs = commitLynchVotes(vs, []); // Still stops in Nightfall 1 even with 0 deaths!
     expect(vs.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
-    expect(vs.evaluation.players.find((p) => p.playerId === 'Opfer')?.alive).toBe(false);
+
+    // Separate check 2: Without Nightfall role in play, even a real Lynch skips empty Nightfall straight to Night 2
+    let noVamp = createInitialStore();
+    for (const n of ['W', 'A', 'B']) noVamp = addPlayer(noVamp, n);
+    noVamp = assignRole(noVamp, 'W', 'Werwolf');
+    noVamp = assignRole(noVamp, 'A', 'Dorfbewohner');
+    noVamp = assignRole(noVamp, 'B', 'Dorfbewohner');
+    expect(hasNightfallRoleInGame(noVamp)).toBe(false);
+    noVamp = startGame(noVamp);
+    noVamp = selectOrAutoCommitTarget(noVamp, 'A'); // Wolfsbiss -> Dawn 1
+    noVamp = advancePhase(noVamp); // Day 1
+    noVamp = advancePhase(noVamp); // Vote 1
+    noVamp = commitLynchVotes(noVamp, ['B']); // No Vampire -> skips empty Nightfall -> Night 2!
+    expect(noVamp.evaluation.currentPhase).toEqual({ day: 2, stage: 'Night' });
+    expect(noVamp.evaluation.players.find((p) => p.playerId === 'B')?.alive).toBe(false);
+  });
+
+  it('detects sole-faction win only when a single winning faction remains (no majority heuristic)', () => {
+    let s = createInitialStore();
+    for (const n of ['W1', 'W2', 'V1', 'WW']) s = addPlayer(s, n);
+    s = assignRole(s, 'W1', 'Werwolf');
+    s = assignRole(s, 'W2', 'Werwolf');
+    s = assignRole(s, 'V1', 'Dorfbewohner');
+    s = assignRole(s, 'WW', 'WeißerWolf');
+
+    // 2 Wolves + 1 WeißerWolf vs 1 Villager -> still multiple parties alive -> null
+    expect(detectSoleWinningFaction(s.ir, s.evaluation.players)).toBeNull();
+
+    // Only Wolves (2x) alive (remove V1 and WW)
+    const onlyWolves = s.evaluation.players.map((p) =>
+      p.playerId === 'V1' || p.playerId === 'WW' ? { ...p, alive: false } : p,
+    );
+    expect(detectSoleWinningFaction(s.ir, onlyWolves)?.label).toBe('Wölfe gewinnen!');
+
+    // Only WeißerWolf alive
+    const onlySolo = s.evaluation.players.map((p) =>
+      p.playerId !== 'WW' ? { ...p, alive: false } : p,
+    );
+    expect(detectSoleWinningFaction(s.ir, onlySolo)?.label).toBe('WeißerWolf gewinnt!');
+
+    // Only 2 cross-faction lovers alive -> Liebespaar gewinnt!
+    const crossLovers = s.evaluation.players.map((p) =>
+      p.playerId === 'W1'
+        ? { ...p, loversWith: ['V1'] }
+        : p.playerId === 'V1'
+          ? { ...p, loversWith: ['W1'] }
+          : { ...p, alive: false },
+    );
+    expect(detectSoleWinningFaction(s.ir, crossLovers)?.label).toBe('Liebespaar gewinnt!');
   });
 });

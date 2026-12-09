@@ -85,31 +85,147 @@ function esc(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function playTimerChime(muted: boolean): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([180, 80, 180]);
+    }
+  } catch {
+    // ignore vibration errors
+  }
+  if (muted) return;
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { readonly webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    const freqs = [587.33, 880];
+    freqs.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.16);
+      gain.gain.setValueAtTime(0.001, now + i * 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.16 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.16 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.16);
+      osc.stop(now + i * 0.16 + 0.38);
+    });
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 900);
+  } catch {
+    // ignore audio restrictions
+  }
+}
+
 export function mountApp(root: HTMLElement): void {
   let state: StoreState = createInitialStore();
   let lastViewKey = '';
-  let timerTotalSec = 180;
-  let timerRemainingSec = 180;
+  let timerDefaultSec = 180;
+  let timerMode: 'countdown' | 'stopwatch' = 'countdown';
+  let timerMuted = false;
+  let timerPickerOpen = false;
+  let timerPausedSec = 180;
   let timerRunning = false;
+  let timerEndAtMs = 0;
+  let timerStartedAtMs = 0;
+  let timerElapsedBaseMs = 0;
+  let timerLastDay = 0;
+  let timerExpiredAlerted = false;
   let timerInterval: number | null = null;
+  let wakeLockSentinel: WakeLockSentinel | null = null;
+
+  const acquireWakeLock = (): void => {
+    try {
+      const nav = navigator as Navigator & {
+        readonly wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinel> };
+      };
+      if (nav.wakeLock && !wakeLockSentinel) {
+        void nav.wakeLock
+          .request('screen')
+          .then((sentinel) => {
+            wakeLockSentinel = sentinel;
+            sentinel.addEventListener('release', () => {
+              if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+            });
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // ignore wakeLock errors
+    }
+  };
+
+  const releaseWakeLock = (): void => {
+    if (wakeLockSentinel) {
+      const s = wakeLockSentinel;
+      wakeLockSentinel = null;
+      void s.release().catch(() => {});
+    }
+  };
+
+  const getTimerRemainingSec = (): number => {
+    if (!timerRunning) return timerPausedSec;
+    if (timerMode === 'countdown') {
+      const diffMs = timerEndAtMs - Date.now();
+      return diffMs >= 0 ? Math.ceil(diffMs / 1000) : Math.floor(diffMs / 1000);
+    }
+    return Math.floor((timerElapsedBaseMs + (Date.now() - timerStartedAtMs)) / 1000);
+  };
+
+  const formatClockText = (sec: number): string => {
+    const neg = sec < 0;
+    const s = Math.abs(Math.trunc(sec));
+    return `${neg ? '-' : ''}${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
+  };
+
+  const persistAllConfig = (): void => {
+    void persistConfig({
+      setupDeck: state.setupDeck,
+      callDeadRoles: state.callDeadRoles,
+      sinkInactiveRoles: state.sinkInactiveRoles,
+      setupStep: state.setupStep,
+      activeView: state.activeView,
+      roomLayout: state.roomLayout,
+      timerDefaultSec,
+      timerMode,
+      timerMuted,
+    });
+  };
 
   const stopDayTimer = (): void => {
-    timerRunning = false;
+    if (timerRunning) {
+      timerPausedSec = getTimerRemainingSec();
+      if (timerMode === 'stopwatch') {
+        timerElapsedBaseMs += Date.now() - timerStartedAtMs;
+      }
+      timerRunning = false;
+    }
     if (timerInterval !== null) {
       window.clearInterval(timerInterval);
       timerInterval = null;
     }
+    releaseWakeLock();
   };
 
   const syncDayTimerDom = (): void => {
+    const sec = getTimerRemainingSec();
     const disp = root.querySelector<HTMLElement>('#day-timer-display');
     if (disp) {
-      const s = Math.max(0, Math.floor(timerRemainingSec));
-      disp.textContent = `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
+      disp.textContent = formatClockText(sec);
+    }
+    const clockBtn = root.querySelector<HTMLElement>('#timer-clock-btn');
+    if (clockBtn) {
+      clockBtn.classList.toggle('is-overtime', timerMode === 'countdown' && sec < 0);
     }
     const tog = root.querySelector<HTMLElement>('#timer-toggle-btn');
     if (tog) {
-      tog.textContent = timerRunning ? '⏸ Pause' : '▶ Start';
+      tog.textContent = timerRunning ? '⏸' : '▶';
     }
   };
 
@@ -119,18 +235,28 @@ export function mountApp(root: HTMLElement): void {
       syncDayTimerDom();
       return;
     }
-    if (timerRemainingSec <= 0) timerRemainingSec = timerTotalSec;
+    timerPickerOpen = false;
+    const curSec = timerPausedSec;
+    if (timerMode === 'countdown') {
+      const startSec = curSec <= 0 ? timerDefaultSec : curSec;
+      timerPausedSec = startSec;
+      timerEndAtMs = Date.now() + startSec * 1000;
+      timerExpiredAlerted = startSec <= 0;
+    } else {
+      timerElapsedBaseMs = Math.max(0, curSec) * 1000;
+      timerStartedAtMs = Date.now();
+    }
     timerRunning = true;
+    acquireWakeLock();
     timerInterval = window.setInterval(() => {
-      if (timerRemainingSec > 0) {
-        timerRemainingSec -= 1;
-        syncDayTimerDom();
-      } else {
-        stopDayTimer();
-        syncDayTimerDom();
+      const cur = getTimerRemainingSec();
+      if (timerMode === 'countdown' && cur <= 0 && !timerExpiredAlerted) {
+        timerExpiredAlerted = true;
+        playTimerChime(timerMuted);
       }
-    }, 1000);
-    syncDayTimerDom();
+      syncDayTimerDom();
+    }, 250);
+    render();
   };
 
   const update = (
@@ -155,14 +281,7 @@ export function mountApp(root: HTMLElement): void {
       void persistHouseRules(state.customHouseRules);
     }
     if (configChanged) {
-      void persistConfig({
-        setupDeck: state.setupDeck,
-        callDeadRoles: state.callDeadRoles,
-        sinkInactiveRoles: state.sinkInactiveRoles,
-        setupStep: state.setupStep,
-        activeView: state.activeView,
-        roomLayout: state.roomLayout,
-      });
+      persistAllConfig();
     }
   };
 
@@ -182,6 +301,20 @@ export function mountApp(root: HTMLElement): void {
         diagCount === 0 &&
         (totalDeckCards > 0 || players.some((p) => p.roles.length > 0)));
 
+    if (currentPhase.stage !== 'Day') {
+      if (timerRunning) stopDayTimer();
+      timerPickerOpen = false;
+    } else if (currentPhase.day !== timerLastDay) {
+      stopDayTimer();
+      timerLastDay = currentPhase.day;
+      timerElapsedBaseMs = 0;
+      timerPausedSec = timerMode === 'countdown' ? timerDefaultSec : 0;
+      timerExpiredAlerted = false;
+      timerPickerOpen = false;
+    }
+
+    const showTopbarNewRound = state.activeTab === 'circle' && state.activeView === 'play';
+
     root.innerHTML = `
       <div class="app-shell">
         <header class="topbar">
@@ -190,6 +323,11 @@ export function mountApp(root: HTMLElement): void {
             <h1>Werwolf DM</h1>
           </div>
           <nav class="tab-nav" aria-label="Bereiche">
+            ${
+              showTopbarNewRound
+                ? `<button type="button" class="tab-btn tab-btn-compact" id="topbar-new-round-btn" title="Neue Runde (Sitzplan & Deck behalten)">🔁 Neu</button>`
+                : ''
+            }
             <button type="button" class="tab-btn ${state.activeTab === 'circle' ? 'is-active' : ''}" data-tab="circle">Tisch</button>
             <button type="button" class="tab-btn ${state.activeTab === 'dsl' ? 'is-active' : ''}" data-tab="dsl">DSL</button>
           </nav>
@@ -205,6 +343,11 @@ export function mountApp(root: HTMLElement): void {
       </div>
     `;
 
+    root.querySelector('#topbar-new-round-btn')?.addEventListener('click', () => {
+      stopDayTimer();
+      update(startNewRoundKeepTable(state));
+    });
+
     root.querySelectorAll<HTMLElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.tab as AppTab;
@@ -213,10 +356,6 @@ export function mountApp(root: HTMLElement): void {
     });
 
     const mainEl = root.querySelector<HTMLElement>('#main-area')!;
-
-    if (currentPhase.stage !== 'Day' && timerRunning) {
-      stopDayTimer();
-    }
 
     if (state.activeTab === 'circle') {
       const stepperHtml = `
@@ -344,20 +483,71 @@ export function mountApp(root: HTMLElement): void {
         onForkTimeTravel: () => update(forkFromTimeTravel(state)),
         onDeleteTimeTravel: () => update(deleteTimeTravelFact(state)),
         onExitTimeTravel: () => update(exitTimeTravel(state), { saveLog: false }),
+        onStartNewRound: () => {
+          stopDayTimer();
+          update(startNewRoundKeepTable(state));
+        },
         dayTimer: {
-          remainingSec: timerRemainingSec,
+          remainingSec: getTimerRemainingSec(),
+          defaultSec: timerDefaultSec,
+          mode: timerMode,
           running: timerRunning,
-          onSet: (sec: number) => {
+          muted: timerMuted,
+          pickerOpen: timerPickerOpen,
+          onAdjust: (deltaSec: number) => {
+            if (timerMode !== 'countdown') return;
+            if (timerRunning) {
+              const nextEnd = Math.max(Date.now() + 10_000, timerEndAtMs + deltaSec * 1000);
+              timerEndAtMs = nextEnd;
+              if (nextEnd > Date.now()) timerExpiredAlerted = false;
+              syncDayTimerDom();
+            } else {
+              const nextSec = Math.max(30, timerPausedSec + deltaSec);
+              timerPausedSec = nextSec;
+              if (!timerExpiredAlerted) {
+                timerDefaultSec = nextSec;
+                persistAllConfig();
+              }
+              timerExpiredAlerted = false;
+              render();
+            }
+          },
+          onSetPreset: (sec: number) => {
             stopDayTimer();
-            timerTotalSec = sec;
-            timerRemainingSec = sec;
-            syncDayTimerDom();
+            timerMode = 'countdown';
+            timerDefaultSec = sec;
+            timerPausedSec = sec;
+            timerExpiredAlerted = false;
+            timerPickerOpen = false;
+            persistAllConfig();
+            render();
+          },
+          onSetMode: (mode: 'countdown' | 'stopwatch') => {
+            stopDayTimer();
+            timerMode = mode;
+            timerElapsedBaseMs = 0;
+            timerPausedSec = mode === 'countdown' ? timerDefaultSec : 0;
+            timerExpiredAlerted = false;
+            timerPickerOpen = false;
+            persistAllConfig();
+            render();
           },
           onToggle: toggleDayTimer,
           onReset: () => {
             stopDayTimer();
-            timerRemainingSec = timerTotalSec;
-            syncDayTimerDom();
+            timerElapsedBaseMs = 0;
+            timerPausedSec = timerMode === 'countdown' ? timerDefaultSec : 0;
+            timerExpiredAlerted = false;
+            render();
+          },
+          onToggleMute: () => {
+            timerMuted = !timerMuted;
+            persistAllConfig();
+            render();
+          },
+          onTogglePicker: () => {
+            timerPickerOpen = !timerPickerOpen;
+            render();
           },
         },
       };
@@ -399,7 +589,7 @@ export function mountApp(root: HTMLElement): void {
 
         mainEl.innerHTML = `
           ${stepperHtml}
-          ${syncBarHtml}
+          ${isPlayView ? '' : syncBarHtml}
           <div class="circle-layout">
             ${
               isPlayView
@@ -494,6 +684,10 @@ export function mountApp(root: HTMLElement): void {
               );
             },
             onToggleInspectMode: () => update(toggleInspectMode(state), { saveLog: false }),
+            onSkipPrompt: () => update(skipCurrentPrompt(state)),
+            onCommitPrompt: () => update(commitCurrentPrompt(state)),
+            onSkipLynch: () => update(commitLynchVotes(state, [])),
+            onSetInfoRole: (rId) => update(setInfoRoleId(state, rId), { saveLog: false }),
             onSwapSeats: (a, b) => {
               update(swapTwoSeats(state, a, b));
             },
@@ -590,6 +784,24 @@ export function mountApp(root: HTMLElement): void {
   render();
 
   void loadPersistedState().then((persisted) => {
+    if (persisted.config) {
+      if (
+        typeof persisted.config.timerDefaultSec === 'number' &&
+        persisted.config.timerDefaultSec > 0
+      ) {
+        timerDefaultSec = persisted.config.timerDefaultSec;
+      }
+      if (
+        persisted.config.timerMode === 'countdown' ||
+        persisted.config.timerMode === 'stopwatch'
+      ) {
+        timerMode = persisted.config.timerMode;
+      }
+      if (typeof persisted.config.timerMuted === 'boolean') {
+        timerMuted = persisted.config.timerMuted;
+      }
+      timerPausedSec = timerMode === 'countdown' ? timerDefaultSec : 0;
+    }
     if ((persisted.log && persisted.log.length > 0) || persisted.houseRules || persisted.config) {
       state = createInitialStore(
         persisted.log ?? [],

@@ -8,6 +8,9 @@ export type PersistedConfig = {
   readonly setupStep?: SetupStep;
   readonly activeView?: DmView;
   readonly roomLayout?: RoomLayout;
+  readonly timerDefaultSec?: number;
+  readonly timerMode?: 'countdown' | 'stopwatch';
+  readonly timerMuted?: boolean;
 };
 
 const DB_NAME = 'werwolf-dm-db';

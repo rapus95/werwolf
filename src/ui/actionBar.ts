@@ -1,9 +1,3 @@
-import {
-  formatEmitsSummary,
-  getAuraStructForPlayer,
-  resolveInspectionOutcome,
-} from '../engine/datalog.ts';
-import { dispatchMethod } from '../engine/dispatch.ts';
 import type { ScheduledPrompt } from '../engine/types.ts';
 import {
   canRemoveSeatInGame,
@@ -14,7 +8,11 @@ import {
   type StoreState,
 } from '../store/gameStore.ts';
 import { getTimeTravelContext } from '../store/timeline.ts';
-import { computeAliveFactionSummary, renderRoleInfoBox } from './roleInfo.ts';
+import {
+  computeAliveFactionSummary,
+  detectSoleWinningFaction,
+  renderRoleInfoBox,
+} from './roleInfo.ts';
 
 export type ActionBarCallbacks = {
   readonly onSetDmView: (view: DmView) => void;
@@ -75,20 +73,30 @@ export type ActionBarCallbacks = {
   readonly onForkTimeTravel: () => void;
   readonly onDeleteTimeTravel: () => void;
   readonly onExitTimeTravel: () => void;
+  readonly onStartNewRound: () => void;
   readonly dayTimer: {
     readonly remainingSec: number;
+    readonly defaultSec: number;
+    readonly mode: 'countdown' | 'stopwatch';
     readonly running: boolean;
-    readonly onSet: (sec: number) => void;
+    readonly muted: boolean;
+    readonly pickerOpen: boolean;
+    readonly onAdjust: (deltaSec: number) => void;
+    readonly onSetPreset: (sec: number) => void;
+    readonly onSetMode: (mode: 'countdown' | 'stopwatch') => void;
     readonly onToggle: () => void;
     readonly onReset: () => void;
+    readonly onToggleMute: () => void;
+    readonly onTogglePicker: () => void;
   };
 };
 
 function formatTimerClock(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
+  const neg = sec < 0;
+  const s = Math.abs(Math.trunc(sec));
   const m = Math.floor(s / 60);
   const rem = s % 60;
-  return `${m}:${rem.toString().padStart(2, '0')}`;
+  return `${neg ? '-' : ''}${m}:${rem.toString().padStart(2, '0')}`;
 }
 
 function esc(str: string): string {
@@ -105,7 +113,7 @@ export function renderActionBar(
   activePrompt: ScheduledPrompt | null,
   cb: ActionBarCallbacks,
 ): void {
-  const { currentPhase, players, voteQuota, lynchesUsedToday } = state.evaluation;
+  const { currentPhase, players } = state.evaluation;
   const hasStarted = currentPhase.day > 0;
 
   if (state.activeView !== 'play') {
@@ -827,198 +835,49 @@ export function renderActionBar(
       </section>
     `;
   } else if (activePrompt) {
-    if (activePrompt.isRoleAssign) {
+    const isEditingDone = activePrompt.completed && !activePrompt.reactive;
+    if (isEditingDone) {
       const roles = activePrompt.assignRoles ?? [activePrompt.roleId];
       const primaryRole = roles[0] ?? activePrompt.roleId;
       const icons = roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join('');
-      const slotLabel = roles.join(' + ');
-      const minNeed = activePrompt.prompt.select.min;
-      const max = activePrompt.prompt.select.max;
-      const selectedCount = state.selectedTargetIds.length;
-      const canCommit = selectedCount >= minNeed;
-      const promptKey = `${activePrompt.promptId}:${activePrompt.actorId}`;
-      const isEditingDone = activePrompt.completed;
-      const selectedNames = state.selectedTargetIds
-        .map((id) => getPlayerDisplayName(players, id))
-        .join(', ');
-      const showAssignCommit = isEditingDone || (canCommit && selectedCount > 0);
-
-      activePromptHtml = `
-        <section class="card prompt-card is-assign-card">
-          <div class="card-head">
-            <h3>${esc(icons)} ${esc(slotLabel)}</h3>
-            <div class="btn-row-compact">
-              ${isEditingDone ? '<span class="badge">Bearbeitung</span>' : ''}
-              <span class="badge">${selectedCount}/${max}</span>
-              <button type="button" class="btn-mini ${state.infoRoleId === primaryRole ? 'is-active' : ''}" data-role-info="${esc(primaryRole)}" title="Rollen-Info">?</button>
-            </div>
-          </div>
-          ${state.infoRoleId === primaryRole ? renderRoleInfoBox(state.ir, primaryRole) : ''}
-          <p class="muted small">${
-            selectedCount > 0
-              ? `Auswahl: ${esc(selectedNames)}`
-              : max > 1
-                ? `${max} Plätze im Kreis antippen`
-                : 'Platz im Kreis antippen'
-          }</p>
-          <div class="btn-row">
-            ${
-              showAssignCommit
-                ? `<button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>
-                    ${
-                      isEditingDone
-                        ? '✓ Speichern'
-                        : max > 1
-                          ? `✓ Zuweisen (${selectedCount}/${max})`
-                          : '✓ Zuweisen'
-                    }
-                   </button>`
-                : ''
-            }
-            ${
-              isEditingDone
-                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Löschen</button>`
-                : `<button type="button" class="btn btn-secondary" id="skip-prompt-btn">⏭ Überspringen</button>`
-            }
-          </div>
-        </section>
-      `;
-    } else if (activePrompt.isDeadBluff || activePrompt.isRevealOnly) {
-      activePromptHtml = `
-        <section class="card prompt-card is-bluff-card">
-          <div class="card-head">
-            <h3>${activePrompt.isRevealOnly ? '👁️' : '💀'} ${esc(activePrompt.roleId)}</h3>
-            <div class="btn-row-compact">
-              <button type="button" class="btn-mini ${state.infoRoleId === activePrompt.roleId ? 'is-active' : ''}" data-role-info="${esc(activePrompt.roleId)}" title="Rollen-Info">?</button>
-            </div>
-          </div>
-          ${state.infoRoleId === activePrompt.roleId ? renderRoleInfoBox(state.ir, activePrompt.roleId) : ''}
-          <p class="muted">${activePrompt.isRevealOnly ? 'Kennen lernen' : 'Tot — zum Schein aufrufen'}</p>
-          ${activePrompt.dmHintText ? `<div class="dm-hint">💡 ${esc(activePrompt.dmHintText)}</div>` : ''}
-          <button type="button" class="btn btn-secondary" id="commit-prompt-btn">✓ Weiter</button>
-        </section>
-      `;
-    } else {
-      const roleIcon = state.ir.roles[activePrompt.roleId]?.icon ?? '🎭';
-      const emitBadge = formatEmitsSummary(activePrompt.prompt.emits);
-      const actorNames = activePrompt.actorIds
-        .map((id) => getPlayerDisplayName(players, id))
-        .join(', ');
+      const title = activePrompt.isRoleAssign
+        ? `${icons} ${roles.join(' + ')}`
+        : `${state.ir.roles[activePrompt.roleId]?.icon ?? '🎭'} ${activePrompt.prompt.label}`;
       const min = activePrompt.prompt.select.min;
       const max = activePrompt.prompt.select.max;
       const canCommit = state.selectedTargetIds.length >= min;
       const promptKey = `${activePrompt.promptId}:${activePrompt.actorId}`;
-      const isEditingDone = activePrompt.completed && !activePrompt.reactive;
-      const isAura = activePrompt.prompt.hint.kind === 'aura_inspect';
-
-      let liveHint = activePrompt.dmHintText;
-      if (isAura && state.selectedTargetIds.length > 0) {
-        const targetPlayer = players.find((p) => p.playerId === state.selectedTargetIds[0]);
-        if (targetPlayer) {
-          const aura = getAuraStructForPlayer(
-            {
-              playerId: targetPlayer.playerId,
-              name: targetPlayer.name,
-              seatIndex: targetPlayer.seatIndex,
-              alive: targetPlayer.alive,
-              roles: [...targetPlayer.roles],
-              tags: [...targetPlayer.tags],
-            },
-            state.ir,
-          );
-          const res = dispatchMethod(
-            'inspect',
-            [activePrompt.prompt.hint.lens, aura],
-            state.ir.rules,
-            state.ir.types,
-          );
-          if (res.ok) {
-            const resolved = resolveInspectionOutcome(res, targetPlayer, state.ir);
-            const tLabel = getPlayerDisplayName(players, targetPlayer.playerId);
-            liveHint = `${tLabel}: ${resolved.label}`;
-          }
-        }
-      }
-
       const selectedNames = state.selectedTargetIds
         .map((id) => getPlayerDisplayName(players, id))
         .join(', ');
-      const actorLine = [
-        activePrompt.actorIds.length > 1 ? `Rudel: ${actorNames}` : actorNames,
-        activePrompt.subjectPlayerId && activePrompt.subjectPlayerId !== activePrompt.actorId
-          ? `Designierte: ${getPlayerDisplayName(players, activePrompt.subjectPlayerId)}`
-          : '',
-        max > 1 ? `${state.selectedTargetIds.length}/${max}` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      const showPromptCommit =
-        isEditingDone || (canCommit && (state.selectedTargetIds.length > 0 || isAura));
 
       activePromptHtml = `
-        <section class="card prompt-card ${activePrompt.reactive ? 'is-reactive' : ''}">
+        <section class="card prompt-card">
           <div class="card-head">
-            <h3>${activePrompt.reactive ? '⚡' : activePrompt.promptId.startsWith('on_drug:') ? '💊' : esc(roleIcon)} ${esc(activePrompt.prompt.label)}</h3>
+            <h3>${esc(title)}</h3>
             <div class="btn-row-compact">
-              ${isEditingDone ? '<span class="badge">Bearbeitung</span>' : ''}
-              <span class="badge">${esc(emitBadge)}</span>
-              <button type="button" class="btn-mini ${state.infoRoleId === activePrompt.roleId ? 'is-active' : ''}" data-role-info="${esc(activePrompt.roleId)}" title="Rollen-Info">?</button>
+              <span class="badge">Bearbeitung</span>
+              <span class="badge">${state.selectedTargetIds.length}/${max}</span>
+              <button type="button" class="btn-mini ${state.infoRoleId === primaryRole ? 'is-active' : ''}" data-role-info="${esc(primaryRole)}" title="Rollen-Info">?</button>
             </div>
           </div>
-          ${state.infoRoleId === activePrompt.roleId ? renderRoleInfoBox(state.ir, activePrompt.roleId) : ''}
-          ${actorLine ? `<p class="muted">${esc(actorLine)}</p>` : ''}
-          ${liveHint ? `<div class="dm-hint">💡 ${esc(liveHint)}</div>` : ''}
-          <p class="muted small">${
-            state.selectedTargetIds.length > 0
-              ? `Ziel: ${esc(selectedNames)}`
-              : max > 1
-                ? `Bis zu ${max} im Kreis wählen`
-                : 'Im Kreis antippen'
-          }</p>
+          ${state.infoRoleId === primaryRole ? renderRoleInfoBox(state.ir, primaryRole) : ''}
+          ${selectedNames ? `<p class="muted small">Auswahl: ${esc(selectedNames)}</p>` : ''}
           <div class="btn-row">
-            ${
-              showPromptCommit
-                ? `<button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>
-                    ${
-                      isEditingDone
-                        ? '✓ Speichern'
-                        : max > 1
-                          ? `✓ Bestätigen (${state.selectedTargetIds.length}/${max})`
-                          : '✓ Bestätigen'
-                    }
-                   </button>`
-                : ''
-            }
-            ${
-              isEditingDone
-                ? `<button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Löschen</button>`
-                : `<button type="button" class="btn btn-secondary" id="skip-prompt-btn">⏭ Überspringen</button>`
-            }
+            <button type="button" class="btn btn-primary" id="commit-prompt-btn" ${!canCommit ? 'disabled' : ''}>✓ Speichern</button>
+            <button type="button" class="btn btn-ghost" id="clear-prompt-btn" data-clear-prompt="${esc(promptKey)}">✕ Löschen</button>
           </div>
         </section>
       `;
+    } else {
+      const hintPart = activePrompt.dmHintText
+        ? `<div class="dm-hint">💡 ${esc(activePrompt.dmHintText)}</div>`
+        : '';
+      const infoPart = state.infoRoleId ? renderRoleInfoBox(state.ir, state.infoRoleId) : '';
+      activePromptHtml = `${infoPart}${hintPart}`;
     }
-  } else if (currentPhase.stage === 'Vote') {
-    const quota = Math.max(1, voteQuota);
-    const used = lynchesUsedToday;
-    const turnNum = Math.min(quota, used + 1);
-    activePromptHtml = `
-      <section class="card prompt-card">
-        <div class="card-head">
-          <h3>⚖️ Abstimmung</h3>
-          ${quota > 1 ? `<span class="badge badge-err">${turnNum}/${quota}</span>` : ''}
-        </div>
-        <p class="muted small">Zum Hängen im Kreis antippen</p>
-        <div class="btn-row">
-          ${
-            state.selectedLynchIds.length > 0
-              ? `<button type="button" class="btn btn-danger" id="commit-lynch-btn">⚖️ Hängen</button>`
-              : ''
-          }
-          <button type="button" class="btn btn-secondary" id="lynch-none-btn">Niemand</button>
-        </div>
-      </section>
-    `;
+  } else if (state.infoRoleId) {
+    activePromptHtml = renderRoleInfoBox(state.ir, state.infoRoleId);
   }
 
   const effEval = ttCtx ? ttCtx.evalAfter : state.evaluation;
@@ -1052,14 +911,41 @@ export function renderActionBar(
   const mergedAnnouncements = Array.from(
     new Set([...(hasAnnouncements ? effEval.morningAnnouncements : []), ...repAnnouncements]),
   );
-  const activeWinAlerts =
-    displayReport && displayReport.at.day === effPhase.day ? displayReport.winAlerts : [];
+  const sameDayVoteWinAlerts =
+    effPhase.stage === 'Nightfall' || effPhase.stage === 'Day'
+      ? effEval.phaseReports
+          .filter((r) => r.at.day === effPhase.day && r.at.stage === 'Vote')
+          .flatMap((r) => r.winAlerts)
+      : [];
+  const activeWinAlerts = [
+    ...(displayReport && displayReport.at.day === effPhase.day ? displayReport.winAlerts : []),
+    ...sameDayVoteWinAlerts,
+  ].filter(
+    (w, i, arr) =>
+      arr.findIndex((o) => o.playerId === w.playerId && o.message === w.message) === i,
+  );
+
+  const soleWinner =
+    !ttCtx && (effPhase.day > 0 && (effPhase.stage !== 'Night' || effPhase.day > 1))
+      ? detectSoleWinningFaction(state.ir, effPlayers)
+      : null;
+  const showSoleWinner =
+    soleWinner !== null &&
+    !activeWinAlerts.some((w) => w.message.toLowerCase().includes(soleWinner.label.toLowerCase()));
 
   const alertsHtml =
-    mergedAnnouncements.length > 0 || activeWinAlerts.length > 0
+    mergedAnnouncements.length > 0 || activeWinAlerts.length > 0 || showSoleWinner
       ? `<div class="stage-alerts-bar">
            ${mergedAnnouncements.map((a) => `<div class="dm-hint">📣 ${esc(a)}</div>`).join('')}
            ${activeWinAlerts.map((w) => `<div class="win-banner">🏆 ${esc(w.message)}</div>`).join('')}
+           ${
+             showSoleWinner && soleWinner
+               ? `<div class="win-banner win-banner-row">
+                    <span>🏆 ${esc(soleWinner.icon)} ${esc(soleWinner.label)}</span>
+                    <button type="button" class="btn btn-accent btn-sm" id="win-new-round-btn">🔁 Neue Runde</button>
+                  </div>`
+               : ''
+           }
          </div>`
       : '';
 
@@ -1072,20 +958,55 @@ export function renderActionBar(
     !ttCtx && currentPhase.stage === 'Dawn' && !hasMandatoryDayPrompts && !advanceBlocked;
   const isEvaluationStage =
     !ttCtx && (currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall');
+
+  const dt = cb.dayTimer;
   const dayTimerHtml =
     !ttCtx && currentPhase.stage === 'Day'
-      ? `<section class="card day-timer-card">
-           <div class="card-head">
-             <h3>⏱️ Timer</h3>
-             <span class="day-timer-clock" id="day-timer-display">${formatTimerClock(cb.dayTimer.remainingSec)}</span>
+      ? `<div class="day-timer-bar">
+           <div class="day-timer-main">
+             ${
+               dt.mode === 'countdown'
+                 ? `<button type="button" class="btn btn-secondary btn-sm timer-adj-btn" id="timer-minus-btn" title="1 Minute kürzer">−1m</button>`
+                 : ''
+             }
+             <button type="button"
+                     class="day-timer-clock-btn ${dt.mode === 'countdown' && dt.remainingSec < 0 ? 'is-overtime' : ''}"
+                     id="timer-clock-btn"
+                     title="Timer-Dauer / Stoppuhr wählen">
+               ${dt.mode === 'stopwatch' ? '⏱️ ∞' : '⏱️'} <span id="day-timer-display">${formatTimerClock(dt.remainingSec)}</span> ▾
+             </button>
+             ${
+               dt.mode === 'countdown'
+                 ? `<button type="button" class="btn btn-secondary btn-sm timer-adj-btn" id="timer-plus-btn" title="1 Minute länger">+1m</button>`
+                 : ''
+             }
+             <button type="button" class="btn btn-primary btn-sm" id="timer-toggle-btn">${dt.running ? '⏸' : '▶'}</button>
+             <button type="button" class="btn btn-ghost btn-sm" id="timer-reset-btn" title="Zurücksetzen">↺</button>
+             ${
+               dt.mode === 'countdown'
+                 ? `<button type="button" class="btn btn-ghost btn-sm" id="timer-mute-btn" title="${dt.muted ? 'Ton einschalten' : 'Ton stumm'}">${dt.muted ? '🔇' : '🔊'}</button>`
+                 : ''
+             }
            </div>
-           <div class="btn-row-compact">
-             <button type="button" class="btn btn-secondary btn-sm" id="timer-3m-btn">3:00</button>
-             <button type="button" class="btn btn-secondary btn-sm" id="timer-5m-btn">5:00</button>
-             <button type="button" class="btn btn-primary btn-sm" id="timer-toggle-btn">${cb.dayTimer.running ? '⏸ Pause' : '▶ Start'}</button>
-             <button type="button" class="btn btn-ghost btn-sm" id="timer-reset-btn">↺</button>
-           </div>
-         </section>`
+           ${
+             dt.pickerOpen
+               ? `<div class="timer-preset-row">
+                    ${[60, 120, 180, 300, 480, 600]
+                      .map((sec) => {
+                        const mins = sec / 60;
+                        const active = dt.mode === 'countdown' && dt.defaultSec === sec;
+                        return `<button type="button" class="btn btn-sm ${active ? 'btn-accent' : 'btn-secondary'}" data-timer-preset="${sec}">${mins}m</button>`;
+                      })
+                      .join('')}
+                    <button type="button" class="btn btn-sm ${dt.mode === 'stopwatch' ? 'btn-accent' : 'btn-secondary'}" id="timer-stopwatch-btn" title="Hochzähl-Modus">∞</button>
+                    <form class="timer-custom-form" id="timer-custom-form">
+                      <input type="number" id="timer-custom-min" min="1" max="60" placeholder="Min" inputmode="numeric" aria-label="Eigene Minuten" />
+                      <button type="submit" class="btn btn-primary btn-sm">✓</button>
+                    </form>
+                  </div>`
+               : ''
+           }
+         </div>`
       : '';
 
   const advanceHtml = !advanceBlocked
@@ -1105,19 +1026,17 @@ export function renderActionBar(
 
   container.innerHTML = `
     <div class="panel-stack">
-      <section class="card phase-header-card">
-        <div class="card-head">
-          <div>
-            <h2>${esc(stageTextMap[effPhase.stage] ?? effPhase.stage)}</h2>
-            ${
-              factions.length > 0
-                ? `<div class="faction-hud">${factions.map((f) => `<span class="faction-pill" title="${esc(f.label)}">${f.icon} ${f.count}</span>`).join('')}</div>`
-                : ''
-            }
-          </div>
-          <button type="button" class="btn btn-ghost btn-sm" id="undo-btn" ${state.log.length === 0 ? 'disabled' : ''}>↩ Undo</button>
+      <div class="phase-strip">
+        <div class="phase-strip-left">
+          <h2>${esc(stageTextMap[effPhase.stage] ?? effPhase.stage)}</h2>
+          ${
+            factions.length > 0
+              ? `<div class="faction-hud">${factions.map((f) => `<span class="faction-pill" title="${esc(f.label)}">${f.icon} ${f.count}</span>`).join('')}</div>`
+              : ''
+          }
         </div>
-      </section>
+        <button type="button" class="btn btn-ghost btn-sm" id="undo-btn" ${state.log.length === 0 ? 'disabled' : ''}>↩ Undo</button>
+      </div>
 
       ${isEvaluationStage ? `${alertsHtml}${activePromptHtml}${advanceHtml}` : `${dayTimerHtml}${activePromptHtml}${advanceHtml}${alertsHtml}`}
     </div>
@@ -1126,10 +1045,29 @@ export function renderActionBar(
   container.querySelector('#undo-btn')?.addEventListener('click', cb.onUndo);
   container.querySelector('#advance-phase-btn')?.addEventListener('click', cb.onAdvancePhase);
   container.querySelector('#skip-to-vote-btn')?.addEventListener('click', cb.onAdvanceToVote);
-  container.querySelector('#timer-3m-btn')?.addEventListener('click', () => cb.dayTimer.onSet(180));
-  container.querySelector('#timer-5m-btn')?.addEventListener('click', () => cb.dayTimer.onSet(300));
+  container.querySelector('#win-new-round-btn')?.addEventListener('click', cb.onStartNewRound);
+
+  container.querySelector('#timer-minus-btn')?.addEventListener('click', () => cb.dayTimer.onAdjust(-60));
+  container.querySelector('#timer-plus-btn')?.addEventListener('click', () => cb.dayTimer.onAdjust(60));
+  container.querySelector('#timer-clock-btn')?.addEventListener('click', cb.dayTimer.onTogglePicker);
   container.querySelector('#timer-toggle-btn')?.addEventListener('click', cb.dayTimer.onToggle);
   container.querySelector('#timer-reset-btn')?.addEventListener('click', cb.dayTimer.onReset);
+  container.querySelector('#timer-mute-btn')?.addEventListener('click', cb.dayTimer.onToggleMute);
+  container.querySelector('#timer-stopwatch-btn')?.addEventListener('click', () => cb.dayTimer.onSetMode('stopwatch'));
+  container.querySelectorAll<HTMLElement>('[data-timer-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sec = Number(btn.dataset.timerPreset);
+      if (Number.isFinite(sec) && sec > 0) cb.dayTimer.onSetPreset(sec);
+    });
+  });
+  container.querySelector<HTMLFormElement>('#timer-custom-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const inp = container.querySelector<HTMLInputElement>('#timer-custom-min');
+    const mins = Number(inp?.value ?? '');
+    if (Number.isFinite(mins) && mins >= 1 && mins <= 60) {
+      cb.dayTimer.onSetPreset(Math.round(mins * 60));
+    }
+  });
 
   container.querySelectorAll<HTMLElement>('[data-role-info]').forEach((btn) => {
     btn.addEventListener('click', () => {

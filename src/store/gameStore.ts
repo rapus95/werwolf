@@ -1871,6 +1871,24 @@ export function toggleLynchTarget(state: StoreState, targetId: string): StoreSta
   return { ...state, selectedLynchIds: [targetId] };
 }
 
+export function hasNightfallRoleInGame(state: StoreState): boolean {
+  const nightfallRoleIds = new Set<string>();
+  for (const role of Object.values(state.ir.roles)) {
+    if (role.triggers.some((t) => t.kind === 'defer_effect' && t.stage === 'Nightfall')) {
+      nightfallRoleIds.add(role.id);
+    }
+  }
+  if (nightfallRoleIds.size === 0) return false;
+  if (
+    state.setupDeck.some(
+      (slot) => slot.count > 0 && slot.roles.some((rId) => nightfallRoleIds.has(rId)),
+    )
+  ) {
+    return true;
+  }
+  return state.evaluation.players.some((p) => p.roles.some((rId) => nightfallRoleIds.has(rId)));
+}
+
 export function commitLynchVotes(state: StoreState, explicitTargets?: readonly string[]): StoreState {
   const targets = explicitTargets ?? state.selectedLynchIds;
   let seq = nextSeq(state.log);
@@ -1908,6 +1926,9 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
       at: { day: at.day, stage: 'Nightfall' },
     };
     const withNightfallLog = [...withLynchLog, phaseFact];
+    const targetNames = targets
+      .map((id) => getPlayerDisplayName(afterLynch.evaluation.players, id))
+      .join(', ');
     const afterNightfall = recomputeStore({
       ...afterLynch,
       log: withNightfallLog,
@@ -1915,13 +1936,17 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
       selectedLynchIds: [],
       lastNotice:
         targets.length > 0
-          ? `${targets.join(', ')} gehängt → Abenddämmerung ${at.day}`
+          ? `${targetNames} gehängt → Abenddämmerung ${at.day}`
           : `Niemand gehängt → Abenddämmerung ${at.day}`,
     });
 
     const nightfallRep = afterNightfall.evaluation.phaseReports.find(
       (r) => r.at.day === at.day && r.at.stage === 'Nightfall',
     );
+    const voteRep = afterNightfall.evaluation.phaseReports.find(
+      (r) => r.at.day === at.day && r.at.stage === 'Vote',
+    );
+    const hasVoteWinAlert = Boolean(voteRep && voteRep.winAlerts.length > 0);
     const nightfallIsEmpty =
       !nightfallRep ||
       (nightfallRep.deaths.length === 0 &&
@@ -1929,10 +1954,12 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
         nightfallRep.emptyMisses.length === 0 &&
         nightfallRep.announcements.length === 0 &&
         nightfallRep.winAlerts.length === 0);
+    const hasNightfallRole = hasNightfallRoleInGame(afterNightfall);
 
     if (
-      targets.length === 0 &&
+      !hasNightfallRole &&
       nightfallIsEmpty &&
+      !hasVoteWinAlert &&
       afterNightfall.evaluation.reactivePrompts.length === 0
     ) {
       const nextNightSeq = nextSeq(withNightfallLog);
@@ -1947,7 +1974,10 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
         log: [...withNightfallLog, nextNightFact],
         selectedTargetIds: [],
         selectedLynchIds: [],
-        lastNotice: `Niemand gehängt → Nacht ${at.day + 1}`,
+        lastNotice:
+          targets.length > 0
+            ? `${targetNames} gehängt → Nacht ${at.day + 1}`
+            : `Niemand gehängt → Nacht ${at.day + 1}`,
       });
     }
 
