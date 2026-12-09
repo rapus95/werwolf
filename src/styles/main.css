@@ -348,8 +348,7 @@ select {
 .player-pills,
 .assigned-roles,
 .role-palette,
-.target-chips,
-.report-pills {
+.target-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -483,30 +482,10 @@ select {
   border-color: var(--danger);
 }
 
-.report-group {
+.stage-alerts-bar {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.report-pill {
-  border-radius: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 0.84rem;
-  cursor: pointer;
-}
-
-.report-pill.dead {
-  border-color: rgba(239, 68, 68, 0.55);
-  background: rgba(127, 29, 29, 0.35);
-}
-
-.report-pill.saved {
-  border-color: rgba(34, 197, 94, 0.55);
-  background: rgba(20, 83, 45, 0.35);
 }
 
 .win-banner {

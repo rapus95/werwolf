@@ -1,5 +1,11 @@
 import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
-import type { EvaluationResult, NightEdge, PlayerRuntimeState, ScheduledPrompt } from '../engine/types.ts';
+import type {
+  EvaluationResult,
+  NightEdge,
+  PhaseReport,
+  PlayerRuntimeState,
+  ScheduledPrompt,
+} from '../engine/types.ts';
 import {
   computeCircleSeatPos,
   computeGroupSeatWorldPositions,
@@ -147,6 +153,71 @@ export function renderCircleSvg(
   const hasMoveEmit = !isTimeTravel && (activePrompt?.prompt.emits.some((e) => e.kind === 'move') ?? false);
   const hasPullEmit = !isTimeTravel && (activePrompt?.prompt.emits.some((e) => e.kind === 'pull') ?? false);
 
+  const stageReport: PhaseReport | null = !isSetupView
+    ? (() => {
+        if (currentPhase.stage === 'Dawn') {
+          return (
+            [...activeEval.phaseReports]
+              .reverse()
+              .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Dawn') ?? null
+          );
+        }
+        if (currentPhase.stage === 'Nightfall') {
+          const nf = [...activeEval.phaseReports]
+            .reverse()
+            .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Nightfall');
+          if (
+            nf &&
+            nf.deaths.length === 0 &&
+            nf.saved.length === 0 &&
+            nf.emptyMisses.length === 0
+          ) {
+            return (
+              [...activeEval.phaseReports]
+                .reverse()
+                .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Vote') ?? nf
+            );
+          }
+          return (
+            nf ??
+            [...activeEval.phaseReports]
+              .reverse()
+              .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Vote') ??
+            null
+          );
+        }
+        if (isTimeTravel && currentPhase.stage === 'Vote') {
+          return (
+            [...activeEval.phaseReports]
+              .reverse()
+              .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Vote') ?? null
+          );
+        }
+        return null;
+      })()
+    : null;
+
+  const freshDeathByPlayer = new Map<string, string[]>();
+  const freshSavedByPlayer = new Map<string, string[]>();
+  const freshMissByHouse = new Map<string, string[]>();
+  if (stageReport) {
+    for (const d of stageReport.deaths) {
+      const list = freshDeathByPlayer.get(d.playerId) ?? [];
+      if (!list.includes(d.cause)) list.push(d.cause);
+      freshDeathByPlayer.set(d.playerId, list);
+    }
+    for (const s of stageReport.saved) {
+      const list = freshSavedByPlayer.get(s.playerId) ?? [];
+      if (!list.includes(s.by)) list.push(s.by);
+      freshSavedByPlayer.set(s.playerId, list);
+    }
+    for (const m of stageReport.emptyMisses) {
+      const list = freshMissByHouse.get(m.houseId) ?? [];
+      if (!list.includes(m.effectType)) list.push(m.effectType);
+      freshMissByHouse.set(m.houseId, list);
+    }
+  }
+
   const aliveCount = players.filter((p) => p.alive).length;
   const centerSub = spotlight
     ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
@@ -158,7 +229,13 @@ export function renderCircleSvg(
           ? hasMoveEmit
             ? '✋ Auf Ziel ziehen'
             : '✋ Zur Party ziehen'
-          : `${aliveCount}/${count} lebend`;
+          : stageReport && (currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall')
+            ? freshDeathByPlayer.size > 0
+              ? `💀 ${freshDeathByPlayer.size} gestorben`
+              : currentPhase.stage === 'Dawn'
+                ? '✓ Niemand gestorben'
+                : `${aliveCount}/${count} lebend`
+            : `${aliveCount}/${count} lebend`;
 
   const miniR = count <= 10 ? 12.5 : 10.5;
   const packBadgeR = 13.5;
@@ -412,6 +489,17 @@ export function renderCircleSvg(
       if (p.loversWith.length > 0) statusBadges.push('💘');
 
       const isDead = !p.alive;
+      const freshDeaths = freshDeathByPlayer.get(p.playerId);
+      const isFreshDeath = Boolean(freshDeaths && freshDeaths.length > 0 && isDead);
+      const freshSaves = freshSavedByPlayer.get(p.playerId);
+      const isFreshSaved = Boolean(freshSaves && freshSaves.length > 0 && !isDead);
+      const freshMisses = freshMissByHouse.get(p.playerId);
+      const isFreshMiss = Boolean(freshMisses && freshMisses.length > 0 && !isDead);
+
+      if (isFreshSaved && !statusBadges.includes('🛡️')) {
+        statusBadges.push('🛡️');
+      }
+
       const ringStroke = isInspected
         ? '#38bdf8'
         : isTargetSelected
@@ -422,15 +510,31 @@ export function renderCircleSvg(
               ? '#facc15'
               : isSetupSelected
                 ? '#38bdf8'
-                : isTargetAllowed && hasFilterPrompt
-                  ? '#34d399'
-                  : isDead
-                    ? '#3f3f46'
-                    : '#475569';
+                : isFreshDeath
+                  ? '#ef4444'
+                  : isFreshSaved
+                    ? '#22c55e'
+                    : isTargetAllowed && hasFilterPrompt
+                      ? '#34d399'
+                      : isFreshMiss
+                        ? '#f59e0b'
+                        : isDead
+                          ? '#3f3f46'
+                          : '#475569';
       const ringWidth =
-        isInspected || isTargetSelected || isSetupSelected || isActiveActor || isDelegated || isAnchor
+        isInspected ||
+        isTargetSelected ||
+        isSetupSelected ||
+        isActiveActor ||
+        isDelegated ||
+        isAnchor ||
+        isFreshDeath
           ? 3.2
-          : 1.6;
+          : isFreshSaved
+            ? 2.6
+            : isFreshMiss
+              ? 2.2
+              : 1.6;
       const outlineDash = isDelegated
         ? 'stroke-dasharray="5 3"'
         : isHouseEmpty
@@ -446,36 +550,89 @@ export function renderCircleSvg(
               ? `<circle r="${nodeR + 6}" fill="none" stroke="#facc15" stroke-width="2" stroke-dasharray="4 3" class="glow-pulse" />`
               : isTargetSelected
                 ? `<circle r="${nodeR + 5}" fill="none" stroke="#f8fafc" stroke-width="1.8" />`
-                : '';
+                : isFreshDeath
+                  ? `<circle r="${nodeR + 6}" fill="none" stroke="#ef4444" stroke-width="2.4" class="glow-pulse" />`
+                  : isFreshSaved
+                    ? `<circle r="${nodeR + 5}" fill="none" stroke="#22c55e" stroke-width="1.8" stroke-dasharray="4 3" />`
+                    : '';
 
       const seatWatermark = isDead
-        ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="0.28" style="pointer-events: none;">💀</text>`
+        ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="${isFreshDeath ? '0.34' : '0.28'}" style="pointer-events: none;">💀</text>`
         : isHouseEmpty
           ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.4)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.4)}" opacity="0.26" style="pointer-events: none;">🏚️</text>`
           : '';
 
       const nameSize = count <= 8 ? 11.5 : 10;
       const roleSize = count <= 8 ? 8.2 : 7.4;
+      const outerFill = isFreshDeath
+        ? '#450a0a'
+        : isFreshSaved
+          ? '#052e16'
+          : isDead
+            ? '#090b10'
+            : '#0f172a';
+      const innerFill = isFreshDeath
+        ? '#991b1b'
+        : isFreshSaved
+          ? '#14532d'
+          : isDead
+            ? '#14161d'
+            : isHouseEmpty
+              ? '#0b1222'
+              : '#1e293b';
+      const innerOpacity = isFreshDeath
+        ? '0.88'
+        : isFreshSaved
+          ? '0.86'
+          : isDead
+            ? '0.68'
+            : isHouseEmpty
+              ? '0.78'
+              : '0.94';
+      const topFill = isFreshDeath ? '#fecaca' : isDead ? '#71717a' : '#cbd5e1';
+      const mainFill = isFreshDeath
+        ? '#fef2f2'
+        : isDead
+          ? '#71717a'
+          : isHouseEmpty
+            ? '#94a3b8'
+            : '#f8fafc';
+      const bottomText = isFreshDeath ? `💀 ${freshDeaths!.join(', ')}` : roleText;
+      const bottomFill = isFreshDeath ? '#fecaca' : isDead ? '#52525b' : '#94a3b8';
+      const seatTooltipParts: string[] = [];
+      if (isFreshDeath && freshDeaths) {
+        seatTooltipParts.push(`Gestorben: ${freshDeaths.join(', ')}`);
+      }
+      if (isFreshSaved && freshSaves) {
+        seatTooltipParts.push(`Gerettet: ${freshSaves.join(', ')}`);
+      }
+      if (isFreshMiss && freshMisses) {
+        seatTooltipParts.push(`Leeres Haus: ${freshMisses.join(', ')}`);
+      }
 
       return `
-        <g class="seat-node ${isDead ? 'is-dead' : ''} ${isHouseEmpty ? 'is-empty-house' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+        <g class="seat-node ${isDead ? 'is-dead' : ''} ${isFreshDeath ? 'is-fresh-death' : ''} ${isFreshSaved ? 'is-fresh-saved' : ''} ${isFreshMiss ? 'is-fresh-miss' : ''} ${isHouseEmpty ? 'is-empty-house' : ''} ${isDimmed ? 'is-dimmed' : ''}"
            data-player-id="${escapeXml(p.playerId)}"
+           ${isFreshDeath ? 'data-fresh-death="true"' : ''}
+           ${isFreshSaved ? 'data-fresh-saved="true"' : ''}
+           ${isFreshMiss ? 'data-fresh-miss="true"' : ''}
            data-orig-x="${pt.x}"
            data-orig-y="${pt.y}"
            transform="translate(${pt.x}, ${pt.y})"
            style="${isSeatEdit ? 'cursor: grab; touch-action: none;' : 'cursor: pointer;'}">
+          ${seatTooltipParts.length > 0 ? `<title>${escapeXml(seatTooltipParts.join(' · '))}</title>` : ''}
           ${glowHalo}
-          <circle r="${nodeR}" fill="${isDead ? '#090b10' : '#0f172a'}" fill-opacity="0.96" stroke="${ringStroke}" stroke-width="${ringWidth}" ${outlineDash} />
-          <circle r="${innerR}" fill="${isDead ? '#14161d' : isHouseEmpty ? '#0b1222' : '#1e293b'}" opacity="${isDead ? '0.68' : isHouseEmpty ? '0.78' : '0.94'}" />
+          <circle r="${nodeR}" fill="${outerFill}" fill-opacity="0.96" stroke="${ringStroke}" stroke-width="${ringWidth}" ${outlineDash} />
+          <circle r="${innerR}" fill="${innerFill}" opacity="${innerOpacity}" />
           ${seatWatermark}
           ${
             hasName
-              ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${isDead ? '#71717a' : '#cbd5e1'}" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
-                 <text x="0" y="3" text-anchor="middle" fill="${isDead ? '#71717a' : isHouseEmpty ? '#94a3b8' : '#f8fafc'}" font-size="${nameSize}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
-              : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${isDead ? '#71717a' : '#cbd5e1'}" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
-                 <text x="0" y="${roleIcons ? 4 : 4}" text-anchor="middle" fill="${isDead ? '#71717a' : isHouseEmpty ? '#94a3b8' : '#f8fafc'}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
+              ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
+                 <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
+              : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
+                 <text x="0" y="4" text-anchor="middle" fill="${mainFill}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
           }
-          ${roleText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="${isDead ? '#52525b' : '#94a3b8'}" font-size="${roleSize}" font-weight="500">${escapeXml(roleText.slice(0, 13))}</text>` : ''}
+          ${bottomText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="${bottomFill}" font-size="${roleSize}" font-weight="${isFreshDeath ? '600' : '500'}">${escapeXml(bottomText.slice(0, 13))}</text>` : ''}
           ${
             statusBadges.length > 0
               ? `<text x="${nodeR * 0.72}" y="${-nodeR * 0.65}" text-anchor="middle" font-size="11">${statusBadges.join('')}</text>`
@@ -506,7 +663,7 @@ export function renderCircleSvg(
     : '';
   const hudPillMarkup = !isSeatEdit
     ? `<g class="room-hud" transform="translate(20, 20)" style="pointer-events: none;">
-         <rect x="0" y="0" width="136" height="26" rx="8" fill="#0f172a" fill-opacity="0.9" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="1" />
+         <rect x="0" y="0" width="152" height="26" rx="8" fill="#0f172a" fill-opacity="0.9" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="1" />
          <text x="10" y="16.5" id="room-hud-sub" fill="${isTimeTravel ? '#7dd3fc' : '#e2e8f0'}" font-size="10.5" font-weight="600">${escapeXml(centerSub)}</text>
        </g>`
     : `<g class="room-hud" id="seat-drag-hud" transform="translate(20, 20)" style="pointer-events: none; display: none;">

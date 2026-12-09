@@ -768,14 +768,6 @@ export function renderActionBar(
     Nightfall: `Abenddämmerung ${currentPhase.day}`,
   };
 
-  const reportStageNames: Record<string, string> = {
-    Night: 'Nacht',
-    Dawn: 'Morgengrauen',
-    Day: 'Tag',
-    Vote: 'Abstimmung',
-    Nightfall: 'Abenddämmerung',
-  };
-
   const nextLabelMap: Record<string, string> = {
     Night: 'Morgengrauen →',
     Dawn: 'Tag →',
@@ -1051,83 +1043,25 @@ export function renderActionBar(
     return rep;
   })();
 
-  let reportHtml = '';
   const hasAnnouncements =
     effEval.morningAnnouncements.length > 0 && (effPhase.stage === 'Dawn' || effPhase.stage === 'Day');
-  const repAnnouncements = displayReport?.announcements.map((a) => a.text) ?? [];
+  const repAnnouncements =
+    displayReport && displayReport.at.day === effPhase.day
+      ? displayReport.announcements.map((a) => a.text)
+      : [];
   const mergedAnnouncements = Array.from(
     new Set([...(hasAnnouncements ? effEval.morningAnnouncements : []), ...repAnnouncements]),
   );
-  if (
-    hasAnnouncements ||
-    (displayReport &&
-      (displayReport.deaths.length > 0 ||
-        displayReport.saved.length > 0 ||
-        displayReport.emptyMisses.length > 0 ||
-        displayReport.announcements.length > 0 ||
-        displayReport.winAlerts.length > 0))
-  ) {
-    const rep = displayReport;
-    reportHtml = `
-      <section class="card report-card">
-        <div class="card-head">
-          <h3>📜 ${rep ? `${esc(reportStageNames[rep.at.stage] ?? rep.at.stage)} ${rep.at.day}` : `Tag ${effPhase.day}`}</h3>
-        </div>
-        ${
-          mergedAnnouncements.length > 0
-            ? `<div class="win-alerts">${mergedAnnouncements.map((a) => `<div class="dm-hint">📣 ${esc(a)}</div>`).join('')}</div>`
-            : ''
-        }
-        ${
-          rep && rep.winAlerts.length > 0
-            ? `<div class="win-alerts">${rep.winAlerts.map((w) => `<div class="win-banner">🏆 ${esc(w.message)}</div>`).join('')}</div>`
-            : ''
-        }
-        ${
-          rep && rep.deaths.length > 0
-            ? `<div class="report-group">
-                <strong>Gestorben:</strong>
-                <div class="report-pills">
-                  ${rep.deaths
-                    .map(
-                      (d) => `<button type="button" class="report-pill dead" data-report-player="${esc(d.playerId)}">💀 ${esc(getPlayerDisplayName(effPlayers, d.playerId))} (${esc(d.cause)})</button>`,
-                    )
-                    .join('')}
-                </div>
-              </div>`
-            : `<p class="muted">Niemand ist gestorben.</p>`
-        }
-        ${
-          rep && rep.saved.length > 0
-            ? `<div class="report-group">
-                <strong>Gerettet:</strong>
-                <div class="report-pills">
-                  ${rep.saved
-                    .map(
-                      (s) => `<button type="button" class="report-pill saved" data-report-player="${esc(s.playerId)}">🛡️ ${esc(getPlayerDisplayName(effPlayers, s.playerId))} (${esc(s.by)})</button>`,
-                    )
-                    .join('')}
-                </div>
-              </div>`
-            : ''
-        }
-        ${
-          rep && rep.emptyMisses.length > 0
-            ? `<div class="report-group">
-                <strong>Leere Häuser:</strong>
-                <div class="report-pills">
-                  ${rep.emptyMisses
-                    .map(
-                      (m) => `<button type="button" class="report-pill miss" data-report-player="${esc(m.houseId)}">🏚️ Haus ${esc(getPlayerDisplayName(effPlayers, m.houseId))} (${esc(m.effectType)})</button>`,
-                    )
-                    .join('')}
-                </div>
-              </div>`
-            : ''
-        }
-      </section>
-    `;
-  }
+  const activeWinAlerts =
+    displayReport && displayReport.at.day === effPhase.day ? displayReport.winAlerts : [];
+
+  const alertsHtml =
+    mergedAnnouncements.length > 0 || activeWinAlerts.length > 0
+      ? `<div class="stage-alerts-bar">
+           ${mergedAnnouncements.map((a) => `<div class="dm-hint">📣 ${esc(a)}</div>`).join('')}
+           ${activeWinAlerts.map((w) => `<div class="win-banner">🏆 ${esc(w.message)}</div>`).join('')}
+         </div>`
+      : '';
 
   const factions = computeAliveFactionSummary(state.ir, effPlayers);
   const advanceBlocked =
@@ -1185,7 +1119,7 @@ export function renderActionBar(
         </div>
       </section>
 
-      ${isEvaluationStage ? `${reportHtml}${activePromptHtml}${advanceHtml}` : `${dayTimerHtml}${activePromptHtml}${advanceHtml}${reportHtml}`}
+      ${isEvaluationStage ? `${alertsHtml}${activePromptHtml}${advanceHtml}` : `${dayTimerHtml}${activePromptHtml}${advanceHtml}${alertsHtml}`}
     </div>
   `;
 
@@ -1241,11 +1175,4 @@ export function renderActionBar(
   });
   container.querySelector('#commit-lynch-btn')?.addEventListener('click', cb.onCommitLynch);
   container.querySelector('#lynch-none-btn')?.addEventListener('click', cb.onSkipLynch);
-
-  container.querySelectorAll<HTMLElement>('[data-report-player]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const pId = btn.dataset.reportPlayer;
-      if (pId) cb.onInspectPlayer(pId);
-    });
-  });
 }
