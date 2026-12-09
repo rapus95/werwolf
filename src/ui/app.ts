@@ -24,6 +24,7 @@ import {
   deleteTimeTravelFact,
   enterTimeTravel,
   exitTimeTravel,
+  fillRemainingSeatsWithPassiveRole,
   forkFromTimeTravel,
   getActivePrompt,
   incrementDeckSlot,
@@ -291,6 +292,8 @@ export function mountApp(root: HTMLElement): void {
         onToggleSinkInactive: () => update(toggleSinkInactive(state), { saveLog: false }),
         onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
         onClearDeck: () => update(clearDeck(state), { saveLog: false }),
+        onFillRemainingWithPassive: () =>
+          update(fillRemainingSeatsWithPassiveRole(state), { saveLog: false }),
         onOpenDslTab: () => update({ ...state, activeTab: 'dsl' }, { saveLog: false }),
         onAddSeat: () => update(addSeat(state)),
         onRemoveLastSeat: () => update(removeLastSeat(state)),
@@ -475,7 +478,7 @@ export function mountApp(root: HTMLElement): void {
               if (currentPhase.stage === 'Vote') {
                 const p = state.evaluation.players.find((pl) => pl.playerId === playerId);
                 if (p?.alive) {
-                  update(toggleLynchTarget(state, playerId), { saveLog: false });
+                  update(commitLynchVotes(state, [playerId]));
                   return;
                 }
               }

@@ -29,6 +29,7 @@ export function renderTimelineRail(
       const classes = [
         'tl-node',
         n.kind === 'phase' ? 'is-phase' : 'is-step',
+        n.badge === '+' ? 'is-assign' : n.badge === '💊' ? 'is-drug' : '',
         `is-${n.status}`,
         n.isTimeTravelSelected ? 'is-timetravel' : '',
         n.isAfterTimeTravel ? 'is-after-tt' : '',
@@ -37,12 +38,15 @@ export function renderTimelineRail(
         .filter(Boolean)
         .join(' ');
 
+      const badgeHtml = n.badge ? `<span class="tl-badge">${esc(n.badge)}</span>` : '';
+
       if (n.factId) {
         return `
           <button type="button"
                   class="${classes}"
                   data-timeline-fact="${esc(n.factId)}"
                   title="${esc(n.title)}">
+            ${badgeHtml}
             <span class="tl-icon">${esc(n.icon)}</span>
             <span class="tl-tag">${esc(n.shortLabel)}</span>
             ${n.hasConflict ? '<span class="tl-warn" aria-label="Konflikt">!</span>' : ''}
@@ -56,6 +60,7 @@ export function renderTimelineRail(
                 ${n.promptKey ? `data-timeline-open="${esc(n.promptKey)}"` : ''}
                 title="${esc(n.title)}"
                 ${canTapOpen ? '' : 'disabled'}>
+          ${badgeHtml}
           <span class="tl-icon">${esc(n.icon)}</span>
           <span class="tl-tag">${esc(n.shortLabel)}</span>
         </button>`;

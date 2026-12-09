@@ -124,10 +124,14 @@ export function renderCircleSvg(
     ? getCausalSpotlightForPlayer(activeEval, state.inspectedPlayerId)
     : null;
 
-  const allowedTargets = preview?.allowedTargetIds ?? activePrompt?.allowedTargetIds ?? [];
+  const isLiveVote = !isTimeTravel && !activePrompt && currentPhase.stage === 'Vote';
+  const allowedTargets =
+    preview?.allowedTargetIds ??
+    activePrompt?.allowedTargetIds ??
+    (isLiveVote ? players.filter((p) => p.alive).map((p) => p.playerId) : []);
   const hasFilterPrompt = isTimeTravel
     ? allowedTargets.length > 0
-    : Boolean(activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly);
+    : Boolean(activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) || isLiveVote;
   const allowedSet = new Set(allowedTargets);
   const selectedSet = new Set(
     preview?.isLynch || (!activePrompt && currentPhase.stage === 'Vote')

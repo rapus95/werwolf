@@ -711,6 +711,37 @@ export function loadFreiburgDeckPreset(state: StoreState): StoreState {
   });
 }
 
+export function getPassiveFillSlot(state: StoreState): DeckSlot | null {
+  const singlePassive = state.setupDeck.filter(
+    (s) => s.roles.length === 1 && !isNightActiveOrRevealRole(state.ir, s.roles[0]!),
+  );
+  if (singlePassive.length === 0) return null;
+  return (
+    singlePassive.find((s) => s.roles[0] === 'Dorfbewohner') ?? singlePassive[0]!
+  );
+}
+
+export function fillRemainingSeatsWithPassiveRole(state: StoreState): StoreState {
+  if (state.evaluation.currentPhase.day > 0) return state;
+  const totalDeckCards = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
+  const missing = state.evaluation.players.length - totalDeckCards;
+  if (missing <= 0) return state;
+
+  const slot = getPassiveFillSlot(state);
+  if (!slot) return state;
+
+  const nextDeck = state.setupDeck.map((s) =>
+    s.id === slot.id ? { ...s, count: s.count + missing } : s,
+  );
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
+  return recomputeStore({
+    ...state,
+    setupDeck: nextDeck,
+    wakeOrder,
+    lastNotice: `+${missing}× ${slot.roles[0]} hinzugefügt.`,
+  });
+}
+
 export function addPlayer(state: StoreState, rawName: string): StoreState {
   const name = rawName.trim();
   if (!name) return state;
@@ -1598,12 +1629,13 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
           : `${slotLabel} → ${targetLabels.join(', ')}`,
     });
 
-    const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
+    const afterAssign = applyPassiveAssignAndAutoAdvance(nextState, existingAssignIdx >= 0);
+    const nextOpen = afterAssign.scheduledPrompts.find((p) => !p.completed);
     return {
-      ...nextState,
+      ...afterAssign,
       activePromptKey: nextOpen
         ? `${nextOpen.promptId}:${nextOpen.actorId}`
-        : nextState.activePromptKey,
+        : afterAssign.activePromptKey,
     };
   }
 
@@ -1662,13 +1694,96 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
             : `${effectLabel} geloggt.`,
   });
 
-  const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
+  const afterAction = applyPassiveAssignAndAutoAdvance(nextState, existingActionIdx >= 0);
+  const nextOpen = afterAction.scheduledPrompts.find((p) => !p.completed);
   return {
-    ...nextState,
+    ...afterAction,
     activePromptKey: nextOpen
       ? `${nextOpen.promptId}:${nextOpen.actorId}`
-      : nextState.activePromptKey,
+      : afterAction.activePromptKey,
   };
+}
+
+function autoAssignRemainingPassiveRole(state: StoreState): StoreState {
+  const { day, stage } = state.evaluation.currentPhase;
+  if (day !== 1 || stage !== 'Night') return state;
+  if (state.scheduledPrompts.some((p) => p.isRoleAssign && !p.completed)) return state;
+
+  const passiveSlots = state.setupDeck.filter(
+    (slot) =>
+      slot.count > 0 &&
+      slot.roles.length > 0 &&
+      slot.roles.every((r) => !isNightActiveOrRevealRole(state.ir, r)),
+  );
+  if (passiveSlots.length !== 1) return state;
+
+  const passiveSlot = passiveSlots[0]!;
+  const unassigned = state.evaluation.players.filter((p) => p.alive && p.roles.length === 0);
+  if (unassigned.length === 0) return state;
+
+  let seq = nextSeq(state.log);
+  const newFacts: GroundFact[] = [];
+  for (const p of unassigned) {
+    for (const rId of passiveSlot.roles) {
+      newFacts.push({
+        id: makeFactId(seq),
+        seq: seq++,
+        kind: 'RoleAssigned',
+        playerId: p.playerId,
+        roleId: rId,
+      });
+    }
+  }
+  newFacts.push({
+    id: makeFactId(seq),
+    seq: seq++,
+    kind: 'ActionLogged',
+    at: state.evaluation.currentPhase,
+    promptId: `auto_assign:${passiveSlot.id}`,
+    actorId: '__assign__',
+    emits: [],
+    effectType: 'RoleAssign',
+    targetIds: unassigned.map((p) => p.playerId),
+    skipped: false,
+  });
+
+  const slotLabel = passiveSlot.roles.join(' + ');
+  return recomputeStore({
+    ...state,
+    log: [...state.log, ...newFacts],
+    lastNotice: `${state.lastNotice ? `${state.lastNotice} · ` : ''}${unassigned.length}× ${slotLabel} zugewiesen`,
+  });
+}
+
+function applyPassiveAssignAndAutoAdvance(state: StoreState, isEdit: boolean): StoreState {
+  if (isEdit) return state;
+  const cur = autoAssignRemainingPassiveRole(state);
+  const { day, stage } = cur.evaluation.currentPhase;
+  if (
+    stage === 'Night' &&
+    cur.evaluation.reactivePrompts.length === 0 &&
+    cur.scheduledPrompts.length > 0 &&
+    cur.scheduledPrompts.every((p) => p.completed)
+  ) {
+    const seq = nextSeq(cur.log);
+    const dawnFact: GroundFact = {
+      id: makeFactId(seq),
+      seq,
+      kind: 'PhaseReached',
+      at: { day, stage: 'Dawn' },
+    };
+    return recomputeStore({
+      ...cur,
+      log: [...cur.log, dawnFact],
+      selectedTargetIds: [],
+      selectedLynchIds: [],
+      undoPreApplyPromptKey: null,
+      activePromptKey: null,
+      infoRoleId: null,
+      lastNotice: `${cur.lastNotice ? `${cur.lastNotice} · ` : ''}Morgengrauen ${day} ausgewertet.`,
+    });
+  }
+  return cur;
 }
 
 export function clearCompletedPrompt(state: StoreState, promptKey: string): StoreState {
@@ -1704,11 +1819,11 @@ export function commitSpatialDrop(
 ): StoreState {
   const prompt = getActivePrompt(state);
   if (!prompt || !prompt.allowedTargetIds.includes(targetId)) return state;
-  if (commitImmediately) {
-    const withSel: StoreState = { ...state, selectedTargetIds: [targetId] };
-    return commitCurrentPrompt(withSel);
+  const nextSel = toggleTargetSelection(state, targetId, prompt.prompt.select.max);
+  if (commitImmediately && nextSel.selectedTargetIds.length >= prompt.prompt.select.max) {
+    return commitCurrentPrompt({ ...nextSel, undoPreApplyPromptKey: null });
   }
-  return toggleTargetSelection(state, targetId, prompt.prompt.select.max);
+  return nextSel;
 }
 
 export function skipCurrentPrompt(state: StoreState): StoreState {
@@ -1738,12 +1853,13 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
     lastNotice: `${prompt.prompt.label} übersprungen.`,
   });
 
-  const nextOpen = nextState.scheduledPrompts.find((p) => !p.completed);
+  const afterSkip = applyPassiveAssignAndAutoAdvance(nextState, false);
+  const nextOpen = afterSkip.scheduledPrompts.find((p) => !p.completed);
   return {
-    ...nextState,
+    ...afterSkip,
     activePromptKey: nextOpen
       ? `${nextOpen.promptId}:${nextOpen.actorId}`
-      : nextState.activePromptKey,
+      : afterSkip.activePromptKey,
   };
 }
 
@@ -1791,9 +1907,10 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
       kind: 'PhaseReached',
       at: { day: at.day, stage: 'Nightfall' },
     };
-    return recomputeStore({
+    const withNightfallLog = [...withLynchLog, phaseFact];
+    const afterNightfall = recomputeStore({
       ...afterLynch,
-      log: [...withLynchLog, phaseFact],
+      log: withNightfallLog,
       selectedTargetIds: [],
       selectedLynchIds: [],
       lastNotice:
@@ -1801,6 +1918,40 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
           ? `${targets.join(', ')} gehängt → Abenddämmerung ${at.day}`
           : `Niemand gehängt → Abenddämmerung ${at.day}`,
     });
+
+    const nightfallRep = afterNightfall.evaluation.phaseReports.find(
+      (r) => r.at.day === at.day && r.at.stage === 'Nightfall',
+    );
+    const nightfallIsEmpty =
+      !nightfallRep ||
+      (nightfallRep.deaths.length === 0 &&
+        nightfallRep.saved.length === 0 &&
+        nightfallRep.emptyMisses.length === 0 &&
+        nightfallRep.announcements.length === 0 &&
+        nightfallRep.winAlerts.length === 0);
+
+    if (
+      targets.length === 0 &&
+      nightfallIsEmpty &&
+      afterNightfall.evaluation.reactivePrompts.length === 0
+    ) {
+      const nextNightSeq = nextSeq(withNightfallLog);
+      const nextNightFact: GroundFact = {
+        id: makeFactId(nextNightSeq),
+        seq: nextNightSeq,
+        kind: 'PhaseReached',
+        at: { day: at.day + 1, stage: 'Night' },
+      };
+      return recomputeStore({
+        ...afterNightfall,
+        log: [...withNightfallLog, nextNightFact],
+        selectedTargetIds: [],
+        selectedLynchIds: [],
+        lastNotice: `Niemand gehängt → Nacht ${at.day + 1}`,
+      });
+    }
+
+    return afterNightfall;
   }
 
   return {
@@ -1852,7 +2003,6 @@ export function selectOrAutoCommitTarget(state: StoreState, targetId: string): S
   if (!prompt.allowedTargetIds.includes(targetId)) return state;
 
   const isAura = prompt.prompt.hint.kind === 'aura_inspect';
-  const isSingle = prompt.prompt.select.max === 1 && !prompt.completed;
 
   if (isAura) {
     if (
@@ -1870,19 +2020,29 @@ export function selectOrAutoCommitTarget(state: StoreState, targetId: string): S
     };
   }
 
-  if (isSingle) {
-    if (state.selectedTargetIds.length === 1 && state.selectedTargetIds[0] === targetId) {
+  if (!prompt.completed) {
+    if (
+      prompt.prompt.select.max === 1 &&
+      state.selectedTargetIds.length === 1 &&
+      state.selectedTargetIds[0] === targetId
+    ) {
       return {
         ...state,
         selectedTargetIds: [],
         undoPreApplyPromptKey: null,
       };
     }
-    return commitCurrentPrompt({
-      ...state,
-      selectedTargetIds: [targetId],
+    const nextSel = toggleTargetSelection(state, targetId, prompt.prompt.select.max);
+    if (nextSel.selectedTargetIds.length >= prompt.prompt.select.max) {
+      return commitCurrentPrompt({
+        ...nextSel,
+        undoPreApplyPromptKey: null,
+      });
+    }
+    return {
+      ...nextSel,
       undoPreApplyPromptKey: null,
-    });
+    };
   }
 
   const nextSel = toggleTargetSelection(state, targetId, prompt.prompt.select.max);

@@ -17,8 +17,10 @@ import {
   deleteFactById,
   enterTimeTravel,
   exitTimeTravel,
+  fillRemainingSeatsWithPassiveRole,
   forkFromTimeTravel,
   getActivePrompt,
+  getPassiveFillSlot,
   getPlayerDisplayName,
   incrementDeckSlot,
   isFactDeletableInLog,
@@ -315,7 +317,9 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(active.promptId).toBe('on_drug:Werwolf:1');
     expect(active.actorId).toBe('C');
     s = skipCurrentPrompt(s);
-    expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
+    // Completing/skipping final Night prompt auto-advances straight to Dawn 1!
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(s.evaluation.players.find((p) => p.playerId === 'E')?.alive).toBe(false);
   });
 
   it('supports unnamed +/- seats, dynamic Chair->Sofa grouping, detach-to-shrink, and non-destructive phase switching (1. Sitzplan -> 2. Rollen -> 3. Spiel)', () => {
@@ -648,19 +652,17 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = selectOrAutoCommitTarget(s, 'Bauer');
     expect(getActivePrompt(s)?.promptId).toBe('seer_check');
 
-    // 3. Aura prompt (Seher) does NOT auto-commit on 1st tap; 2nd tap on same seat commits!
+    // 3. Aura prompt (Seher) does NOT auto-commit on 1st tap; 2nd tap on same seat commits & auto-advances to Dawn 1!
     s = selectOrAutoCommitTarget(s, 'Wolf');
     expect(getActivePrompt(s)?.promptId).toBe('seer_check');
     expect(s.selectedTargetIds).toEqual(['Wolf']);
     s = selectOrAutoCommitTarget(s, 'Wolf');
-    expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
 
-    // Advance Night 1 -> Dawn 1 -> Day 1 -> Vote 1 (no lynch -> Nightfall 1) -> Night 2
-    s = advancePhase(s); // Night -> Dawn
+    // Advance Dawn 1 -> Day 1 -> Vote 1 -> Niemand auto-skips empty Nightfall 1 straight to Night 2!
     s = advancePhase(s); // Day 1
     s = advancePhase(s); // Vote 1
-    s = commitLynchVotes(s, []); // Nightfall 1
-    s = advancePhase(s); // Night 2
+    s = commitLynchVotes(s, []); // Auto-skips empty Nightfall 1 -> Night 2
     expect(s.evaluation.currentPhase).toEqual({ day: 2, stage: 'Night' });
 
     // Seher is alive in Night 2 and inspects Dealer
@@ -722,10 +724,8 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     // Delegated on_drug(Werwolf) appears automatically at end of Night 1 without advancing phase!
     const drugPrompt = getActivePrompt(s);
     expect(drugPrompt?.promptId).toBe('on_drug:Werwolf:1');
+    // Final tap auto-advances straight to Dawn 1!
     s = selectOrAutoCommitTarget(s, 'Opfer');
-    expect(s.scheduledPrompts.every((p) => p.completed)).toBe(true);
-
-    s = advancePhase(s); // Directly to Dawn 1
     expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
     expect(s.evaluation.players.find((p) => p.playerId === 'Bauer')?.alive).toBe(false);
     expect(s.evaluation.players.find((p) => p.playerId === 'Opfer')?.alive).toBe(false);
@@ -768,5 +768,73 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     }
     expect(migrated.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
     expect(migrated.evaluation.players.find((p) => p.playerId === 'Dorfi')?.alive).toBe(false);
+  });
+
+  it('auto-commits multi-target selections, fills passive Dorfbewohner automatically, emits timeline badges & keeps Nightfall when Vampirbiss is pending', () => {
+    let s = createInitialStore();
+    for (let i = 0; i < 6; i += 1) s = addSeat(s);
+    s = addRoleFromCatalog(s, 'Drogendealer');
+    s = addRoleFromCatalog(s, 'Amor');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    expect(getPassiveFillSlot(s)?.roles).toEqual(['Dorfbewohner']);
+
+    s = fillRemainingSeatsWithPassiveRole(s);
+    expect(s.setupDeck.find((sl) => sl.roles[0] === 'Dorfbewohner')?.count).toBe(2);
+
+    s = startGame(s);
+
+    // 1. Single-tap Drogendealer assign -> seat_1; single-tap drug -> seat_6 (later auto-assigned Dorfbewohner!)
+    s = selectOrAutoCommitTarget(s, 'seat_1');
+    expect(getActivePrompt(s)?.promptId).toBe('give_drugs');
+    s = selectOrAutoCommitTarget(s, 'seat_6');
+
+    // 2. Single-tap Amor assign -> seat_2; multi-target 2..2 amor_link auto-commits on 2nd tap!
+    expect(getActivePrompt(s)?.promptId).toBe('assign:slot_Amor');
+    s = selectOrAutoCommitTarget(s, 'seat_2');
+    expect(getActivePrompt(s)?.promptId).toBe('amor_link');
+    s = selectOrAutoCommitTarget(s, 'seat_2');
+    expect(getActivePrompt(s)?.promptId).toBe('amor_link');
+    expect(s.selectedTargetIds).toEqual(['seat_2']);
+    s = selectOrAutoCommitTarget(s, 'seat_5'); // 2nd tap -> auto-commits Amor!
+
+    // 3. Multi-target 2x Werwolf assign auto-commits on 2nd tap, and remaining seat_5 & seat_6 auto-become Dorfbewohner!
+    expect(getActivePrompt(s)?.promptId).toBe('assign:slot_Werwolf');
+    s = selectOrAutoCommitTarget(s, 'seat_3');
+    expect(s.selectedTargetIds).toEqual(['seat_3']);
+    s = selectOrAutoCommitTarget(s, 'seat_4'); // 2nd tap -> auto-commits Wolves AND auto-assigns seat_5 & seat_6!
+
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_5')?.roles).toEqual(['Dorfbewohner']);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_6')?.roles).toEqual(['Dorfbewohner']);
+
+    // Check timeline rail distinguishes Assign (+) and Action nodes
+    const nodes = buildTimelineNodes(s);
+    const assignNodes = nodes.filter((n) => n.kind === 'assign');
+    const actionNode = nodes.find((n) => n.kind === 'action')!;
+    expect(assignNodes[0]?.badge).toBe('+');
+    expect(assignNodes[assignNodes.length - 1]?.icon).toBe('🌾');
+    expect(actionNode.badge).toBeUndefined();
+
+    // 4. Wolf pack_hunt -> seat_5 -> auto-advances to Dawn 1; Drugged seat_6 (Dorfbewohner) emits Spritzenproblem!
+    expect(getActivePrompt(s)?.promptId).toBe('pack_hunt');
+    s = selectOrAutoCommitTarget(s, 'seat_5');
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_5')?.alive).toBe(false);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_2')?.alive).toBe(false); // Lover cascade!
+    expect(s.evaluation.morningAnnouncements.some((m) => m.includes('Spritzenproblem'))).toBe(true);
+
+    // Separate check: Vote with no lynch stops in Nightfall when Vampirbiss is pending
+    let vs = createInitialStore();
+    for (const n of ['Vamp', 'Opfer', 'Dorfi']) vs = addPlayer(vs, n);
+    vs = assignRole(vs, 'Vamp', 'Vampir');
+    vs = assignRole(vs, 'Opfer', 'Dorfbewohner');
+    vs = assignRole(vs, 'Dorfi', 'Dorfbewohner');
+    vs = startGame(vs);
+    vs = selectOrAutoCommitTarget(vs, 'Opfer'); // Vampirbiss -> auto-advances to Dawn 1
+    vs = advancePhase(vs); // Day 1
+    vs = advancePhase(vs); // Vote 1
+    vs = commitLynchVotes(vs, []); // Stops in Nightfall 1 because Vampirbiss kills Opfer!
+    expect(vs.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
+    expect(vs.evaluation.players.find((p) => p.playerId === 'Opfer')?.alive).toBe(false);
   });
 });

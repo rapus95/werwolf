@@ -23,6 +23,7 @@ export type TimelineNode = {
   readonly isTimeTravelSelected: boolean;
   readonly isAfterTimeTravel: boolean;
   readonly hasConflict: boolean;
+  readonly badge?: string;
 };
 
 export type TimeTravelContext = {
@@ -222,7 +223,7 @@ function getRoleIconForAction(
   setupDeck: readonly { readonly id: string; readonly roles: readonly string[] }[],
 ): { readonly icon: string; readonly title: string } {
   if (fact.actorId === '__assign__') {
-    const slotId = fact.promptId.replace(/^assign:/, '');
+    const slotId = fact.promptId.replace(/^(auto_)?assign:/, '');
     const slot = setupDeck.find((s) => s.id === slotId);
     const firstRole = slot?.roles[0];
     const icon = (firstRole ? ir.roles[firstRole]?.icon : undefined) ?? '🎭';
@@ -272,6 +273,15 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
     const isAfterTT = ttIndex >= 0 && i > ttIndex;
 
     if (f.kind === 'PhaseReached') {
+      const nextFact = log[i + 1];
+      if (
+        f.at.stage === 'Nightfall' &&
+        nextFact?.kind === 'PhaseReached' &&
+        nextFact.at.stage === 'Night' &&
+        nextFact.at.day === f.at.day + 1
+      ) {
+        continue;
+      }
       const pIcon = STAGE_ICON[f.at.stage] ?? '•';
       const pName = STAGE_NAME[f.at.stage] ?? f.at.stage;
       nodes.push({
@@ -292,6 +302,12 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
       const targetNames = f.skipped
         ? 'übersprungen'
         : f.targetIds.map((id) => getPlayerDisplayName(players, id)).join(', ');
+      const badge =
+        f.actorId === '__assign__'
+          ? '+'
+          : f.promptId.startsWith('on_drug:')
+            ? '💊'
+            : undefined;
       nodes.push({
         id: f.id,
         kind: f.actorId === '__assign__' ? 'assign' : 'action',
@@ -304,6 +320,7 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
         isTimeTravelSelected: isSelected,
         isAfterTimeTravel: isAfterTT,
         hasConflict: conflicts.has(f.id),
+        badge,
       });
     } else if (f.kind === 'Lynched') {
       const tShort = formatTargetCompact(players, [f.targetId], false);
@@ -356,6 +373,11 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
       : sp.isRevealOnly
         ? '👁️'
         : ir.roles[sp.roleId]?.icon ?? '🎭';
+    const badge = sp.isRoleAssign
+      ? '+'
+      : sp.promptId.startsWith('on_drug:')
+        ? '💊'
+        : undefined;
     nodes.push({
       id: `open:${pKey}`,
       kind: 'open',
@@ -367,6 +389,7 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
       isTimeTravelSelected: false,
       isAfterTimeTravel: timeTravelFactId !== null,
       hasConflict: false,
+      badge,
     });
   });
 

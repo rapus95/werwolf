@@ -1692,6 +1692,34 @@ select {
   justify-content: center;
 }
 
+.tl-badge {
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 2px;
+  border-radius: 999px;
+  background: #1e293b;
+  border: 1px solid var(--border);
+  color: #cbd5e1;
+  font-size: 0.6rem;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tl-node.is-assign {
+  border-style: dashed;
+}
+
+.deck-dec-btn {
+  flex-shrink: 0;
+  font-weight: 800;
+}
+
 .tl-log-btn {
   width: 44px;
   min-height: 26px;
