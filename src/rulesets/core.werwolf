@@ -24,8 +24,11 @@ abstract PassiveDefense <: Defense
 abstract ActiveDefense  <: Defense
 struct Heiltrank        <: ActiveDefense
 
-abstract Info <: Effect
-struct SeherLinse <: Info
+abstract Info       <: Effect
+abstract AuraInfo   <: Info
+abstract RevealInfo <: Info
+struct SeherLinse     <: AuraInfo
+struct SeherVollLinse <: RevealInfo
 
 // Aura-Tags für 2D Multiple Dispatch auf inspect(Info, AuraTag)
 abstract AuraTag
@@ -36,24 +39,25 @@ struct AuraVampir  <: AuraBöse
 struct AuraNeutral <: AuraTag
 
 // 2. Ziel-Expansion für Effekte
-bind TargetMode(Wolfsbiss)    = ByHouse
-bind TargetMode(Gifttrank)    = ByHouse
-bind TargetMode(Heiltrank)    = ByHouse
-bind TargetMode(SeherLinse)   = ByPlayer
-bind TargetMode(Lynch)        = ByPlayer
-bind TargetMode(Liebeskummer) = ByPlayer
-bind TargetMode(Jägerschuss)  = ByPlayer
-bind TargetMode(WächterOpfer) = ByPlayer
+bind TargetMode(Wolfsbiss)      = ByHouse
+bind TargetMode(Gifttrank)      = ByHouse
+bind TargetMode(Heiltrank)      = ByHouse
+bind TargetMode(SeherLinse)     = ByPlayer
+bind TargetMode(SeherVollLinse) = ByPlayer
+bind TargetMode(Lynch)          = ByPlayer
+bind TargetMode(Liebeskummer)   = ByPlayer
+bind TargetMode(Jägerschuss)    = ByPlayer
+bind TargetMode(WächterOpfer)   = ByPlayer
 
 // 3. Multiple-Dispatch-Regeln: 2D resolve / inspect & 1D on_drug
-rule resolve(Kill, KeinSchutz)        => Pierce("Kein aktiver Schutz vorhanden")
-rule resolve(Unblockbar, Defense)     => Pierce("Unaufhaltsamer Tod")
+rule resolve(Kill, DefenseOrNone)     => Pierce("Kein wirksamer Schutz vorhanden")
 rule resolve(NachtAngriff, Heiltrank) => Block("Heiltrank rettet das gesamte Haus")
 rule resolve(GiftAngriff, Heiltrank)  => Pierce("Heiltrank schützt nicht vor Gifttrank")
 
-rule inspect(Info, AuraGut)     => AuraSignal(good, "Gut (Dorf-Aura)", "Keine böse Aura")
-rule inspect(Info, AuraBöse)    => AuraSignal(evil, "Böse Aura", "Dunkle Aura erkannt")
-rule inspect(Info, AuraNeutral) => AuraSignal(neutral, "Neutrale Aura", "Weder Dorf noch Böse")
+rule inspect(AuraInfo, AuraGut)     => AuraSignal(good, "Gut (Dorf-Aura)", "Keine böse Aura")
+rule inspect(AuraInfo, AuraBöse)    => AuraSignal(evil, "Böse Aura", "Dunkle Aura erkannt")
+rule inspect(AuraInfo, AuraNeutral) => AuraSignal(neutral, "Neutrale Aura", "Weder Dorf noch Böse")
+rule inspect(RevealInfo, AuraTag)   => RevealRole("Seherin sieht die genaue Rolle")
 
 // 1D Multiple Dispatch für Drogen (direkt an den Rollen, ohne StandardDrug-Boilerplate)
 rule on_drug(Role) => Announce("Es gibt ein Spritzenproblem im Dorf!", "Standard-Drogeneffekt")
@@ -65,10 +69,10 @@ rule on_drug(Werwolf) => Action {
 }
 
 rule on_drug(Seher) => Action {
-  label: "Seherin (auf Drogen): zusätzlicher Scan"
+  label: "Seherin (auf Drogen): voller Rollen-Scan"
   select: 0..1 from alive where !self
-  emit: [SeherLinse]
-  hint: aura_inspect(SeherLinse)
+  emit: [SeherVollLinse]
+  hint: aura_inspect(SeherVollLinse)
 }
 
 rule on_drug(Hexe) => Actions [

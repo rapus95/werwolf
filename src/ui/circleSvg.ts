@@ -25,6 +25,7 @@ export type CircleCallbacks = {
   readonly onToggleInspectMode: () => void;
   readonly onSkipPrompt?: () => void;
   readonly onCommitPrompt?: () => void;
+  readonly onCancelInspectSelection?: () => void;
   readonly onSkipLynch?: () => void;
   readonly onSetInfoRole?: (roleId: string | null) => void;
   readonly onSwapSeats: (playerA: string, playerB: string) => void;
@@ -209,12 +210,14 @@ export function renderCircleSvg(
 
   const auraReveal: {
     readonly targetId: string;
+    readonly targetLabel: string;
     readonly signal: string;
     readonly label: string;
     readonly icon: string;
     readonly outerFill: string;
     readonly innerFill: string;
     readonly ringColor: string;
+    readonly accentColor: string;
   } | null = (() => {
     if (
       isSetupView ||
@@ -248,49 +251,58 @@ export function renderCircleSvg(
     );
     if (!res.ok) return null;
 
+    const targetLabel = getPlayerDisplayName(players, targetId);
     const resolved = resolveInspectionOutcome(res, targetPlayer, state.ir);
-    if (resolved.signal === 'role') {
+    if (resolved.signal === 'reveal') {
       const primaryRole = targetPlayer.roles[0] ? state.ir.roles[targetPlayer.roles[0]] : undefined;
       return {
         targetId,
+        targetLabel,
         signal: resolved.signal,
         label: resolved.label,
         icon: primaryRole?.icon ?? '👁️',
         outerFill: '#0c4a6e',
         innerFill: '#0369a1',
         ringColor: '#38bdf8',
+        accentColor: primaryRole?.color ?? '#38bdf8',
       };
     }
     if (resolved.signal === 'good') {
       return {
         targetId,
+        targetLabel,
         signal: resolved.signal,
         label: resolved.label,
         icon: '🏘️',
         outerFill: '#065f46',
         innerFill: '#15803d',
         ringColor: '#4ade80',
+        accentColor: '#22c55e',
       };
     }
     if (resolved.signal === 'evil' || resolved.signal === 'vampire') {
       return {
         targetId,
+        targetLabel,
         signal: resolved.signal,
         label: resolved.label,
         icon: resolved.signal === 'vampire' ? '🧛' : '🐺',
         outerFill: '#7f1d1d',
         innerFill: '#b91c1c',
         ringColor: '#ff4d4f',
+        accentColor: '#ef4444',
       };
     }
     return {
       targetId,
+      targetLabel,
       signal: resolved.signal,
       label: resolved.label,
       icon: '👁️',
       outerFill: '#78350f',
       innerFill: '#b45309',
       ringColor: '#fbbf24',
+      accentColor: '#f59e0b',
     };
   })();
 
@@ -872,6 +884,25 @@ export function renderCircleSvg(
     return btns.length > 0 ? `<g class="svg-overlay-controls">${btns.join('')}</g>` : '';
   })();
 
+  const fullscreenRevealHtml =
+    auraReveal && auraReveal.signal === 'reveal'
+      ? `<div class="fullscreen-reveal-overlay" id="fullscreen-reveal-overlay" role="dialog" aria-modal="true" aria-label="Rollen-Enthüllung">
+           <div class="fullscreen-reveal-card" style="--reveal-color:${escapeXml(auraReveal.accentColor)}">
+             <div class="fullscreen-reveal-meta">
+               <span>🔮 Für die Seherin</span>
+               <span class="badge">${escapeXml(auraReveal.targetLabel)}</span>
+             </div>
+             <div class="fullscreen-reveal-icon">${escapeXml(auraReveal.icon)}</div>
+             <div class="fullscreen-reveal-role">${escapeXml(auraReveal.label)}</div>
+             <p class="muted small">Alle anderen Spieler-Rollen sind verdeckt.</p>
+             <div class="fullscreen-reveal-actions">
+               <button type="button" class="btn btn-primary btn-lg" id="fullscreen-reveal-confirm">✓ Gesehen &amp; Weiter</button>
+               <button type="button" class="btn btn-ghost btn-sm" id="fullscreen-reveal-cancel">✕ Andere Person</button>
+             </div>
+           </div>
+         </div>`
+      : '';
+
   const showLegend = !isSeatEdit && (edgesMarkup.trim().length > 0 || packAttackByTarget.size > 0);
   container.innerHTML = `
     <div class="circle-wrap">
@@ -901,7 +932,22 @@ export function renderCircleSvg(
           : ''
       }
     </div>
+    ${fullscreenRevealHtml}
   `;
+
+  container.querySelector('#fullscreen-reveal-confirm')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    cb.onCommitPrompt?.();
+  });
+  container.querySelector('#fullscreen-reveal-cancel')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    cb.onCancelInspectSelection?.();
+  });
+  container.querySelector('#fullscreen-reveal-overlay')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) {
+      cb.onCancelInspectSelection?.();
+    }
+  });
 
   const svg = container.querySelector('svg');
   if (!svg) return;

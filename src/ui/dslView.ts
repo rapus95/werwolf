@@ -22,13 +22,14 @@ rule resolve(Vampirbiss, Heiltrank) => Pierce("Hausregel: Heiltrank wirkt nicht 
 const PRESET_SEER_BYHOUSE = `ruleset lokale_hausregeln extends freiburg
 
 // Seherin prüft das Haus statt direkt die Person
-bind TargetMode(SeherLinse) = ByHouse
+bind TargetMode(SeherLinse)     = ByHouse
+bind TargetMode(SeherVollLinse) = ByHouse
 `;
 
 const PRESET_SEER_REVEAL = `ruleset lokale_hausregeln extends freiburg
 
-// Full-Reveal Seherin per 2D Multiple Dispatch
-rule inspect(SeherLinse, AuraTag) => RevealRole("Hausregel: Seherin sieht die genaue Rolle")
+// Full-Reveal Seherin per Subtyping auf RevealInfo
+struct SeherLinse <: RevealInfo
 `;
 
 export function renderDslView(

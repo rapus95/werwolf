@@ -115,6 +115,35 @@ function minimalDominantRules(
   });
 }
 
+function collapseExactSignatureOverrides(rules: readonly RuleDef[]): readonly RuleDef[] {
+  const bySignature = new Map<string, RuleDef[]>();
+  for (const r of rules) {
+    const sig = r.argTypes.join(',');
+    const list = bySignature.get(sig) ?? [];
+    list.push(r);
+    bySignature.set(sig, list);
+  }
+
+  const out: RuleDef[] = [];
+  for (const list of bySignature.values()) {
+    if (list.length === 1) {
+      out.push(list[0]!);
+      continue;
+    }
+    let maxRank = -1;
+    for (const r of list) {
+      const rank = getRuleRank(r);
+      if (rank > maxRank) maxRank = rank;
+    }
+    for (const r of list) {
+      if (getRuleRank(r) === maxRank) {
+        out.push(r);
+      }
+    }
+  }
+  return out;
+}
+
 export function dispatchMethod(
   fn: DispatchFnName,
   argTypes: readonly string[],
@@ -138,19 +167,17 @@ export function dispatchMethod(
     };
   }
 
-  let maxRank = -1;
-  for (const r of matching) {
-    const rank = getRuleRank(r);
-    if (rank > maxRank) maxRank = rank;
-  }
-
-  const topLayer = matching.filter((r) => getRuleRank(r) === maxRank);
-  const minimal = minimalDominantRules(topLayer, types);
+  // Global Julia-style specificity first; layerRank only breaks exact-signature ties
+  const minimal = collapseExactSignatureOverrides(minimalDominantRules(matching, types));
 
   if (minimal.length > 1) {
     const ruleA = minimal[0]!;
     const ruleB = minimal[1]!;
-    const message = `AmbiguousMethodError in ${fn}(${argTypes.join(', ')}) auf Layer "${ruleA.layer}": "${ruleA.id}" (${ruleA.argTypes.join(', ')}) kollidiert mit "${ruleB.id}" (${ruleB.argTypes.join(', ')}).`;
+    const layerLabel =
+      ruleA.layer === ruleB.layer
+        ? `Layer "${ruleA.layer}"`
+        : `Layers "${ruleA.layer}" / "${ruleB.layer}"`;
+    const message = `AmbiguousMethodError in ${fn}(${argTypes.join(', ')}) auf ${layerLabel}: "${ruleA.id}" (${ruleA.argTypes.join(', ')}) kollidiert mit "${ruleB.id}" (${ruleB.argTypes.join(', ')}).`;
     return {
       ok: false,
       fn,
@@ -159,7 +186,7 @@ export function dispatchMethod(
       message,
       ambiguity: {
         fn,
-        layer: ruleA.layer,
+        layer: layerLabel,
         ruleA,
         ruleB,
         witnessTuple: argTypes,
@@ -184,21 +211,22 @@ export function dispatchMethod(
 function recordAmbiguity(
   found: Map<string, AmbiguityDiagnostic>,
   fn: DispatchFnName,
-  layer: RuleLayer,
   tuple: readonly string[],
   minimal: readonly RuleDef[],
 ): void {
   const ruleA = minimal[0]!;
   const ruleB = minimal[1]!;
-  const pairKey = [fn, layer, ruleA.id, ruleB.id].sort().join('|');
+  const layerLabel: RuleLayer =
+    ruleA.layer === ruleB.layer ? ruleA.layer : `${ruleA.layer} vs. ${ruleB.layer}`;
+  const pairKey = [fn, ruleA.id, ruleB.id].sort().join('|');
   if (!found.has(pairKey)) {
     found.set(pairKey, {
       fn,
-      layer,
+      layer: layerLabel,
       ruleA,
       ruleB,
       witnessTuple: tuple,
-      message: `AmbiguousMethodError in ${fn} auf Layer "${layer}" für (${tuple.join(', ')}): (${ruleA.argTypes.join(', ')}) vs. (${ruleB.argTypes.join(', ')})`,
+      message: `AmbiguousMethodError in ${fn} (${layerLabel}) für (${tuple.join(', ')}): (${ruleA.argTypes.join(', ')}) vs. (${ruleB.argTypes.join(', ')})`,
     });
   }
 }
@@ -214,42 +242,39 @@ export function checkAmbiguities(
   if (concreteTypes.length === 0) return [];
 
   const fns: readonly DispatchFnName[] = ['resolve', 'inspect', 'on_drug'];
-  const layers = Array.from(new Set(rules.map((r) => r.layer)));
   const found = new Map<string, AmbiguityDiagnostic>();
 
   for (const fn of fns) {
-    for (const layer of layers) {
-      const layerRules = rules.filter((r) => r.fn === fn && r.layer === layer);
-      if (layerRules.length < 2) continue;
+    const fnRules = rules.filter((r) => r.fn === fn);
+    if (fnRules.length < 2) continue;
 
-      if (fn === 'on_drug') {
-        const unaryRules = layerRules.filter((r) => r.argTypes.length === 1);
-        for (const t0 of concreteTypes) {
-          const matching = unaryRules.filter(
-            (r) => subtypeDistance(types, t0, r.argTypes[0]!) !== null,
-          );
-          if (matching.length < 2) continue;
-          const minimal = minimalDominantRules(matching, types);
-          if (minimal.length > 1) {
-            recordAmbiguity(found, fn, layer, [t0], minimal);
-          }
-        }
-        continue;
-      }
-
-      const binaryRules = layerRules.filter((r) => r.argTypes.length === 2);
+    if (fn === 'on_drug') {
+      const unaryRules = fnRules.filter((r) => r.argTypes.length === 1);
       for (const t0 of concreteTypes) {
-        for (const t1 of concreteTypes) {
-          const matching = binaryRules.filter(
-            (r) =>
-              subtypeDistance(types, t0, r.argTypes[0]!) !== null &&
-              subtypeDistance(types, t1, r.argTypes[1]!) !== null,
-          );
-          if (matching.length < 2) continue;
-          const minimal = minimalDominantRules(matching, types);
-          if (minimal.length > 1) {
-            recordAmbiguity(found, fn, layer, [t0, t1], minimal);
-          }
+        const matching = unaryRules.filter(
+          (r) => subtypeDistance(types, t0, r.argTypes[0]!) !== null,
+        );
+        if (matching.length < 2) continue;
+        const minimal = collapseExactSignatureOverrides(minimalDominantRules(matching, types));
+        if (minimal.length > 1) {
+          recordAmbiguity(found, fn, [t0], minimal);
+        }
+      }
+      continue;
+    }
+
+    const binaryRules = fnRules.filter((r) => r.argTypes.length === 2);
+    for (const t0 of concreteTypes) {
+      for (const t1 of concreteTypes) {
+        const matching = binaryRules.filter(
+          (r) =>
+            subtypeDistance(types, t0, r.argTypes[0]!) !== null &&
+            subtypeDistance(types, t1, r.argTypes[1]!) !== null,
+        );
+        if (matching.length < 2) continue;
+        const minimal = collapseExactSignatureOverrides(minimalDominantRules(matching, types));
+        if (minimal.length > 1) {
+          recordAmbiguity(found, fn, [t0, t1], minimal);
         }
       }
     }

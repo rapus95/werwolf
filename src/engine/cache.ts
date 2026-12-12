@@ -3,14 +3,14 @@ import { evaluateLog } from './evaluator.ts';
 import type { EvaluationResult, GroundFact } from './types.ts';
 
 export type EvaluationCache = {
-  readonly entries: Map<string, EvaluationResult>;
+  readonly byProgram: WeakMap<CompiledProgram, Map<string, EvaluationResult>>;
   hits: number;
   misses: number;
 };
 
 export function createEvaluationCache(): EvaluationCache {
   return {
-    entries: new Map<string, EvaluationResult>(),
+    byProgram: new WeakMap<CompiledProgram, Map<string, EvaluationResult>>(),
     hits: 0,
     misses: 0,
   };
@@ -36,10 +36,14 @@ export function evaluateWithCache(
   ir: CompiledProgram,
   cache: EvaluationCache,
 ): EvaluationResult {
-  const irKey = `${ir.rulesets.map((r) => r.id).join(',')}:${ir.rules.length}:${Object.keys(ir.targetModes).length}`;
-  const key = `${irKey}|${hashFactPrefix(log)}`;
+  let entries = cache.byProgram.get(ir);
+  if (!entries) {
+    entries = new Map<string, EvaluationResult>();
+    cache.byProgram.set(ir, entries);
+  }
+  const key = hashFactPrefix(log);
 
-  const cached = cache.entries.get(key);
+  const cached = entries.get(key);
   if (cached) {
     cache.hits += 1;
     return {
@@ -50,11 +54,11 @@ export function evaluateWithCache(
 
   cache.misses += 1;
   const result = evaluateLog(log, ir);
-  if (cache.entries.size > 256) {
-    const oldest = cache.entries.keys().next().value;
-    if (oldest !== undefined) cache.entries.delete(oldest);
+  if (entries.size > 256) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
   }
-  cache.entries.set(key, result);
+  entries.set(key, result);
 
   return {
     ...result,

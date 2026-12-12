@@ -1,3 +1,4 @@
+import type { SeerMode } from '../dsl/ir.ts';
 import type { GroundFact } from '../engine/types.ts';
 import type { DeckSlot, DmView, RoomLayout, SetupStep } from '../store/gameStore.ts';
 
@@ -5,6 +6,7 @@ export type PersistedConfig = {
   readonly setupDeck?: readonly DeckSlot[];
   readonly callDeadRoles?: boolean;
   readonly sinkInactiveRoles?: boolean;
+  readonly seerMode?: SeerMode;
   readonly setupStep?: SetupStep;
   readonly activeView?: DmView;
   readonly roomLayout?: RoomLayout;

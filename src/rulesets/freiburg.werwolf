@@ -3,7 +3,7 @@ ruleset freiburg extends core
 // Zusätzliche Typen dieses Rulesets
 struct Vampirbiss       <: NachtAngriff
 struct InquisitorBrand  <: Unblockbar
-struct InquisitorLinse  <: Info
+struct InquisitorLinse  <: AuraInfo
 struct GuardSchutz      <: ActiveDefense
 struct GuardExtraLeben  <: PassiveDefense
 struct VampirImmunität  <: PassiveDefense
@@ -19,15 +19,12 @@ bind TargetMode(InquisitorBrand) = ByPlayer
 rule inspect(InquisitorLinse, AuraHexe)   => AuraSignal(evil, "Böse (Hexe)", "Inquisitor erkennt die Hexe als böse")
 rule inspect(InquisitorLinse, AuraVampir) => AuraSignal(vampire, "Böse (Vampir)", "Inquisitor erkennt den Vampir als böse")
 
-rule resolve(NachtAngriff, GuardSchutz)   => SacrificeDefender(WächterOpfer, "Guard opfert sich für das geschützte Haus")
-rule resolve(GiftAngriff, GuardSchutz)    => CollateralDefender(WächterOpfer, "Gifttrank durchdringt Guard und tötet ihn mit")
-rule resolve(Kill, GuardExtraLeben)       => Pierce("Extra-Leben schützt nur gegen eigenes Guard-Opfer")
+rule resolve(NachtAngriff, GuardSchutz)     => SacrificeDefender(WächterOpfer, "Guard opfert sich für das geschützte Haus")
+rule resolve(GiftAngriff, GuardSchutz)      => CollateralDefender(WächterOpfer, "Gifttrank durchdringt Guard und tötet ihn mit")
 rule resolve(WächterOpfer, GuardExtraLeben) => ConsumeAndBlock("Guard überlebt seinen nächsten Schutz-Einsatz")
 
-rule resolve(NachtAngriff, VampirImmunität) => Pierce("Vampir-Immunität schützt nur gegen Werwölfe")
 rule resolve(WolfAngriff, VampirImmunität)  => Block("Vampir ist immun gegen Werwolf-Angriffe")
 
-rule resolve(Kill, PrinzSchutz)  => Pierce("Prinz-Schutz gilt nur gegen Dorf-Abstimmung")
 rule resolve(Lynch, PrinzSchutz) => RevealAndBlock("Prinz enthüllt sich und überlebt diese Abstimmung")
 
 // 1D Multiple-Dispatch: on_drug direkt an den Rollen

@@ -503,6 +503,31 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     expect(r3.players.find((p) => p.playerId === 'Paulina')?.alive).toBe(true);
     const chain = sliceProvenanceForPlayer(r3, 'Paulina');
     expect(chain.some((n) => n.kind === 'GroundFact' && n.summary.includes('DM-Override'))).toBe(true);
+
+    // Same cache reused across equal-length rule edits (Block -> Pierce) must NOT serve stale cache hit!
+    const irBlock = loadBuiltinProgram(
+      `ruleset vampire_block extends freiburg\nrule resolve(Vampirbiss, Heiltrank) => Block("Blockt")`,
+    );
+    const irPierce = loadBuiltinProgram(
+      `ruleset vampire_block extends freiburg\nrule resolve(Vampirbiss, Heiltrank) => Pierce("Durchbricht")`,
+    );
+    const vampLog = setupBasePlayers({
+      V1: ['Vampir'],
+      H1: ['Hexe'],
+      Opfer: ['Dorfbewohner'],
+    });
+    addPhase(vampLog, 1, 'Night');
+    addAction(vampLog, 1, 'Night', 'vampire_pack_bite', 'V1', [eff('Vampirbiss')], ['Opfer']);
+    addAction(vampLog, 1, 'Night', 'witch_heal', 'H1', [eff('Heiltrank')], ['Opfer']);
+    addPhase(vampLog, 1, 'Dawn');
+    addPhase(vampLog, 1, 'Day');
+    addPhase(vampLog, 1, 'Vote');
+    addPhase(vampLog, 1, 'Nightfall');
+
+    const evalBlock = evaluateWithCache(vampLog, irBlock, cache);
+    const evalPierce = evaluateWithCache(vampLog, irPierce, cache);
+    expect(evalBlock.players.find((p) => p.playerId === 'Opfer')?.alive).toBe(true);
+    expect(evalPierce.players.find((p) => p.playerId === 'Opfer')?.alive).toBe(false);
   });
 
   it('10. Linear 5-Step Pipeline writes zero duplicate InHouse nodes and causal spotlight isolates causality', () => {
@@ -821,7 +846,7 @@ struct KultFluch <: NachtAngriff
 struct AuraKult  <: AuraBöse
 bind TargetMode(KultFluch) = ByHouse
 
-rule inspect(SeherLinse, AuraTag) => RevealRole("Hausregel: Seherin sieht die genaue Rolle")
+struct SeherLinse <: RevealInfo
 
 faction Kult {
   label: "Kult"
@@ -882,5 +907,66 @@ wake_order {
       { icon: '🏘️', label: 'Dorf', count: 3 },
       { icon: '🐺‍❄️', label: 'WeißerWolf', count: 1 },
     ]);
+  });
+
+  it('18. Enforces forced > self move priority regardless of wake order & lets Liebeskummer pierce GuardExtraLeben', () => {
+    // Forced Move(worker) logged BEFORE voluntary Move(self) -> forced still wins!
+    const moveLog = setupBasePlayers({
+      Zoe: ['Zuhälter'],
+      Sina: ['Dorfmatratze'],
+      HostA: ['Dorfbewohner'],
+      HostB: ['Dorfbewohner'],
+    });
+    addPhase(moveLog, 1, 'Night');
+    addAction(
+      moveLog,
+      1,
+      'Night',
+      'pimp_designate',
+      'Zoe',
+      [{ kind: 'link', rel: 'worker', mode: 'directed' }],
+      ['Sina'],
+    );
+    addAction(
+      moveLog,
+      1,
+      'Night',
+      'pimp_move',
+      'Zoe',
+      [{ kind: 'move', subject: { rel: 'worker' } }],
+      ['HostA'],
+    );
+    addAction(moveLog, 1, 'Night', 'visit_house', 'Sina', [{ kind: 'move', subject: 'self' }], ['HostB']);
+    addPhase(moveLog, 1, 'Dawn');
+
+    const moveRes = evaluateLog(moveLog, ir);
+    expect(moveRes.players.find((p) => p.playerId === 'Sina')?.inHouseId).toBe('HostA');
+
+    // Guard on drugs gets GuardExtraLeben, which blocks WächterOpfer ONLY — NOT Liebeskummer!
+    const loveLog = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Amor: ['Amor'],
+      GuardTom: ['Guard'],
+      LoverB: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+    });
+    addPhase(loveLog, 1, 'Night');
+    addAction(loveLog, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['GuardTom']);
+    addAction(
+      loveLog,
+      1,
+      'Night',
+      'amor_link',
+      'Amor',
+      [{ kind: 'link', rel: 'lover', mode: 'symmetric' }],
+      ['GuardTom', 'LoverB'],
+    );
+    addAction(loveLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['LoverB']);
+    addPhase(loveLog, 1, 'Dawn');
+
+    const loveRes = evaluateLog(loveLog, ir);
+    expect(loveRes.players.find((p) => p.playerId === 'LoverB')?.alive).toBe(false);
+    expect(loveRes.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
+    expect(loveRes.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('Liebeskummer');
   });
 });

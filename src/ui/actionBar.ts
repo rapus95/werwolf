@@ -1,3 +1,4 @@
+import type { SeerMode } from '../dsl/ir.ts';
 import type { ScheduledPrompt } from '../engine/types.ts';
 import {
   canRemoveSeatInGame,
@@ -30,6 +31,7 @@ export type ActionBarCallbacks = {
   readonly onMoveDeckSlot: (slotId: string, delta: -1 | 1) => void;
   readonly onToggleCallDeadRoles: () => void;
   readonly onToggleSinkInactive: () => void;
+  readonly onSetSeerMode: (mode: SeerMode) => void;
   readonly onLoadFreiburgDeck: () => void;
   readonly onClearDeck: () => void;
   readonly onFillRemainingWithPassive: () => void;
@@ -233,6 +235,12 @@ export function renderActionBar(
                 <input type="checkbox" id="sink-inactive-chk" ${state.sinkInactiveRoles ? 'checked' : ''} />
                 <span>0× nach unten</span>
               </label>
+              <div class="seer-mode-group" role="group" aria-label="Seher-Modus">
+                <span class="seer-mode-label">🔮</span>
+                <button type="button" class="seer-mode-btn ${state.seerMode === 'aura' ? 'is-active' : ''}" data-seer-mode="aura" title="Immer nur Aura (Gut/Böse)">Aura</button>
+                <button type="button" class="seer-mode-btn ${state.seerMode === 'drugged_reveal' ? 'is-active' : ''}" data-seer-mode="drugged_reveal" title="Normal Aura, auf Drogen exakte Rolle">💊 Voll</button>
+                <button type="button" class="seer-mode-btn ${state.seerMode === 'reveal' ? 'is-active' : ''}" data-seer-mode="reveal" title="Immer exakte Rolle (Full-Reveal)">Voll</button>
+              </div>
             </div>
             <div class="deck-vertical-list" id="deck-vertical-list">
               ${orderedListHtml}
@@ -394,6 +402,12 @@ export function renderActionBar(
     });
     container.querySelector('#call-dead-roles-chk')?.addEventListener('change', cb.onToggleCallDeadRoles);
     container.querySelector('#sink-inactive-chk')?.addEventListener('change', cb.onToggleSinkInactive);
+    container.querySelectorAll<HTMLElement>('[data-seer-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = btn.dataset.seerMode as SeerMode | undefined;
+        if (m) cb.onSetSeerMode(m);
+      });
+    });
 
     // 1. Handle Drag: Reorder (top/bottom edge) + Kombi-Merge (center zone) + Smooth Edge Auto-Scroll
     container.querySelectorAll<HTMLElement>('[data-drag-handle]').forEach((handle) => {

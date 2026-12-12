@@ -1,3 +1,4 @@
+import type { SeerMode } from '../dsl/ir.ts';
 import {
   loadPersistedState,
   persistConfig,
@@ -15,6 +16,7 @@ import {
   clearCompletedPrompt,
   clearDeck,
   clearSeats,
+  clearTargetSelection,
   commitCurrentPrompt,
   commitLynchVotes,
   commitSpatialDrop,
@@ -52,6 +54,7 @@ import {
   setDmView,
   setInfoRoleId,
   setSeatGroupRotation,
+  setSeerMode,
   setSetupStep,
   skipCurrentPrompt,
   startGame,
@@ -189,6 +192,7 @@ export function mountApp(root: HTMLElement): void {
       setupDeck: state.setupDeck,
       callDeadRoles: state.callDeadRoles,
       sinkInactiveRoles: state.sinkInactiveRoles,
+      seerMode: state.seerMode,
       setupStep: state.setupStep,
       activeView: state.activeView,
       roomLayout: state.roomLayout,
@@ -267,6 +271,7 @@ export function mountApp(root: HTMLElement): void {
       next.setupDeck !== state.setupDeck ||
       next.callDeadRoles !== state.callDeadRoles ||
       next.sinkInactiveRoles !== state.sinkInactiveRoles ||
+      next.seerMode !== state.seerMode ||
       next.setupStep !== state.setupStep ||
       next.activeView !== state.activeView ||
       next.roomLayout !== state.roomLayout;
@@ -429,6 +434,7 @@ export function mountApp(root: HTMLElement): void {
           update(moveDeckSlot(state, slotId, delta), { saveLog: false }),
         onToggleCallDeadRoles: () => update(toggleCallDeadRoles(state), { saveLog: false }),
         onToggleSinkInactive: () => update(toggleSinkInactive(state), { saveLog: false }),
+        onSetSeerMode: (mode: SeerMode) => update(setSeerMode(state, mode), { saveLog: false }),
         onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
         onClearDeck: () => update(clearDeck(state), { saveLog: false }),
         onFillRemainingWithPassive: () =>
@@ -686,6 +692,7 @@ export function mountApp(root: HTMLElement): void {
             onToggleInspectMode: () => update(toggleInspectMode(state), { saveLog: false }),
             onSkipPrompt: () => update(skipCurrentPrompt(state)),
             onCommitPrompt: () => update(commitCurrentPrompt(state)),
+            onCancelInspectSelection: () => update(clearTargetSelection(state), { saveLog: false }),
             onSkipLynch: () => update(commitLynchVotes(state, [])),
             onSetInfoRole: (rId) => update(setInfoRoleId(state, rId), { saveLog: false }),
             onSwapSeats: (a, b) => {
@@ -747,6 +754,7 @@ export function mountApp(root: HTMLElement): void {
               setupDeck: state.setupDeck,
               callDeadRoles: state.callDeadRoles,
               sinkInactiveRoles: state.sinkInactiveRoles,
+              seerMode: state.seerMode,
               setupStep: state.setupStep,
               activeView: state.activeView,
               roomLayout: state.roomLayout,

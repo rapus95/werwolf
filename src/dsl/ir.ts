@@ -4,6 +4,8 @@ export type TargetModeKind = 'ByHouse' | 'ByOwner' | 'ByPlayer' | 'ByLocation';
 
 export type Stage = 'Night' | 'Dawn' | 'Day' | 'Vote' | 'Nightfall';
 
+export type SeerMode = 'drugged_reveal' | 'aura' | 'reveal';
+
 export type PartyRef =
   | { readonly kind: 'self' }
   | { readonly kind: 'faction'; readonly factionId: string };

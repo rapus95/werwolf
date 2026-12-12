@@ -484,43 +484,75 @@ export function computeNightPositions(
 ): Record<string, string[]> {
   const occ = createHomeOccupancy(db);
 
-  // 1a. Moves
+  // 1a. Moves: explicit `forced` (relation subject) > `self` priority regardless of wake order
+  type ResolvedMove = {
+    readonly subjectId: string;
+    readonly actorId: string;
+    readonly targetHouseId: string;
+    readonly isForced: boolean;
+    readonly entryNodeId: string;
+    readonly at: PhaseTime;
+    readonly overriddenVoluntary: boolean;
+  };
+  const winningMoveBySubject = new Map<string, ResolvedMove>();
+
   for (const entry of nightActions) {
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
     for (const em of f.emits) {
       if (em.kind !== 'move') continue;
-      const subjectId =
-        em.subject === 'self'
-          ? f.actorId
-          : getLivingRelationTargets(db, em.subject.rel, f.actorId)[0];
+      const isForced = em.subject !== 'self';
+      const subjectId = isForced
+        ? getLivingRelationTargets(db, em.subject.rel, f.actorId)[0]
+        : f.actorId;
       if (!subjectId) continue;
 
       const subject = db.playersMap.get(subjectId);
       const targetHouseId = f.targetIds[0]!;
       if (!subject || !subject.alive) continue;
 
-      const oldHouse = findHouseOfPlayer(occ, subjectId);
-      if (oldHouse) {
-        occ[oldHouse] = (occ[oldHouse] ?? []).filter((id) => id !== subjectId);
+      const existing = winningMoveBySubject.get(subjectId);
+      if (existing && existing.isForced && !isForced) {
+        // Guarded invariant: voluntary Move(self) cannot override an earlier forced Move(rel)
+        continue;
       }
-      if (!occ[targetHouseId]) occ[targetHouseId] = [];
-      occ[targetHouseId]!.push(subjectId);
 
-      if (emitProvenance) {
-        assertFact(db, {
-          kind: 'InHouse',
-          stratum: 1,
-          at: f.at,
-          playerId: subjectId,
-          houseId: targetHouseId,
-          summary:
-            em.subject === 'self'
-              ? `${subjectId} übernachtet im Haus von ${targetHouseId}`
-              : `${subjectId} (von ${f.actorId} geschickt) übernachtet im Haus von ${targetHouseId}`,
-          parents: [entry.nodeId],
-        });
-      }
+      winningMoveBySubject.set(subjectId, {
+        subjectId,
+        actorId: f.actorId,
+        targetHouseId,
+        isForced,
+        entryNodeId: entry.nodeId,
+        at: f.at,
+        overriddenVoluntary:
+          Boolean(existing && !existing.isForced && isForced) ||
+          Boolean(existing?.overriddenVoluntary),
+      });
+    }
+  }
+
+  for (const mv of winningMoveBySubject.values()) {
+    const oldHouse = findHouseOfPlayer(occ, mv.subjectId);
+    if (oldHouse) {
+      occ[oldHouse] = (occ[oldHouse] ?? []).filter((id) => id !== mv.subjectId);
+    }
+    if (!occ[mv.targetHouseId]) occ[mv.targetHouseId] = [];
+    occ[mv.targetHouseId]!.push(mv.subjectId);
+
+    if (emitProvenance) {
+      assertFact(db, {
+        kind: 'InHouse',
+        stratum: 1,
+        at: mv.at,
+        playerId: mv.subjectId,
+        houseId: mv.targetHouseId,
+        summary: !mv.isForced
+          ? `${mv.subjectId} übernachtet im Haus von ${mv.targetHouseId}`
+          : mv.overriddenVoluntary
+            ? `${mv.subjectId} (von ${mv.actorId} geschickt, überschreibt freiwilligen Besuch) übernachtet im Haus von ${mv.targetHouseId}`
+            : `${mv.subjectId} (von ${mv.actorId} geschickt) übernachtet im Haus von ${mv.targetHouseId}`,
+        parents: [mv.entryNodeId],
+      });
     }
   }
 

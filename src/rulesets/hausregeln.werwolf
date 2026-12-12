@@ -2,8 +2,8 @@ ruleset hausregeln extends freiburg
 
 // Lokale Hausregel-Erweiterungen (einkommentieren zum Aktivieren):
 //
-// // 1. Full-Reveal Seherin per Multiple Dispatch:
-// rule inspect(SeherLinse, AuraTag) => RevealRole("Hausregel: Seherin sieht die genaue Rolle")
+// // 1. Full-Reveal Seherin per Subtyping auf RevealInfo:
+// struct SeherLinse <: RevealInfo
 //
 // // 2. Heiltrank wirkt nicht gegen Vampirbisse:
 // rule resolve(Vampirbiss, Heiltrank) => Pierce("Hausregel: Heiltrank heilt keinen Vampirbiss")

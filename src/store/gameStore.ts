@@ -1,5 +1,5 @@
 import { loadBuiltinProgram } from '../dsl/compiler.ts';
-import type { CompiledProgram, PhaseTime } from '../dsl/ir.ts';
+import type { CompiledProgram, PhaseTime, SeerMode } from '../dsl/ir.ts';
 import { createEvaluationCache, evaluateWithCache, type EvaluationCache } from '../engine/cache.ts';
 import { formatEmitsSummary } from '../engine/datalog.ts';
 import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
@@ -40,6 +40,7 @@ export type StoreState = {
   readonly wakeOrder: readonly string[];
   readonly callDeadRoles: boolean;
   readonly sinkInactiveRoles: boolean;
+  readonly seerMode: SeerMode;
   readonly setupStep: SetupStep;
   readonly activeView: DmView;
   readonly roomLayout: RoomLayout;
@@ -389,11 +390,12 @@ export function createInitialStore(
   configOrDeck?: readonly DeckSlot[] | PersistedConfig,
 ): StoreState {
   const normalizedLog = normalizeLegacyLog(initialLog);
-  const ir = loadBuiltinProgram(customHouseRules);
-  const cache = createEvaluationCache();
   const config: PersistedConfig = Array.isArray(configOrDeck)
     ? { setupDeck: configOrDeck }
     : ((configOrDeck as PersistedConfig | undefined) ?? {});
+  const seerMode: SeerMode = config.seerMode ?? 'drugged_reveal';
+  const ir = loadBuiltinProgram(customHouseRules, seerMode);
+  const cache = createEvaluationCache();
 
   const rawDeck = config.setupDeck ?? [];
   const validDeck = rawDeck.filter(
@@ -420,6 +422,7 @@ export function createInitialStore(
     wakeOrder,
     callDeadRoles: config.callDeadRoles ?? true,
     sinkInactiveRoles: config.sinkInactiveRoles ?? false,
+    seerMode,
     setupStep: restoredView === 'deck' ? 'deck' : 'seats',
     activeView: restoredView,
     roomLayout: restoredRoomLayout,
@@ -476,6 +479,31 @@ export function setInfoRoleId(state: StoreState, roleId: string | null): StoreSt
   return {
     ...state,
     infoRoleId: state.infoRoleId === roleId ? null : roleId,
+  };
+}
+
+export function setSeerMode(state: StoreState, seerMode: SeerMode): StoreState {
+  if (state.seerMode === seerMode) return state;
+  const ir = loadBuiltinProgram(state.customHouseRules, seerMode);
+  const modeLabel =
+    seerMode === 'aura'
+      ? 'Seher-Modus: Nur Aura'
+      : seerMode === 'reveal'
+        ? 'Seher-Modus: Immer Rollen-Reveal'
+        : 'Seher-Modus: Drogen = Rollen-Reveal';
+  return recomputeStore({
+    ...state,
+    seerMode,
+    ir,
+    lastNotice: modeLabel,
+  });
+}
+
+export function clearTargetSelection(state: StoreState): StoreState {
+  return {
+    ...state,
+    selectedTargetIds: [],
+    undoPreApplyPromptKey: null,
   };
 }
 
@@ -2329,13 +2357,11 @@ export function deleteFactById(state: StoreState, factId: string): StoreState {
 }
 
 export function updateHouseRules(state: StoreState, source: string): StoreState {
-  const ir = loadBuiltinProgram(source);
-  const cache = createEvaluationCache();
+  const ir = loadBuiltinProgram(source, state.seerMode);
   return recomputeStore({
     ...state,
     customHouseRules: source,
     ir,
-    cache,
     lastNotice:
       ir.errors.length === 0 && ir.ambiguities.length === 0
         ? 'Hausregeln kompiliert (0 Fehler, 0 Konflikte).'

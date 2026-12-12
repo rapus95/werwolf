@@ -1,6 +1,6 @@
 {
   "name": "werwolf-dm",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "description": "Local-first Werwolf DM-Assistent PWA mit .werwolf-DSL, geschichtetem Multiple Dispatch und Provenance-DAG",

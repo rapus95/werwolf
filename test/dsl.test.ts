@@ -149,5 +149,22 @@ role Maurer joins Freimaurer {}
     expect(mason?.winsWith).toEqual({ kind: 'faction', factionId: 'Village' });
     expect(mason?.prompts[0]?.id).toBe('Freimaurer#1');
     expect(mason?.prompts[0]?.scope).toEqual({ kind: 'group', trait: 'Group.Freimaurer' });
+
+    // Verify all 3 SeerModes compile cleanly with 0 errors and 0 ambiguities
+    const revealProg = loadBuiltinProgram(undefined, 'reveal');
+    expect(revealProg.errors).toEqual([]);
+    expect(revealProg.ambiguities).toEqual([]);
+    expect(revealProg.types['SeherLinse']?.parent).toBe('RevealInfo');
+
+    const auraProg = loadBuiltinProgram(undefined, 'aura');
+    expect(auraProg.errors).toEqual([]);
+    expect(auraProg.ambiguities).toEqual([]);
+    expect(auraProg.types['SeherLinse']?.parent).toBe('AuraInfo');
+
+    const druggedRevealProg = loadBuiltinProgram(undefined, 'drugged_reveal');
+    expect(druggedRevealProg.errors).toEqual([]);
+    expect(druggedRevealProg.ambiguities).toEqual([]);
+    expect(druggedRevealProg.types['SeherLinse']?.parent).toBe('AuraInfo');
+    expect(druggedRevealProg.types['SeherVollLinse']?.parent).toBe('RevealInfo');
   });
 });

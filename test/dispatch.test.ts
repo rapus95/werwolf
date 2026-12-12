@@ -165,6 +165,80 @@ describe('Type Hierarchy & 1D/2D Layered Multiple Dispatch', () => {
     }
   });
 
+  it('prevents broad higher-layer rules from swallowing stricter lower-layer rules and catches cross-layer ambiguities', () => {
+    const types = makeHierarchy();
+    const withGuard: RuleDef[] = [
+      {
+        id: 'pack_guard',
+        fn: 'resolve',
+        argTypes: ['NachtAngriff', 'GuardSchutz'],
+        layer: 'pack',
+        layerRank: 1,
+        outcome: { kind: 'SacrificeDefender', selfKillType: 'WächterOpfer', reason: 'Guard opfert sich' },
+      },
+      {
+        id: 'house_broad',
+        fn: 'resolve',
+        argTypes: ['Kill', 'Defense'],
+        layer: 'houserule',
+        layerRank: 2,
+        outcome: { kind: 'Pierce', reason: 'Breite Hausregel' },
+      },
+    ];
+
+    // Strict pack rule GuardSchutz dominates broad houserule (Kill, Defense)
+    const guarded = dispatchMethod('resolve', ['Wolfsbiss', 'GuardSchutz'], withGuard, types);
+    expect(guarded.ok).toBe(true);
+    if (guarded.ok) {
+      expect(guarded.winner.id).toBe('pack_guard');
+    }
+
+    // Incomparable rules across DIFFERENT layers must be reported globally
+    const crossLayerConflict: RuleDef[] = [
+      {
+        id: 'core_left',
+        fn: 'resolve',
+        argTypes: ['Wolfsbiss', 'Defense'],
+        layer: 'core',
+        layerRank: 0,
+        outcome: { kind: 'Pierce', reason: 'Left' },
+      },
+      {
+        id: 'house_right',
+        fn: 'resolve',
+        argTypes: ['Kill', 'GuardSchutz'],
+        layer: 'houserule',
+        layerRank: 2,
+        outcome: { kind: 'Block', reason: 'Right' },
+      },
+    ];
+    expect(checkAmbiguities(crossLayerConflict, types).length).toBeGreaterThan(0);
+
+    // Same-signature override in higher layer breaks ties cleanly without ambiguity
+    const exactOverride: RuleDef[] = [
+      {
+        id: 'core_rule',
+        fn: 'resolve',
+        argTypes: ['NachtAngriff', 'Heiltrank'],
+        layer: 'core',
+        layerRank: 0,
+        outcome: { kind: 'Block', reason: 'Core' },
+      },
+      {
+        id: 'house_exact',
+        fn: 'resolve',
+        argTypes: ['NachtAngriff', 'Heiltrank'],
+        layer: 'houserule',
+        layerRank: 2,
+        outcome: { kind: 'Pierce', reason: 'House override' },
+      },
+    ];
+    expect(checkAmbiguities(exactOverride, types)).toEqual([]);
+    const overridden = dispatchMethod('resolve', ['Wolfsbiss', 'Heiltrank'], exactOverride, types);
+    expect(overridden.ok).toBe(true);
+    if (overridden.ok) expect(overridden.winner.id).toBe('house_exact');
+  });
+
   it('detects static AmbiguousMethodError when two same-layer rules are incomparable', () => {
     const types = makeHierarchy();
     const ambiguousRules: RuleDef[] = [

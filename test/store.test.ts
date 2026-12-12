@@ -43,6 +43,7 @@ import {
   selectPrompt,
   setDmView,
   setSeatGroupRotation,
+  setSeerMode,
   skipCurrentPrompt,
   startGame,
   startNewRoundKeepTable,
@@ -888,5 +889,47 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
           : { ...p, alive: false },
     );
     expect(detectSoleWinningFaction(s.ir, crossLovers)?.label).toBe('Liebespaar gewinnt!');
+  });
+
+  it('supports 3-mode Seher toggle where drugged_reveal resolves differently within the same night', () => {
+    let s = createInitialStore();
+    expect(s.seerMode).toBe('drugged_reveal');
+
+    for (const n of ['Dealer', 'Seher', 'Wolf', 'Dorfi']) s = addPlayer(s, n);
+    s = assignRole(s, 'Dealer', 'Drogendealer');
+    s = assignRole(s, 'Seher', 'Seher');
+    s = assignRole(s, 'Wolf', 'Werwolf');
+    s = assignRole(s, 'Dorfi', 'Dorfbewohner');
+    s = startGame(s);
+
+    // Give drugs to Seher, Wolf bites Dorfi
+    s = selectOrAutoCommitTarget(s, 'Seher');
+    s = selectOrAutoCommitTarget(s, 'Dorfi');
+
+    // Normal seer_check in drugged_reveal -> Aura only (good / evil)!
+    expect(getActivePrompt(s)?.promptId).toBe('seer_check');
+    s = selectOrAutoCommitTarget(s, 'Wolf');
+    s = selectOrAutoCommitTarget(s, 'Wolf');
+    expect(s.evaluation.players.find((p) => p.playerId === 'Wolf')?.lastInspection?.signal).toBe('evil');
+
+    // Drugged on_drug(Seher) in the VERY SAME Night -> Full Reveal (SeherVollLinse)!
+    const drugSeer = getActivePrompt(s)!;
+    expect(drugSeer.promptId).toBe('on_drug:Seher:1');
+    s = selectOrAutoCommitTarget(s, 'Dealer');
+    s = selectOrAutoCommitTarget(s, 'Dealer');
+    const dealerInsp = s.evaluation.players.find((p) => p.playerId === 'Dealer')?.lastInspection;
+    expect(dealerInsp?.signal).toBe('reveal');
+    expect(dealerInsp?.label).toBe('💊 Drogendealer');
+
+    // Switch mode dynamically to 'reveal' -> normal seer_check also reveals exact role!
+    s = setSeerMode(s, 'reveal');
+    expect(s.ir.ambiguities).toEqual([]);
+    const revealCheck = s.evaluation.players.find((p) => p.playerId === 'Wolf')?.lastInspection;
+    expect(revealCheck?.signal).toBe('reveal');
+    expect(revealCheck?.label).toBe('🐺 Werwolf');
+
+    // Switch mode dynamically to 'aura' -> even drugged scan is pure Aura!
+    s = setSeerMode(s, 'aura');
+    expect(s.ir.ambiguities).toEqual([]);
   });
 });
