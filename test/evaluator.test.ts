@@ -213,7 +213,15 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     });
     addPhase(log, 1, 'Night');
     addAction(log, 1, 'Night', 'visit_house', 'Sina', [{ kind: 'move', subject: 'self' }], ['Paulina']);
-    addAction(log, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Sina']);
+    addAction(
+      log,
+      1,
+      'Night',
+      'guard_protect',
+      'GuardTom',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['Sina'],
+    );
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
     addAction(log, 1, 'Night', 'vampire_pack_bite', 'V1', [eff('Vampirbiss')], ['Paulina']);
     addPhase(log, 1, 'Dawn');
@@ -233,7 +241,15 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
       Paulina: ['Dorfbewohner'],
     });
     addPhase(log4b, 1, 'Night');
-    addAction(log4b, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Paulina']);
+    addAction(
+      log4b,
+      1,
+      'Night',
+      'guard_protect',
+      'GuardTom',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['Paulina'],
+    );
     addAction(log4b, 1, 'Night', 'witch_poison', 'Sabrina', [eff('Gifttrank')], ['Paulina']);
     addPhase(log4b, 1, 'Dawn');
     const res4b = evaluateLog(log4b, ir);
@@ -249,7 +265,15 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     });
     addPhase(log4c, 1, 'Night');
     addAction(log4c, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['GuardTom']);
-    addAction(log4c, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz')], ['Paulina']);
+    addAction(
+      log4c,
+      1,
+      'Night',
+      'guard_protect',
+      'GuardTom',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['Paulina'],
+    );
     addAction(log4c, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Paulina']);
     addPhase(log4c, 1, 'Dawn');
 
@@ -323,7 +347,7 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
       'Night',
       'on_drug:Zuhälter:1',
       'Zoe',
-      [{ kind: 'pull', anchor: { rel: 'worker' } }],
+      [{ kind: 'pull', anchor: { rel: 'worker' }, scope: 'player' }],
       ['Guest'],
     );
     addPhase(log, 1, 'Dawn');
@@ -561,7 +585,15 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
       ['Dealer'],
       'MoveWorker',
     );
-    addAction(log, 1, 'Night', 'guard_protect', 'Tom', [eff('GuardSchutz')], ['Sabrina']);
+    addAction(
+      log,
+      1,
+      'Night',
+      'guard_protect',
+      'Tom',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['Sabrina'],
+    );
     addAction(log, 1, 'Night', 'seer_check', 'Esther', [eff('SeherLinse')], ['Paulina']);
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Sabrina']);
     addAction(log, 1, 'Night', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['Dealer'], 'JunkieWolf');
@@ -581,7 +613,7 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     const pimpEdge = res.edges.find((e) => e.effectType === 'MoveWorker')!;
     const drugKillEdge = res.edges.find((e) => e.effectType === 'JunkieWolf')!;
     const seerEdge = res.edges.find((e) => e.effectType === 'SeherLinse')!;
-    const guardEdge = res.edges.find((e) => e.effectType === 'GuardSchutz')!;
+    const guardEdge = res.edges.find((e) => e.effectType.includes('GuardSchutz'))!;
 
     expect(spotlight.edgeIds.has(pimpEdge.id)).toBe(true);
     expect(spotlight.edgeIds.has(drugKillEdge.id)).toBe(true);
@@ -1028,5 +1060,94 @@ wake_order {
     expect(escortRes.players.find((p) => p.playerId === 'HostB')?.alive).toBe(false);
     expect(escortRes.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
     expect(escortRes.players.find((p) => p.playerId === 'PartnerC')?.alive).toBe(false);
+  });
+
+  it('19. Dorfmatratze Pull(self) pulls Ward + Guard together, while Zuhälter Pull(worker, player) separates Guard onto new house', () => {
+    const guardMove = { kind: 'move', subject: 'self', toLocation: true } as const;
+
+    // 19a: Dorfmatratze Pull(self) takes Ward's entire house (including GuardTom inside!) to Matratze -> Guard protects Matratze's house!
+    const housePullLog = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Matratze: ['Dorfmatratze'],
+      Ward: ['Dorfbewohner'],
+      GuardTom: ['Guard'],
+      Lukas: ['Werwolf'],
+    });
+    addPhase(housePullLog, 1, 'Night');
+    addAction(housePullLog, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Matratze']);
+    addAction(housePullLog, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz'), guardMove], ['Ward']);
+    addAction(
+      housePullLog,
+      1,
+      'Night',
+      'on_drug:Dorfmatratze:1',
+      'Matratze',
+      [{ kind: 'pull', anchor: 'self' }],
+      ['Ward'],
+    );
+    addAction(housePullLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Matratze']);
+    addPhase(housePullLog, 1, 'Dawn');
+
+    const resA = evaluateLog(housePullLog, ir);
+    expect(resA.players.find((p) => p.playerId === 'Ward')?.inHouseId).toBe('Matratze');
+    expect(resA.players.find((p) => p.playerId === 'GuardTom')?.inHouseId).toBe('Matratze');
+    expect(resA.players.find((p) => p.playerId === 'Matratze')?.alive).toBe(true);
+    expect(resA.players.find((p) => p.playerId === 'Ward')?.alive).toBe(true);
+    expect(resA.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('WächterOpfer');
+
+    // 19b: Zuhälter Pull(worker, player) fetches ONLY GuardTom personally into HostB:
+    // Ward is left alone in Ward and dies; GuardTom stays in HostB and protects HostB & Worker!
+    const playerPullLog = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Zoe: ['Zuhälter'],
+      Worker: ['Dorfbewohner'],
+      HostB: ['Dorfbewohner'],
+      Ward: ['Dorfbewohner'],
+      GuardTom: ['Guard'],
+      Lukas: ['Werwolf'],
+    });
+    addPhase(playerPullLog, 1, 'Night');
+    // Drug Lukas so Wolves attack HostB in addition to Ward
+    addAction(playerPullLog, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Lukas']);
+    addAction(playerPullLog, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz'), guardMove], ['Ward']);
+    addAction(
+      playerPullLog,
+      1,
+      'Night',
+      'pimp_designate',
+      'Zoe',
+      [{ kind: 'link', rel: 'worker', mode: 'directed' }],
+      ['Worker'],
+    );
+    addAction(
+      playerPullLog,
+      1,
+      'Night',
+      'pimp_move',
+      'Zoe',
+      [{ kind: 'move', subject: { rel: 'worker' } }],
+      ['HostB'],
+    );
+    addAction(
+      playerPullLog,
+      1,
+      'Night',
+      'on_drug:Zuhälter:1',
+      'Zoe',
+      [{ kind: 'pull', anchor: { rel: 'worker' }, scope: 'player' }],
+      ['GuardTom'],
+    );
+    addAction(playerPullLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Ward']);
+    addAction(playerPullLog, 1, 'Night', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['HostB']);
+    addPhase(playerPullLog, 1, 'Dawn');
+
+    const resB = evaluateLog(playerPullLog, ir);
+    expect(resB.players.find((p) => p.playerId === 'Ward')?.inHouseId).toBe('Ward');
+    expect(resB.players.find((p) => p.playerId === 'GuardTom')?.inHouseId).toBe('HostB');
+    expect(resB.players.find((p) => p.playerId === 'Ward')?.alive).toBe(false);
+    expect(resB.players.find((p) => p.playerId === 'Ward')?.deathCause).toBe('Wolfsbiss');
+    expect(resB.players.find((p) => p.playerId === 'HostB')?.alive).toBe(true);
+    expect(resB.players.find((p) => p.playerId === 'Worker')?.alive).toBe(true);
+    expect(resB.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('WächterOpfer');
   });
 });

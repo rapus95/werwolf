@@ -88,7 +88,7 @@ describe('.werwolf DSL UTF-8 Lexer, Parser & Compiler', () => {
       { kind: 'effect', effectType: 'InquisitorLinse' },
       { kind: 'effect', effectType: 'InquisitorBrand' },
     ]);
-    expect(program.targetModes['GuardSchutz']).toBe('ByLocation');
+    expect(program.targetModes['GuardSchutz']).toBe('ByActorLocation');
     expect(program.targetModes['SeherLinse']).toBe('ByPlayer');
     expect(program.wakeOrder).toEqual({
       active: [

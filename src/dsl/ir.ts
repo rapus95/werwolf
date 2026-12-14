@@ -1,6 +1,6 @@
 export type RuleLayer = string;
 
-export type TargetModeKind = 'ByHouse' | 'ByOwner' | 'ByPlayer' | 'ByLocation';
+export type TargetModeKind = 'ByHouse' | 'ByOwner' | 'ByPlayer' | 'ByLocation' | 'ByActorLocation';
 
 export type Stage = 'Night' | 'Dawn' | 'Day' | 'Vote' | 'Nightfall';
 
@@ -76,8 +76,16 @@ export type PromptGuard =
 
 export type EmitSpec =
   | { readonly kind: 'effect'; readonly effectType: string }
-  | { readonly kind: 'move'; readonly subject: 'self' | { readonly rel: string } }
-  | { readonly kind: 'pull'; readonly anchor: 'self' | { readonly rel: string } }
+  | {
+      readonly kind: 'move';
+      readonly subject: 'self' | { readonly rel: string };
+      readonly toLocation?: boolean;
+    }
+  | {
+      readonly kind: 'pull';
+      readonly anchor: 'self' | { readonly rel: string };
+      readonly scope?: 'house' | 'player';
+    }
   | { readonly kind: 'link'; readonly rel: string; readonly mode: 'symmetric' | 'directed' }
   | { readonly kind: 'drug' };
 

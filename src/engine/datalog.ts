@@ -368,8 +368,14 @@ export function formatEmitsSummary(emits: readonly EmitSpec[]): string {
   return emits
     .map((e) => {
       if (e.kind === 'effect') return e.effectType;
-      if (e.kind === 'move') return `Move(${e.subject === 'self' ? 'self' : e.subject.rel})`;
-      if (e.kind === 'pull') return `Pull(${e.anchor === 'self' ? 'self' : e.anchor.rel})`;
+      if (e.kind === 'move') {
+        const sub = e.subject === 'self' ? 'self' : e.subject.rel;
+        return e.toLocation ? `Move(${sub}, location)` : `Move(${sub})`;
+      }
+      if (e.kind === 'pull') {
+        const anc = e.anchor === 'self' ? 'self' : e.anchor.rel;
+        return e.scope === 'player' ? `Pull(${anc}, player)` : `Pull(${anc})`;
+      }
       if (e.kind === 'link') return `Link(${e.rel})`;
       return 'Drug';
     })
@@ -500,7 +506,7 @@ export function computeNightPositions(
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
     for (const em of f.emits) {
-      if (em.kind !== 'move') continue;
+      if (em.kind !== 'move' || em.toLocation) continue;
       const isForced = em.subject !== 'self';
       const subjectId = isForced
         ? getLivingRelationTargets(db, em.subject.rel, f.actorId)[0]
@@ -531,7 +537,9 @@ export function computeNightPositions(
     }
   }
 
+  const forcedMoveSubjects = new Set<string>();
   for (const mv of winningMoveBySubject.values()) {
+    if (mv.isForced) forcedMoveSubjects.add(mv.subjectId);
     const oldHouse = findHouseOfPlayer(occ, mv.subjectId);
     if (oldHouse) {
       occ[oldHouse] = (occ[oldHouse] ?? []).filter((id) => id !== mv.subjectId);
@@ -556,12 +564,53 @@ export function computeNightPositions(
     }
   }
 
-  // 1b. Pulls (applied after all Moves)
+  // 1a'. Location-following Moves (e.g. Move(self, location)): move to target player's current house
   for (const entry of nightActions) {
     const f = entry.fact;
     if (f.skipped || f.targetIds.length === 0) continue;
     for (const em of f.emits) {
-      if (em.kind !== 'pull') continue;
+      if (em.kind !== 'move' || !em.toLocation) continue;
+      const isForced = em.subject !== 'self';
+      const subjectId = isForced
+        ? getLivingRelationTargets(db, em.subject.rel, f.actorId)[0]
+        : f.actorId;
+      if (!subjectId) continue;
+      if (!isForced && forcedMoveSubjects.has(subjectId)) continue;
+
+      const subject = db.playersMap.get(subjectId);
+      const rawTargetId = f.targetIds[0]!;
+      if (!subject || !subject.alive) continue;
+
+      const destHouseId = findHouseOfPlayer(occ, rawTargetId) ?? rawTargetId;
+      const oldHouse = findHouseOfPlayer(occ, subjectId);
+      if (oldHouse !== destHouseId) {
+        if (oldHouse) {
+          occ[oldHouse] = (occ[oldHouse] ?? []).filter((id) => id !== subjectId);
+        }
+        if (!occ[destHouseId]) occ[destHouseId] = [];
+        occ[destHouseId]!.push(subjectId);
+      }
+
+      if (emitProvenance) {
+        assertFact(db, {
+          kind: 'InHouse',
+          stratum: 1,
+          at: f.at,
+          playerId: subjectId,
+          houseId: destHouseId,
+          summary: `${subjectId} begleitet ${rawTargetId} in Haus ${destHouseId}`,
+          parents: [entry.nodeId],
+        });
+      }
+    }
+  }
+
+  // 1b. House Pulls (pull all current occupants of the chosen house)
+  for (const entry of nightActions) {
+    const f = entry.fact;
+    if (f.skipped || f.targetIds.length === 0) continue;
+    for (const em of f.emits) {
+      if (em.kind !== 'pull' || em.scope === 'player') continue;
       const anchorId =
         em.anchor === 'self'
           ? f.actorId
@@ -605,6 +654,49 @@ export function computeNightPositions(
               parents: [entry.nodeId],
             });
           }
+        }
+      }
+    }
+  }
+
+  // 1c. Player Pulls (Pull(..., player): fetch specific person regardless of where they are)
+  for (const entry of nightActions) {
+    const f = entry.fact;
+    if (f.skipped || f.targetIds.length === 0) continue;
+    for (const em of f.emits) {
+      if (em.kind !== 'pull' || em.scope !== 'player') continue;
+      const anchorId =
+        em.anchor === 'self'
+          ? f.actorId
+          : getLivingRelationTargets(db, em.anchor.rel, f.actorId)[0];
+      if (!anchorId) continue;
+
+      const anchorHouseId = findHouseOfPlayer(occ, anchorId) ?? anchorId;
+      if (!occ[anchorHouseId]) occ[anchorHouseId] = [];
+
+      for (const targetPlayerId of f.targetIds) {
+        const targetPlayer = db.playersMap.get(targetPlayerId);
+        if (!targetPlayer || !targetPlayer.alive) continue;
+        const curHouse = findHouseOfPlayer(occ, targetPlayerId);
+        if (curHouse === anchorHouseId) continue;
+
+        if (curHouse) {
+          occ[curHouse] = (occ[curHouse] ?? []).filter((id) => id !== targetPlayerId);
+        }
+        if (!occ[anchorHouseId]!.includes(targetPlayerId)) {
+          occ[anchorHouseId]!.push(targetPlayerId);
+        }
+
+        if (emitProvenance) {
+          assertFact(db, {
+            kind: 'HousePull',
+            stratum: 2,
+            at: { day, stage: f.at.stage },
+            playerId: targetPlayerId,
+            houseId: anchorHouseId,
+            summary: `${targetPlayerId} wird persönlich von ${f.actorId} aus Haus ${curHouse ?? targetPlayerId} in Haus ${anchorHouseId} geholt`,
+            parents: [entry.nodeId],
+          });
         }
       }
     }
@@ -749,6 +841,12 @@ export function expandCycleClaimsAndDefenses(
           emptyMissesOut.push({ houseId: resolvedHouseId, effectType, nodeId: missId });
           continue;
         }
+        targetPlayerIds = [...occ];
+      } else if (mode === 'ByActorLocation') {
+        resolvedHouseId = findHouseOfPlayer(finalOcc, f.actorId);
+        if (!resolvedHouseId) continue;
+        const occ = finalOcc[resolvedHouseId] ?? [];
+        if (occ.length === 0) continue;
         targetPlayerIds = [...occ];
       } else {
         const p = db.playersMap.get(rawTargetId);

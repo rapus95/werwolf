@@ -218,22 +218,44 @@ function parseEmitItem(c: ParserCursor): EmitSpec | null {
   if (tok.value === 'Move') {
     expectSym(c, '(');
     const argTok = expectIdent(c);
+    let toLocation = false;
+    if (isSym(peek(c), ',')) {
+      advance(c);
+      const modeTok = expectIdent(c);
+      if (modeTok?.value === 'location') {
+        toLocation = true;
+      } else if (modeTok && modeTok.value !== 'house') {
+        addError(c, modeTok, `Move-Ziel muss house|location sein, nicht "${modeTok.value}".`);
+      }
+    }
     expectSym(c, ')');
     if (!argTok) return null;
     return {
       kind: 'move',
       subject: argTok.value === 'self' ? 'self' : { rel: argTok.value },
+      ...(toLocation ? { toLocation: true } : {}),
     };
   }
 
   if (tok.value === 'Pull') {
     expectSym(c, '(');
     const argTok = expectIdent(c);
+    let scope: 'house' | 'player' = 'house';
+    if (isSym(peek(c), ',')) {
+      advance(c);
+      const scopeTok = expectIdent(c);
+      if (scopeTok?.value === 'player') {
+        scope = 'player';
+      } else if (scopeTok && scopeTok.value !== 'house') {
+        addError(c, scopeTok, `Pull-Umfang muss house|player sein, nicht "${scopeTok.value}".`);
+      }
+    }
     expectSym(c, ')');
     if (!argTok) return null;
     return {
       kind: 'pull',
       anchor: argTok.value === 'self' ? 'self' : { rel: argTok.value },
+      ...(scope === 'player' ? { scope: 'player' } : {}),
     };
   }
 
@@ -755,7 +777,8 @@ export function parseWerwolf(
           modeTok.value === 'ByHouse' ||
           modeTok.value === 'ByOwner' ||
           modeTok.value === 'ByPlayer' ||
-          modeTok.value === 'ByLocation'
+          modeTok.value === 'ByLocation' ||
+          modeTok.value === 'ByActorLocation'
         ) {
           targetModes.push({ effectType: effTok.value, mode: modeTok.value });
         } else {

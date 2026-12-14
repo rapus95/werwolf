@@ -11,7 +11,7 @@ struct PrinzSchutz      <: PassiveDefense
 
 // Ziel-Expansion
 bind TargetMode(Vampirbiss)      = ByHouse
-bind TargetMode(GuardSchutz)     = ByLocation
+bind TargetMode(GuardSchutz)     = ByActorLocation
 bind TargetMode(InquisitorLinse) = ByPlayer
 bind TargetMode(InquisitorBrand) = ByPlayer
 
@@ -43,7 +43,7 @@ rule on_drug(Vampir) => Action {
 rule on_drug(Gerber) => GrantBuff(GerberDrugWin, "Gerber auf Drogen: darf morgen erneut solo per Lynch gewinnen")
 
 rule on_drug(Dorfmatratze) => Action {
-  label: "Dorfmatratze (auf Drogen): nimmt eine Person mit ins Zielhaus"
+  label: "Dorfmatratze (auf Drogen): nimmt ein Haus mit ins Zielhaus"
   select: 0..1 from alive where !self
   emit: [Pull(self)]
 }
@@ -51,10 +51,10 @@ rule on_drug(Dorfmatratze) => Action {
 rule on_drug(Inquisitor) => GrantPhaseMod(VoteQuota, 2, "Inquisitor auf Drogen: morgen müssen 2 Personen gehängt werden")
 
 rule on_drug(Zuhälter) => Action {
-  label: "Zuhälter (auf Drogen): schiebt eine zusätzliche Person zur Designierten"
+  label: "Zuhälter (auf Drogen): holt eine Person persönlich zur Designierten"
   guard: has_living(worker)
   select: 0..1 from alive where !rel(worker)
-  emit: [Pull(worker)]
+  emit: [Pull(worker, player)]
 }
 
 rule on_drug(Guard) => GrantDefense(GuardExtraLeben, "Guard auf Drogen: überlebt nächsten Angriff in seiner Guardian-Rolle")
@@ -160,12 +160,12 @@ role Guard joins Village {
   color: "#38bdf8"
 
   prompt guard_protect {
-    label: "Guard schützt das Haus einer Person (ByLocation)"
+    label: "Guard schützt das Haus einer Person"
     scope: self
     at: night(18)
     select: 1..1 from alive where !last_target
     cadence: every(1)
-    emit: [GuardSchutz]
+    emit: [GuardSchutz, Move(self, location)]
   }
 }
 

@@ -496,7 +496,9 @@ export function evaluateLog(
             ? (currentHouseOccupancy[rawTargetId] ?? [])
             : mode === 'ByLocation'
               ? (currentHouseOccupancy[findHouseOfPlayer(currentHouseOccupancy, rawTargetId) ?? rawTargetId] ?? [])
-              : [rawTargetId];
+              : mode === 'ByActorLocation'
+                ? (currentHouseOccupancy[findHouseOfPlayer(currentHouseOccupancy, f.actorId) ?? f.actorId] ?? [])
+                : [rawTargetId];
 
         for (const tpId of targetPlayerIds) {
           const tp = db.playersMap.get(tpId);
