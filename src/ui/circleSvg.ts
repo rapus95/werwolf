@@ -347,7 +347,7 @@ export function renderCircleSvg(
         : hasMoveEmit || hasPullEmit
           ? hasMoveEmit
             ? '✋ Auf Ziel ziehen'
-            : '✋ Zur Party ziehen'
+            : '✋ Mitnehmen / Ziehen'
           : activeHudLabel
             ? activeHudLabel
             : currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall'

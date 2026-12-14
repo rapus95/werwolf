@@ -968,5 +968,65 @@ wake_order {
     expect(loveRes.players.find((p) => p.playerId === 'LoverB')?.alive).toBe(false);
     expect(loveRes.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
     expect(loveRes.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('Liebeskummer');
+
+    // Dorfmatratze visits A, Zuhälter forces her to B, Dorfmatratze on drugs takes Partner C
+    // -> forced > self places Matratze in B, and Pull(self) brings Partner C along into B!
+    const escortLog = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      Zoe: ['Zuhälter'],
+      Sina: ['Dorfmatratze'],
+      HostA: ['Dorfbewohner'],
+      HostB: ['Dorfbewohner'],
+      PartnerC: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+    });
+    addPhase(escortLog, 1, 'Night');
+    addAction(escortLog, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Sina']);
+    addAction(
+      escortLog,
+      1,
+      'Night',
+      'visit_house',
+      'Sina',
+      [{ kind: 'move', subject: 'self' }],
+      ['HostA'],
+    );
+    addAction(
+      escortLog,
+      1,
+      'Night',
+      'pimp_designate',
+      'Zoe',
+      [{ kind: 'link', rel: 'worker', mode: 'directed' }],
+      ['Sina'],
+    );
+    addAction(
+      escortLog,
+      1,
+      'Night',
+      'pimp_move',
+      'Zoe',
+      [{ kind: 'move', subject: { rel: 'worker' } }],
+      ['HostB'],
+    );
+    addAction(
+      escortLog,
+      1,
+      'Night',
+      'on_drug:Dorfmatratze:1',
+      'Sina',
+      [{ kind: 'pull', anchor: 'self' }],
+      ['PartnerC'],
+    );
+    addAction(escortLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['HostB']);
+    addPhase(escortLog, 1, 'Dawn');
+
+    const escortRes = evaluateLog(escortLog, ir);
+    expect(escortRes.players.find((p) => p.playerId === 'Sina')?.inHouseId).toBe('HostB');
+    expect(escortRes.players.find((p) => p.playerId === 'PartnerC')?.inHouseId).toBe('HostB');
+    expect(escortRes.players.find((p) => p.playerId === 'HostA')?.alive).toBe(true);
+    expect(escortRes.players.find((p) => p.playerId === 'HostB')?.alive).toBe(false);
+    expect(escortRes.players.find((p) => p.playerId === 'Sina')?.alive).toBe(false);
+    expect(escortRes.players.find((p) => p.playerId === 'PartnerC')?.alive).toBe(false);
   });
 });
