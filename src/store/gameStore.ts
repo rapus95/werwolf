@@ -2,6 +2,7 @@ import { loadBuiltinProgram } from '../dsl/compiler.ts';
 import type { CompiledProgram, PhaseTime, SeerMode } from '../dsl/ir.ts';
 import { createEvaluationCache, evaluateWithCache, type EvaluationCache } from '../engine/cache.ts';
 import { formatEmitsSummary } from '../engine/datalog.ts';
+import { detectGameOutcome } from '../engine/outcome.ts';
 import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
 import type { PersistedConfig } from '../storage/idb.ts';
@@ -321,24 +322,29 @@ export function getActivePrompt(state: StoreState): ScheduledPrompt | null {
 
 export function recomputeStore(state: StoreState): StoreState {
   const evaluation = evaluateWithCache(state.log, state.ir, state.cache);
-  const scheduledPrompts = computePhasePrompts(state.log, state.ir, evaluation, {
-    callDeadRoles: state.callDeadRoles,
-    wakeOrder: state.wakeOrder,
-    setupDeck: state.setupDeck,
-  });
+  const gameOutcome = detectGameOutcome(state.ir, evaluation);
+  const scheduledPrompts = gameOutcome
+    ? []
+    : computePhasePrompts(state.log, state.ir, evaluation, {
+        callDeadRoles: state.callDeadRoles,
+        wakeOrder: state.wakeOrder,
+        setupDeck: state.setupDeck,
+      });
 
   const roomLayout = syncRoomLayout(state.roomLayout, evaluation.players);
   const selectedGroupExists =
     state.selectedGroupId !== null &&
     roomLayout.groups.some((g) => g.id === state.selectedGroupId && g.seatIds.length >= 2);
 
-  let activePromptKey = state.activePromptKey;
-  const stillExists = scheduledPrompts.some(
-    (p) => `${p.promptId}:${p.actorId}` === activePromptKey,
-  );
-  if (!stillExists) {
-    const firstOpen = scheduledPrompts.find((p) => !p.completed) ?? scheduledPrompts[0];
-    activePromptKey = firstOpen ? `${firstOpen.promptId}:${firstOpen.actorId}` : null;
+  let activePromptKey: string | null = gameOutcome ? null : state.activePromptKey;
+  if (!gameOutcome) {
+    const stillExists = scheduledPrompts.some(
+      (p) => `${p.promptId}:${p.actorId}` === activePromptKey,
+    );
+    if (!stillExists) {
+      const firstOpen = scheduledPrompts.find((p) => !p.completed) ?? scheduledPrompts[0];
+      activePromptKey = firstOpen ? `${firstOpen.promptId}:${firstOpen.actorId}` : null;
+    }
   }
 
   return {
@@ -1462,6 +1468,12 @@ export function advancePhase(
       lastNotice: 'Bitte zuerst den reaktiven Prompt auflösen oder überspringen.',
     };
   }
+  if (detectGameOutcome(state.ir, state.evaluation) !== null) {
+    return {
+      ...state,
+      lastNotice: 'Runde ist bereits beendet.',
+    };
+  }
   const current = state.evaluation.currentPhase;
   if (current.stage === 'Dawn' && options?.skipToVote) {
     const seq1 = nextSeq(state.log);
@@ -1946,6 +1958,24 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
   const doneWithVote = targets.length === 0 || used >= quota;
 
   if (doneWithVote && afterLynch.evaluation.reactivePrompts.length === 0) {
+    const targetNames = targets
+      .map((id) => getPlayerDisplayName(afterLynch.evaluation.players, id))
+      .join(', ');
+    const outcomeAfterLynch = detectGameOutcome(afterLynch.ir, afterLynch.evaluation);
+    const hasLivingBitten = afterLynch.evaluation.players.some(
+      (p) => p.alive && p.bittenPending,
+    );
+
+    if (outcomeAfterLynch !== null && !hasLivingBitten) {
+      return {
+        ...afterLynch,
+        lastNotice:
+          targets.length > 0
+            ? `${targetNames} gehängt — ${outcomeAfterLynch.label}`
+            : outcomeAfterLynch.label,
+      };
+    }
+
     const phaseSeq = nextSeq(withLynchLog);
     const phaseFact: GroundFact = {
       id: makeFactId(phaseSeq),
@@ -1954,9 +1984,6 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
       at: { day: at.day, stage: 'Nightfall' },
     };
     const withNightfallLog = [...withLynchLog, phaseFact];
-    const targetNames = targets
-      .map((id) => getPlayerDisplayName(afterLynch.evaluation.players, id))
-      .join(', ');
     const afterNightfall = recomputeStore({
       ...afterLynch,
       log: withNightfallLog,
@@ -1968,6 +1995,10 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
           : `Niemand gehängt → Abenddämmerung ${at.day}`,
     });
 
+    const outcomeAfterNightfall = detectGameOutcome(
+      afterNightfall.ir,
+      afterNightfall.evaluation,
+    );
     const nightfallRep = afterNightfall.evaluation.phaseReports.find(
       (r) => r.at.day === at.day && r.at.stage === 'Nightfall',
     );
@@ -1985,6 +2016,7 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
     const hasNightfallRole = hasNightfallRoleInGame(afterNightfall);
 
     if (
+      outcomeAfterNightfall === null &&
       !hasNightfallRole &&
       nightfallIsEmpty &&
       !hasVoteWinAlert &&

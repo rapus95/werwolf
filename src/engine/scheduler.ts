@@ -217,6 +217,35 @@ export function computePhasePrompts(
 
   let speculativeResultCache: EvaluationResult | null = null;
   const getPendingKills = (killSupertype: string, byHouse: boolean): readonly string[] => {
+    if (byHouse) {
+      const houses = new Set<string>();
+      for (const f of log) {
+        if (
+          f.kind !== 'ActionLogged' ||
+          f.at.day !== day ||
+          f.at.stage !== stage ||
+          f.skipped ||
+          f.targetIds.length === 0
+        ) {
+          continue;
+        }
+        for (const em of f.emits) {
+          if (em.kind !== 'effect' || !isSubtype(ir.types, em.effectType, killSupertype)) {
+            continue;
+          }
+          const effMode = ir.targetModes[em.effectType] ?? 'ByHouse';
+          if (effMode === 'ByHouse') {
+            houses.add(f.targetIds[0]!);
+          } else if (effMode === 'ByActorLocation') {
+            houses.add(playersById.get(f.actorId)?.inHouseId ?? f.actorId);
+          } else {
+            houses.add(playersById.get(f.targetIds[0]!)?.inHouseId ?? f.targetIds[0]!);
+          }
+        }
+      }
+      return Array.from(houses);
+    }
+
     if (speculativeResultCache === null) {
       speculativeResultCache = evaluateSpeculativeNight(log, ir);
     }
@@ -228,9 +257,6 @@ export function computePhasePrompts(
         p.deathCause !== undefined &&
         isSubtype(ir.types, p.deathCause, killSupertype),
     );
-    if (byHouse) {
-      return Array.from(new Set(victims.map((p) => p.inHouseId)));
-    }
     return victims.map((p) => p.playerId);
   };
 
@@ -408,7 +434,7 @@ export function computePhasePrompts(
           ? pendingByHouse
             ? `Wolfsopfer-Haus: ${victimLabels.join(', ')}`
             : `Vorläufiges Wolfsopfer: ${victimLabels.join(', ')}`
-          : 'Aktuell kein ungeschütztes Wolfsopfer.';
+          : 'Aktuell kein Wolfsopfer.';
     } else if (b.prompt.hint.kind === 'aura_inspect' && logged && logged.targetIds.length > 0) {
       const inspected = result.players.find((p) => p.playerId === logged.targetIds[0]);
       if (inspected?.lastInspection) {

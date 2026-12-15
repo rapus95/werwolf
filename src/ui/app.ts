@@ -1,4 +1,5 @@
 import type { SeerMode } from '../dsl/ir.ts';
+import { detectGameOutcome } from '../engine/outcome.ts';
 import {
   loadPersistedState,
   persistConfig,
@@ -592,6 +593,11 @@ export function mountApp(root: HTMLElement): void {
       } else {
         const isPlayView = state.activeView === 'play';
         const ttCtx = isPlayView ? getTimeTravelContext(state) : null;
+        const gameOutcome =
+          isPlayView && !ttCtx ? detectGameOutcome(state.ir, state.evaluation) : null;
+        if (gameOutcome && timerRunning) {
+          stopDayTimer();
+        }
 
         mainEl.innerHTML = `
           ${stepperHtml}
@@ -652,6 +658,16 @@ export function mountApp(root: HTMLElement): void {
                     { saveLog: false },
                   );
                 }
+                return;
+              }
+              if (gameOutcome) {
+                update(
+                  {
+                    ...state,
+                    inspectedPlayerId: state.inspectedPlayerId === playerId ? null : playerId,
+                  },
+                  { saveLog: false },
+                );
                 return;
               }
               if (state.inspectMode || state.inspectedPlayerId) {

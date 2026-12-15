@@ -1,6 +1,9 @@
 import type { CompiledProgram, RuleOutcomeSpec } from '../dsl/ir.ts';
 import { dispatchMethod, isSubtype } from '../engine/dispatch.ts';
+import { detectGameOutcome, detectSoleWinningFaction, type GameOutcome, type SoleWinner } from '../engine/outcome.ts';
 import type { PlayerRuntimeState } from '../engine/types.ts';
+
+export { detectGameOutcome, detectSoleWinningFaction, type GameOutcome, type SoleWinner };
 
 export type FactionCount = {
   readonly icon: string;
@@ -125,81 +128,6 @@ export function renderRoleInfoBox(ir: CompiledProgram, roleId: string): string {
       }
     </div>
   `;
-}
-
-export type SoleWinner = {
-  readonly icon: string;
-  readonly label: string;
-};
-
-type WinningParty = {
-  readonly key: string;
-  readonly icon: string;
-  readonly label: string;
-};
-
-function getPlayerWinningParty(ir: CompiledProgram, p: PlayerRuntimeState): WinningParty | null {
-  if (p.roles.length === 0) return null;
-  let soloRoleId: string | undefined;
-  const targetFactions: string[] = [];
-
-  for (const rId of p.roles) {
-    const def = ir.roles[rId];
-    if (!def) continue;
-    if (def.winsWith.kind === 'self') {
-      soloRoleId = soloRoleId ?? def.id;
-    } else {
-      targetFactions.push(def.winsWith.factionId);
-    }
-  }
-
-  if (soloRoleId) {
-    const def = ir.roles[soloRoleId]!;
-    return {
-      key: `solo:${p.playerId}`,
-      icon: def.icon,
-      label: `${def.name} gewinnt!`,
-    };
-  }
-
-  if (targetFactions.length === 0) return null;
-  const uniqueFactions = Array.from(new Set(targetFactions));
-  const chosen =
-    uniqueFactions.find((fId) => (ir.factions[fId]?.prompts.length ?? 0) > 0) ?? uniqueFactions[0]!;
-  const faction = ir.factions[chosen];
-  const factionLabel = faction?.label ?? chosen;
-  return {
-    key: `faction:${chosen}`,
-    icon: faction?.icon ?? '🏆',
-    label: factionLabel === 'Dorf' ? 'Dorf gewinnt!' : `${factionLabel} gewinnen!`,
-  };
-}
-
-export function detectSoleWinningFaction(
-  ir: CompiledProgram,
-  players: readonly PlayerRuntimeState[],
-): SoleWinner | null {
-  const living = players.filter((p) => p.alive);
-  if (living.length === 0 || living.some((p) => p.roles.length === 0)) return null;
-
-  if (living.length === 2 && living[0]!.loversWith.includes(living[1]!.playerId)) {
-    const pa = getPlayerWinningParty(ir, living[0]!);
-    const pb = getPlayerWinningParty(ir, living[1]!);
-    if (pa && pb && pa.key !== pb.key) {
-      return { icon: '💘', label: 'Liebespaar gewinnt!' };
-    }
-  }
-
-  const parties = living
-    .map((p) => getPlayerWinningParty(ir, p))
-    .filter((party): party is WinningParty => party !== null);
-  if (parties.length !== living.length) return null;
-
-  const uniqueKeys = new Set(parties.map((party) => party.key));
-  if (uniqueKeys.size !== 1) return null;
-
-  const sole = parties[0]!;
-  return { icon: sole.icon, label: sole.label };
 }
 
 export function computeAliveFactionSummary(

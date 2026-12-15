@@ -11,7 +11,7 @@ import {
 import { getTimeTravelContext } from '../store/timeline.ts';
 import {
   computeAliveFactionSummary,
-  detectSoleWinningFaction,
+  detectGameOutcome,
   renderRoleInfoBox,
 } from './roleInfo.ts';
 
@@ -939,43 +939,50 @@ export function renderActionBar(
       arr.findIndex((o) => o.playerId === w.playerId && o.message === w.message) === i,
   );
 
-  const soleWinner =
-    !ttCtx && (effPhase.day > 0 && (effPhase.stage !== 'Night' || effPhase.day > 1))
-      ? detectSoleWinningFaction(state.ir, effPlayers)
-      : null;
-  const showSoleWinner =
-    soleWinner !== null &&
-    !activeWinAlerts.some((w) => w.message.toLowerCase().includes(soleWinner.label.toLowerCase()));
+  const gameOutcome = !ttCtx ? detectGameOutcome(state.ir, effEval) : null;
+  const extraWinAlerts = gameOutcome
+    ? activeWinAlerts.filter(
+        (w) => !gameOutcome.label.toLowerCase().includes(w.message.toLowerCase()),
+      )
+    : activeWinAlerts;
+
+  const gameOutcomeHtml = gameOutcome
+    ? `<div class="win-banner ${gameOutcome.kind === 'draw' ? 'is-draw ' : ''}win-banner-row">
+         <div class="win-banner-text">
+           <div class="win-banner-title">${gameOutcome.kind === 'win' ? '🏆 ' : ''}${esc(gameOutcome.icon)} ${esc(gameOutcome.label)}</div>
+           ${gameOutcome.detail ? `<div class="win-banner-detail">${esc(gameOutcome.detail)}</div>` : ''}
+         </div>
+         <button type="button" class="btn btn-accent btn-sm" id="win-new-round-btn">🔁 Neue Runde</button>
+       </div>`
+    : '';
 
   const alertsHtml =
-    mergedAnnouncements.length > 0 || activeWinAlerts.length > 0 || showSoleWinner
+    mergedAnnouncements.length > 0 || extraWinAlerts.length > 0 || Boolean(gameOutcome)
       ? `<div class="stage-alerts-bar">
            ${mergedAnnouncements.map((a) => `<div class="dm-hint">📣 ${esc(a)}</div>`).join('')}
-           ${activeWinAlerts.map((w) => `<div class="win-banner">🏆 ${esc(w.message)}</div>`).join('')}
-           ${
-             showSoleWinner && soleWinner
-               ? `<div class="win-banner win-banner-row">
-                    <span>🏆 ${esc(soleWinner.icon)} ${esc(soleWinner.label)}</span>
-                    <button type="button" class="btn btn-accent btn-sm" id="win-new-round-btn">🔁 Neue Runde</button>
-                  </div>`
-               : ''
-           }
+           ${extraWinAlerts.map((w) => `<div class="win-banner">🏆 ${esc(w.message)}</div>`).join('')}
+           ${gameOutcomeHtml}
          </div>`
       : '';
 
   const factions = computeAliveFactionSummary(state.ir, effPlayers);
   const advanceBlocked =
     Boolean(ttCtx) ||
+    Boolean(gameOutcome) ||
     state.evaluation.reactivePrompts.length > 0 ||
     (currentPhase.stage === 'Night' && openPromptsCount > 0);
   const showDirectVoteBtn =
-    !ttCtx && currentPhase.stage === 'Dawn' && !hasMandatoryDayPrompts && !advanceBlocked;
+    !ttCtx &&
+    !gameOutcome &&
+    currentPhase.stage === 'Dawn' &&
+    !hasMandatoryDayPrompts &&
+    !advanceBlocked;
   const isEvaluationStage =
     !ttCtx && (currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall');
 
   const dt = cb.dayTimer;
   const dayTimerHtml =
-    !ttCtx && currentPhase.stage === 'Day'
+    !ttCtx && !gameOutcome && currentPhase.stage === 'Day'
       ? `<div class="day-timer-bar">
            <div class="day-timer-main">
              ${
@@ -1052,7 +1059,7 @@ export function renderActionBar(
         <button type="button" class="btn btn-ghost btn-sm" id="undo-btn" ${state.log.length === 0 ? 'disabled' : ''}>↩ Undo</button>
       </div>
 
-      ${isEvaluationStage ? `${alertsHtml}${activePromptHtml}${advanceHtml}` : `${dayTimerHtml}${activePromptHtml}${advanceHtml}${alertsHtml}`}
+      ${isEvaluationStage || Boolean(gameOutcome) ? `${alertsHtml}${activePromptHtml}${advanceHtml}` : `${dayTimerHtml}${activePromptHtml}${advanceHtml}${alertsHtml}`}
     </div>
   `;
 

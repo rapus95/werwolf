@@ -1265,6 +1265,7 @@ export function executeStratum4DeathsAndCascades(
             by: `${cDef.kind} (${cDef.roleId})`,
             nodeId: survId,
           });
+          if (claim.dueStage === 'Nightfall') player.bittenPending = false;
           blocked = true;
           break;
         }
@@ -1437,5 +1438,19 @@ export function executeStratum4DeathsAndCascades(
     }
 
     wave = nextWave;
+  }
+
+  // Prune reactive prompts that no longer have any living targets (e.g., mutual death leaves 0 alive)
+  for (let i = reactivePromptsOut.length - 1; i >= 0; i -= 1) {
+    const rp = reactivePromptsOut[i]!;
+    const filteredTargets = Array.from(db.playersMap.values())
+      .sort((a, b) => a.seatIndex - b.seatIndex)
+      .filter((cand) => cand.alive && cand.playerId !== rp.actorId)
+      .map((cand) => cand.playerId);
+    if (filteredTargets.length === 0) {
+      reactivePromptsOut.splice(i, 1);
+    } else {
+      reactivePromptsOut[i] = { ...rp, allowedTargetIds: filteredTargets };
+    }
   }
 }

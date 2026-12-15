@@ -1,6 +1,7 @@
 import { getAuraStructForPlayer, resolveInspectionOutcome } from '../engine/datalog.ts';
 import { dispatchMethod } from '../engine/dispatch.ts';
 import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
+import { detectGameOutcome } from '../engine/outcome.ts';
 import type {
   EvaluationResult,
   NightEdge,
@@ -137,7 +138,9 @@ export function renderCircleSvg(
     ? getCausalSpotlightForPlayer(activeEval, state.inspectedPlayerId)
     : null;
 
-  const isLiveVote = !isTimeTravel && !activePrompt && currentPhase.stage === 'Vote';
+  const gameOutcome =
+    !isSetupView && !isTimeTravel ? detectGameOutcome(state.ir, activeEval) : null;
+  const isLiveVote = !isTimeTravel && !gameOutcome && !activePrompt && currentPhase.stage === 'Vote';
   const allowedTargets =
     preview?.allowedTargetIds ??
     activePrompt?.allowedTargetIds ??
@@ -176,7 +179,7 @@ export function renderCircleSvg(
               .find((r) => r.at.day === currentPhase.day && r.at.stage === 'Nightfall') ?? null
           );
         }
-        if (isTimeTravel && currentPhase.stage === 'Vote') {
+        if ((isTimeTravel || Boolean(gameOutcome)) && currentPhase.stage === 'Vote') {
           return (
             [...activeEval.phaseReports]
               .reverse()
@@ -342,19 +345,21 @@ export function renderCircleSvg(
     ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
     : isTimeTravel
       ? '⏪ Vorschau'
-      : state.inspectMode
-        ? '🔍 Prüf-Modus'
-        : hasMoveEmit || hasPullEmit
-          ? hasMoveEmit
-            ? '✋ Auf Ziel ziehen'
-            : '✋ Mitnehmen / Ziehen'
-          : activeHudLabel
-            ? activeHudLabel
-            : currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall'
-              ? freshDeathByPlayer.size > 0
-                ? `💀 ${freshDeathByPlayer.size} gestorben`
-                : '✓ Niemand gestorben'
-              : `${aliveCount}/${count} lebend`;
+      : gameOutcome
+        ? `${gameOutcome.kind === 'win' ? '🏆 ' : ''}${gameOutcome.icon} ${gameOutcome.label}`
+        : state.inspectMode
+          ? '🔍 Prüf-Modus'
+          : hasMoveEmit || hasPullEmit
+            ? hasMoveEmit
+              ? '✋ Auf Ziel ziehen'
+              : '✋ Mitnehmen / Ziehen'
+            : activeHudLabel
+              ? activeHudLabel
+              : currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall'
+                ? freshDeathByPlayer.size > 0
+                  ? `💀 ${freshDeathByPlayer.size} gestorben`
+                  : '✓ Niemand gestorben'
+                : `${aliveCount}/${count} lebend`;
 
   const miniR = count <= 10 ? 12.5 : 10.5;
   const packBadgeR = 13.5;
@@ -814,14 +819,20 @@ export function renderCircleSvg(
 
   const showCircleGuide = !state.roomLayout.customPositioned;
   const showInspectToggle =
-    !isSeatEdit && !isTimeTravel && (Boolean(activePrompt) || currentPhase.stage === 'Vote');
+    !isSeatEdit &&
+    !isTimeTravel &&
+    !gameOutcome &&
+    (Boolean(activePrompt) || currentPhase.stage === 'Vote');
   const inspectToggleMarkup = showInspectToggle
     ? `<g class="room-mode-toggle" data-toggle-inspect-mode="true" transform="translate(426, 20)" style="cursor: pointer;">
          <rect x="0" y="0" width="94" height="26" rx="8" fill="${state.inspectMode ? '#0c4a6e' : '#0f172a'}" fill-opacity="0.94" stroke="${state.inspectMode ? '#38bdf8' : '#475569'}" stroke-width="1.2" />
          <text x="47" y="16.5" text-anchor="middle" fill="${state.inspectMode ? '#e0f2fe' : '#cbd5e1'}" font-size="10.5" font-weight="700">${state.inspectMode ? '🔍 Prüfen' : '🎯 Wählen'}</text>
        </g>`
     : '';
-  const hudWidth = Math.min(340, Math.max(152, Math.round(centerSub.length * 6.8 + 24)));
+  const hudWidth = Math.min(
+    showInspectToggle ? 340 : 480,
+    Math.max(152, Math.round(centerSub.length * 6.8 + 24)),
+  );
   const hudPillMarkup = !isSeatEdit
     ? `<g class="room-hud" transform="translate(20, 20)" style="pointer-events: none;">
          <rect x="0" y="0" width="${hudWidth}" height="26" rx="8" fill="#0f172a" fill-opacity="0.92" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="1" />
@@ -850,7 +861,7 @@ export function renderCircleSvg(
     ${inspectToggleMarkup}`;
 
   const svgOverlayActionsMarkup = (() => {
-    if (isSeatEdit || isTimeTravel || state.inspectMode) return '';
+    if (isSeatEdit || isTimeTravel || Boolean(gameOutcome) || state.inspectMode) return '';
     const btns: string[] = [];
     if (activePrompt && (activePrompt.isDeadBluff || activePrompt.isRevealOnly)) {
       btns.push(`

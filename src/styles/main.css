@@ -521,12 +521,38 @@ select {
   font-weight: 600;
 }
 
+.win-banner.is-draw {
+  background: rgba(185, 28, 28, 0.24);
+  border-color: #f87171;
+  color: #fecaca;
+}
+
 .win-banner-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.win-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.win-banner-title {
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.win-banner-detail {
+  font-size: 0.78rem;
+  font-weight: 500;
+  opacity: 0.9;
+  line-height: 1.25;
 }
 
 /* Provenance Drawer */

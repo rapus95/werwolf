@@ -1150,4 +1150,93 @@ wake_order {
     expect(resB.players.find((p) => p.playerId === 'Worker')?.alive).toBe(true);
     expect(resB.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('WächterOpfer');
   });
+
+  it('20. Hexe sees attacked house even when Dorfmatratze is away, Guard protects it, or Vampir is immune (and NOT empty otherwise)', () => {
+    const moveSelf: EmitSpec = { kind: 'move', subject: 'self' };
+
+    // 20a: Dorfmatratze D visits B, Wolves attack D (empty house) -> Hexe sees Haus D!
+    const emptyLog = setupBasePlayers({
+      D: ['Dorfmatratze'],
+      B: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+      Hexe: ['Hexe'],
+    });
+    addPhase(emptyLog, 1, 'Night');
+    addAction(emptyLog, 1, 'Night', 'visit_house', 'D', [moveSelf], ['B']);
+    addAction(emptyLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['D']);
+
+    const emptyPrompts = computePhasePrompts(emptyLog, ir, evaluateLog(emptyLog, ir));
+    const witchEmpty = emptyPrompts.find((p) => p.promptId === 'witch_heal')!;
+    expect(witchEmpty.allowedTargetIds).toEqual(['D']);
+    expect(witchEmpty.speculativeVictims).toEqual(['D']);
+    expect(witchEmpty.dmHintText).toBe('Wolfsopfer-Haus: Haus D');
+
+    // 20b: Dorfmatratze D visits V (Vampir), Wolves attack V (immune + D survives in Dawn unless Nightfall) -> Hexe sees Haus V, NOT D!
+    const vampLog = setupBasePlayers({
+      D: ['Dorfmatratze'],
+      V: ['Vampir'],
+      Lukas: ['Werwolf'],
+      Hexe: ['Hexe'],
+    });
+    addPhase(vampLog, 1, 'Night');
+    addAction(vampLog, 1, 'Night', 'visit_house', 'D', [moveSelf], ['V']);
+    addAction(vampLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['V']);
+
+    const vampPrompts = computePhasePrompts(vampLog, ir, evaluateLog(vampLog, ir));
+    const witchVamp = vampPrompts.find((p) => p.promptId === 'witch_heal')!;
+    expect(witchVamp.allowedTargetIds).toEqual(['V']);
+    expect(witchVamp.speculativeVictims).toEqual(['V']);
+    expect(witchVamp.dmHintText).toBe('Wolfsopfer-Haus: Haus V');
+
+    // 20c: Guard protects A, Wolves attack A -> Hexe still sees Haus A!
+    const guardLog = setupBasePlayers({
+      G: ['Guard'],
+      A: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+      Hexe: ['Hexe'],
+    });
+    addPhase(guardLog, 1, 'Night');
+    addAction(
+      guardLog,
+      1,
+      'Night',
+      'guard_protect',
+      'G',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['A'],
+    );
+    addAction(guardLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['A']);
+
+    const guardPrompts = computePhasePrompts(guardLog, ir, evaluateLog(guardLog, ir));
+    const witchGuard = guardPrompts.find((p) => p.promptId === 'witch_heal')!;
+    expect(witchGuard.allowedTargetIds).toEqual(['A']);
+    expect(witchGuard.speculativeVictims).toEqual(['A']);
+    expect(witchGuard.dmHintText).toBe('Wolfsopfer-Haus: Haus A');
+
+    // 20d: Wolves skip -> Hexe sees empty pending list and 'Aktuell kein Wolfsopfer.'
+    const skipLog = setupBasePlayers({
+      A: ['Dorfbewohner'],
+      Lukas: ['Werwolf'],
+      Hexe: ['Hexe'],
+    });
+    addPhase(skipLog, 1, 'Night');
+    skipLog.push({
+      id: `f_${skipLog.length + 1}`,
+      seq: skipLog.length + 1,
+      kind: 'ActionLogged',
+      at: { day: 1, stage: 'Night' },
+      promptId: 'pack_hunt',
+      actorId: 'Lukas',
+      emits: [eff('Wolfsbiss')],
+      effectType: 'Wolfsbiss',
+      targetIds: [],
+      skipped: true,
+    });
+
+    const skipPrompts = computePhasePrompts(skipLog, ir, evaluateLog(skipLog, ir));
+    const witchSkip = skipPrompts.find((p) => p.promptId === 'witch_heal')!;
+    expect(witchSkip.allowedTargetIds).toEqual([]);
+    expect(witchSkip.speculativeVictims).toEqual([]);
+    expect(witchSkip.dmHintText).toBe('Aktuell kein Wolfsopfer.');
+  });
 });

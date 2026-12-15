@@ -59,7 +59,7 @@ import {
   buildTimelineNodes,
   getTimeTravelContext,
 } from '../src/store/timeline.ts';
-import { detectSoleWinningFaction } from '../src/ui/roleInfo.ts';
+import { detectGameOutcome, detectSoleWinningFaction } from '../src/ui/roleInfo.ts';
 
 describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () => {
   it('pre-populates all 15 roles at 0x in canonical order, supports swipe +1/-1 and 0x-on-0x Kombi-merge', () => {
@@ -158,6 +158,8 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     s = assignRole(s, 'P', 'Prinz');
     s = addPlayer(s, 'A');
     s = assignRole(s, 'A', 'Dorfbewohner');
+    s = addPlayer(s, 'W');
+    s = assignRole(s, 'W', 'Werwolf');
 
     s = startGame(s);
     s = selectPrompt(s, 'give_drugs:Dealer');
@@ -841,18 +843,19 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     vs = commitLynchVotes(vs, []); // Still stops in Nightfall 1 even with 0 deaths!
     expect(vs.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
 
-    // Separate check 2: Without Nightfall role in play, even a real Lynch skips empty Nightfall straight to Night 2
+    // Separate check 2: Without Nightfall role in play, even a real Lynch skips empty Nightfall straight to Night 2 (while >=2 parties survive)
     let noVamp = createInitialStore();
-    for (const n of ['W', 'A', 'B']) noVamp = addPlayer(noVamp, n);
+    for (const n of ['W', 'A', 'B', 'C']) noVamp = addPlayer(noVamp, n);
     noVamp = assignRole(noVamp, 'W', 'Werwolf');
     noVamp = assignRole(noVamp, 'A', 'Dorfbewohner');
     noVamp = assignRole(noVamp, 'B', 'Dorfbewohner');
+    noVamp = assignRole(noVamp, 'C', 'Dorfbewohner');
     expect(hasNightfallRoleInGame(noVamp)).toBe(false);
     noVamp = startGame(noVamp);
     noVamp = selectOrAutoCommitTarget(noVamp, 'A'); // Wolfsbiss -> Dawn 1
     noVamp = advancePhase(noVamp); // Day 1
     noVamp = advancePhase(noVamp); // Vote 1
-    noVamp = commitLynchVotes(noVamp, ['B']); // No Vampire -> skips empty Nightfall -> Night 2!
+    noVamp = commitLynchVotes(noVamp, ['B']); // No Vampire, W & C still alive -> skips empty Nightfall -> Night 2!
     expect(noVamp.evaluation.currentPhase).toEqual({ day: 2, stage: 'Night' });
     expect(noVamp.evaluation.players.find((p) => p.playerId === 'B')?.alive).toBe(false);
   });
@@ -931,5 +934,138 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     // Switch mode dynamically to 'aura' -> even drugged scan is pure Aura!
     s = setSeerMode(s, 'aura');
     expect(s.ir.ambiguities).toEqual([]);
+  });
+
+  it('handles delayed Vampirbiss Nightfall short victory, all-dead Draw, reactive empty pruning & clean Game-Over stop with Undo', () => {
+    // 1. Delayed Vampirbiss killing the last survivor at Nightfall -> short victory for Dorf + stays at Nightfall 1 + Undo works
+    let vs2 = createInitialStore();
+    for (const n of ['Vamp', 'Dorfi']) vs2 = addPlayer(vs2, n);
+    vs2 = assignRole(vs2, 'Vamp', 'Vampir');
+    vs2 = assignRole(vs2, 'Dorfi', 'Dorfbewohner');
+    vs2 = startGame(vs2);
+    vs2 = selectOrAutoCommitTarget(vs2, 'Dorfi'); // Vampirbiss -> Dawn 1
+    vs2 = advancePhase(vs2); // Day 1
+    vs2 = advancePhase(vs2); // Vote 1
+    vs2 = commitLynchVotes(vs2, ['Vamp']); // Evaluates Nightfall 1 -> Dorfi dies at Nightfall 1 -> 0 alive!
+
+    expect(vs2.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
+    expect(vs2.evaluation.players.every((p) => !p.alive)).toBe(true);
+    const nfOutcome = detectGameOutcome(vs2.ir, vs2.evaluation);
+    expect(nfOutcome?.kind).toBe('win');
+    expect(nfOutcome?.label).toBe('Dorf gewinnt!');
+    expect(nfOutcome?.isShortVictory).toBe(true);
+    expect(vs2.scheduledPrompts).toEqual([]);
+
+    // advancePhase is blocked at Game Over, while undoLastFact cleanly rewinds!
+    const blockedNext = advancePhase(vs2);
+    expect(blockedNext.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
+    const afterUndo = undoLastFact(vs2);
+    expect(afterUndo.evaluation.currentPhase.stage).not.toBe('Nightfall');
+
+    // 2. Vampir dies at Dawn 1 while sole living Dorfi is already bittenPending -> immediate Dawn short victory
+    let dawnOnlyDorfi = createInitialStore();
+    for (const n of ['Vamp', 'Hexe', 'Dorfi']) dawnOnlyDorfi = addPlayer(dawnOnlyDorfi, n);
+    dawnOnlyDorfi = assignRole(dawnOnlyDorfi, 'Vamp', 'Vampir');
+    dawnOnlyDorfi = assignRole(dawnOnlyDorfi, 'Hexe', 'Hexe');
+    dawnOnlyDorfi = assignRole(dawnOnlyDorfi, 'Hexe', 'Amor');
+    dawnOnlyDorfi = assignRole(dawnOnlyDorfi, 'Dorfi', 'Dorfbewohner');
+    dawnOnlyDorfi = startGame(dawnOnlyDorfi);
+    dawnOnlyDorfi = selectOrAutoCommitTarget(dawnOnlyDorfi, 'Vamp');
+    dawnOnlyDorfi = selectOrAutoCommitTarget(dawnOnlyDorfi, 'Hexe'); // Amor links Vamp <-> Hexe
+    dawnOnlyDorfi = selectOrAutoCommitTarget(dawnOnlyDorfi, 'Dorfi'); // Vampirbiss -> Dorfi
+    dawnOnlyDorfi = skipCurrentPrompt(dawnOnlyDorfi); // Hexe heal skip
+    dawnOnlyDorfi = selectOrAutoCommitTarget(dawnOnlyDorfi, 'Vamp'); // Hexe poisons Vamp -> Dawn 1 kills Vamp AND Hexe (lover)!
+    expect(dawnOnlyDorfi.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(dawnOnlyDorfi.evaluation.players.filter((p) => p.alive).map((p) => p.playerId)).toEqual(['Dorfi']);
+    const dawnOutcome = detectGameOutcome(dawnOnlyDorfi.ir, dawnOnlyDorfi.evaluation);
+    expect(dawnOutcome?.kind).toBe('win');
+    expect(dawnOutcome?.label).toBe('Dorf gewinnt!');
+    expect(dawnOutcome?.isShortVictory).toBe(true);
+
+    // 3. Simultaneous all-dead at Dawn 1 (Wolf + Hexe kill each other) -> Draw + no dead bluff prompts + stop
+    let mutualDraw = createInitialStore();
+    for (const n of ['Wolf', 'Hexe']) mutualDraw = addPlayer(mutualDraw, n);
+    mutualDraw = assignRole(mutualDraw, 'Wolf', 'Werwolf');
+    mutualDraw = assignRole(mutualDraw, 'Hexe', 'Hexe');
+    mutualDraw = startGame(mutualDraw);
+    mutualDraw = selectOrAutoCommitTarget(mutualDraw, 'Hexe'); // Wolf attacks Hexe
+    mutualDraw = skipCurrentPrompt(mutualDraw); // Hexe heal skip
+    mutualDraw = selectOrAutoCommitTarget(mutualDraw, 'Wolf'); // Hexe poisons Wolf -> Dawn 1 (0 alive)
+    expect(mutualDraw.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(mutualDraw.evaluation.players.every((p) => !p.alive)).toBe(true);
+    const drawOutcome = detectGameOutcome(mutualDraw.ir, mutualDraw.evaluation);
+    expect(drawOutcome).toEqual({
+      kind: 'draw',
+      icon: '💀',
+      label: 'Unentschieden — Alle sind gestorben!',
+    });
+    expect(advancePhase(mutualDraw).evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(mutualDraw.scheduledPrompts).toEqual([]);
+
+    // 4. Jäger dying with 0 remaining targets emits 0 reactive prompts & yields Draw cleanly
+    let hunterDraw = createInitialStore();
+    for (const n of ['Hunter', 'Wolf']) hunterDraw = addPlayer(hunterDraw, n);
+    hunterDraw = assignRole(hunterDraw, 'Hunter', 'Jäger');
+    hunterDraw = assignRole(hunterDraw, 'Wolf', 'Werwolf');
+    hunterDraw = startGame(hunterDraw);
+    hunterDraw = selectOrAutoCommitTarget(hunterDraw, 'Hunter'); // Wolf kills Hunter
+    expect(getActivePrompt(hunterDraw)?.promptId).toBe('reveal_Jäger');
+    hunterDraw = commitCurrentPrompt(hunterDraw); // Reveal Jäger -> auto-advances to Dawn 1
+    expect(hunterDraw.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(hunterDraw.evaluation.reactivePrompts.length).toBe(1);
+    hunterDraw = selectOrAutoCommitTarget(hunterDraw, 'Wolf'); // Jäger shoots Wolf -> 0 alive!
+    expect(hunterDraw.evaluation.reactivePrompts.length).toBe(0);
+    expect(hunterDraw.evaluation.players.every((p) => !p.alive)).toBe(true);
+    expect(detectGameOutcome(hunterDraw.ir, hunterDraw.evaluation)?.kind).toBe('draw');
+    expect(advancePhase(hunterDraw).evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+
+    // 4b. Simultaneous death leaves 0 targets for Jäger -> reactivePrompt pruned immediately
+    let zeroTargetHunter = createInitialStore();
+    for (const n of ['Hunter', 'Wolf', 'Hexe']) zeroTargetHunter = addPlayer(zeroTargetHunter, n);
+    zeroTargetHunter = assignRole(zeroTargetHunter, 'Hunter', 'Jäger');
+    zeroTargetHunter = assignRole(zeroTargetHunter, 'Wolf', 'Werwolf');
+    zeroTargetHunter = assignRole(zeroTargetHunter, 'Hexe', 'Hexe');
+    zeroTargetHunter = assignRole(zeroTargetHunter, 'Hexe', 'Amor');
+    zeroTargetHunter = startGame(zeroTargetHunter);
+    zeroTargetHunter = selectOrAutoCommitTarget(zeroTargetHunter, 'Hunter');
+    zeroTargetHunter = selectOrAutoCommitTarget(zeroTargetHunter, 'Hexe'); // Amor links Hunter <-> Hexe
+    zeroTargetHunter = selectOrAutoCommitTarget(zeroTargetHunter, 'Hunter'); // Wolf bites Hunter
+    zeroTargetHunter = skipCurrentPrompt(zeroTargetHunter); // Hexe heal skip
+    zeroTargetHunter = selectOrAutoCommitTarget(zeroTargetHunter, 'Wolf'); // Hexe poisons Wolf
+    zeroTargetHunter = commitCurrentPrompt(zeroTargetHunter); // reveal_Jäger -> Dawn 1: all 3 die!
+    expect(zeroTargetHunter.evaluation.players.every((p) => !p.alive)).toBe(true);
+    expect(zeroTargetHunter.evaluation.reactivePrompts.length).toBe(0);
+    expect(detectGameOutcome(zeroTargetHunter.ir, zeroTargetHunter.evaluation)?.kind).toBe('draw');
+
+    // 5. Sole-faction lynch win & Gerber lynch win stay on Vote 1 (do NOT advance into Night 2!)
+    let voteWin = createInitialStore();
+    for (const n of ['Wolf', 'Dorfi']) voteWin = addPlayer(voteWin, n);
+    voteWin = assignRole(voteWin, 'Wolf', 'Werwolf');
+    voteWin = assignRole(voteWin, 'Dorfi', 'Dorfbewohner');
+    voteWin = startGame(voteWin);
+    voteWin = skipCurrentPrompt(voteWin); // Wolf skips -> Dawn 1
+    voteWin = advancePhase(voteWin); // Day 1
+    voteWin = advancePhase(voteWin); // Vote 1
+    voteWin = commitLynchVotes(voteWin, ['Wolf']);
+    expect(voteWin.evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+    expect(detectGameOutcome(voteWin.ir, voteWin.evaluation)?.label).toBe('Dorf gewinnt!');
+    expect(advancePhase(voteWin).evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+
+    let gerberWin = createInitialStore();
+    for (const n of ['Gerber', 'Wolf', 'Dorfi']) gerberWin = addPlayer(gerberWin, n);
+    gerberWin = assignRole(gerberWin, 'Gerber', 'Gerber');
+    gerberWin = assignRole(gerberWin, 'Wolf', 'Werwolf');
+    gerberWin = assignRole(gerberWin, 'Dorfi', 'Dorfbewohner');
+    gerberWin = startGame(gerberWin);
+    gerberWin = skipCurrentPrompt(gerberWin); // Wolf skips
+    gerberWin = commitCurrentPrompt(gerberWin); // reveal_Gerber -> Dawn 1
+    expect(gerberWin.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    gerberWin = advancePhase(gerberWin); // Day 1
+    gerberWin = advancePhase(gerberWin); // Vote 1
+    gerberWin = commitLynchVotes(gerberWin, ['Gerber']);
+    expect(gerberWin.evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+    expect(detectGameOutcome(gerberWin.ir, gerberWin.evaluation)?.kind).toBe('win');
+    expect(detectGameOutcome(gerberWin.ir, gerberWin.evaluation)?.label).toContain('Gerber');
+    expect(advancePhase(gerberWin).evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
   });
 });
