@@ -330,12 +330,19 @@ export function buildNightEdge(
 
   let subjectPlayerId: string | undefined;
   let pullAnchorHouseId: string | undefined;
+  let effectiveTargetIds: readonly string[] = f.targetIds;
   for (const em of f.emits) {
     if (em.kind === 'move') {
-      subjectPlayerId =
-        em.subject === 'self'
-          ? f.actorId
-          : getLivingRelationTargets(db, em.subject.rel, f.actorId)[0];
+      if (em.subject === 'self') {
+        subjectPlayerId = f.actorId;
+      } else if (em.subject === 'target') {
+        if (f.targetIds.length >= 2) {
+          subjectPlayerId = f.targetIds[0];
+          effectiveTargetIds = [f.targetIds[1]!];
+        }
+      } else {
+        subjectPlayerId = getLivingRelationTargets(db, em.subject.rel, f.actorId)[0];
+      }
     } else if (em.kind === 'pull') {
       if (em.anchor === 'self') {
         pullAnchorHouseId = findHouseOfPlayer(occupancy, f.actorId) ?? f.actorId;
@@ -352,7 +359,7 @@ export function buildNightEdge(
     id: `edge_${f.id}`,
     at: f.at,
     fromPlayerId: f.actorId,
-    toTargetIds: f.targetIds,
+    toTargetIds: effectiveTargetIds,
     effectType: f.effectType,
     targetMode: firstEffect ? (ir.targetModes[firstEffect.effectType] ?? 'ByHouse') : 'ByPlayer',
     category: classifyEmitCategory(f.emits, ir),
@@ -370,7 +377,7 @@ export function formatEmitsSummary(emits: readonly EmitSpec[]): string {
     .map((e) => {
       if (e.kind === 'effect') return e.effectType;
       if (e.kind === 'move') {
-        const sub = e.subject === 'self' ? 'self' : e.subject.rel;
+        const sub = e.subject === 'self' ? 'self' : e.subject === 'target' ? 'target' : e.subject.rel;
         return e.toLocation ? `Move(${sub}, location)` : `Move(${sub})`;
       }
       if (e.kind === 'pull') {
@@ -508,14 +515,18 @@ export function computeNightPositions(
     if (f.skipped || f.targetIds.length === 0) continue;
     for (const em of f.emits) {
       if (em.kind !== 'move' || em.toLocation) continue;
+      if (em.subject === 'target' && f.targetIds.length < 2) continue;
       const isForced = em.subject !== 'self';
-      const subjectId = isForced
-        ? getLivingRelationTargets(db, em.subject.rel, f.actorId)[0]
-        : f.actorId;
+      const subjectId =
+        em.subject === 'self'
+          ? f.actorId
+          : em.subject === 'target'
+            ? f.targetIds[0]
+            : getLivingRelationTargets(db, em.subject.rel, f.actorId)[0];
       if (!subjectId) continue;
 
       const subject = db.playersMap.get(subjectId);
-      const targetHouseId = f.targetIds[0]!;
+      const targetHouseId = em.subject === 'target' ? f.targetIds[1]! : f.targetIds[0]!;
       if (!subject || !subject.alive) continue;
 
       const existing = winningMoveBySubject.get(subjectId);
@@ -571,15 +582,19 @@ export function computeNightPositions(
     if (f.skipped || f.targetIds.length === 0) continue;
     for (const em of f.emits) {
       if (em.kind !== 'move' || !em.toLocation) continue;
+      if (em.subject === 'target' && f.targetIds.length < 2) continue;
       const isForced = em.subject !== 'self';
-      const subjectId = isForced
-        ? getLivingRelationTargets(db, em.subject.rel, f.actorId)[0]
-        : f.actorId;
+      const subjectId =
+        em.subject === 'self'
+          ? f.actorId
+          : em.subject === 'target'
+            ? f.targetIds[0]
+            : getLivingRelationTargets(db, em.subject.rel, f.actorId)[0];
       if (!subjectId) continue;
       if (!isForced && forcedMoveSubjects.has(subjectId)) continue;
 
       const subject = db.playersMap.get(subjectId);
-      const rawTargetId = f.targetIds[0]!;
+      const rawTargetId = em.subject === 'target' ? f.targetIds[1]! : f.targetIds[0]!;
       if (!subject || !subject.alive) continue;
 
       const destHouseId = findHouseOfPlayer(occ, rawTargetId) ?? rawTargetId;

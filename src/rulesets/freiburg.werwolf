@@ -51,10 +51,9 @@ rule on_drug(Dorfmatratze) => Action {
 rule on_drug(Inquisitor) => GrantPhaseMod(VoteQuota, 2, "Inquisitor auf Drogen: morgen müssen 2 Personen gehängt werden")
 
 rule on_drug(Zuhälter) => Action {
-  label: "Zuhälter (auf Drogen): holt eine Person persönlich zur Designierten"
-  guard: has_living(worker)
-  select: 0..1 from alive where !rel(worker)
-  emit: [Pull(worker, player)]
+  label: "Zuhälter (auf Drogen): schickt eine Person in ein beliebiges Haus"
+  select: 2..2 from alive
+  emit: [Move(target)]
 }
 
 rule on_drug(Guard) => GrantDefense(GuardExtraLeben, "Guard auf Drogen: überlebt nächsten Angriff in seiner Guardian-Rolle")

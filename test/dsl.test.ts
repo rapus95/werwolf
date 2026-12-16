@@ -88,6 +88,14 @@ describe('.werwolf DSL UTF-8 Lexer, Parser & Compiler', () => {
       { kind: 'effect', effectType: 'InquisitorLinse' },
       { kind: 'effect', effectType: 'InquisitorBrand' },
     ]);
+    const pimpDrugRule = program.rules.find(
+      (r) => r.fn === 'on_drug' && r.argTypes[0] === 'Zuhälter' && r.layer === 'freiburg',
+    );
+    expect(pimpDrugRule?.outcome.kind).toBe('Action');
+    if (pimpDrugRule?.outcome.kind === 'Action') {
+      expect(pimpDrugRule.outcome.action.select).toEqual({ min: 2, max: 2, pool: 'alive' });
+      expect(pimpDrugRule.outcome.action.emits).toEqual([{ kind: 'move', subject: 'target' }]);
+    }
     expect(program.targetModes['GuardSchutz']).toBe('ByActorLocation');
     expect(program.targetModes['SeherLinse']).toBe('ByPlayer');
     expect(program.wakeOrder).toEqual({

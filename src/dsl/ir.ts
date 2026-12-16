@@ -78,7 +78,7 @@ export type EmitSpec =
   | { readonly kind: 'effect'; readonly effectType: string }
   | {
       readonly kind: 'move';
-      readonly subject: 'self' | { readonly rel: string };
+      readonly subject: 'self' | 'target' | { readonly rel: string };
       readonly toLocation?: boolean;
     }
   | {

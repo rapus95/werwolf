@@ -719,6 +719,7 @@ export function getCausalSpotlightForPlayer(
       const edge = result.edges.find((e) => e.id === edgeId);
       if (edge) {
         playerIds.add(edge.fromPlayerId);
+        if (edge.subjectPlayerId) playerIds.add(edge.subjectPlayerId);
         edge.toTargetIds.forEach((tid) => playerIds.add(tid));
       }
     }

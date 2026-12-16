@@ -11,6 +11,7 @@ import {
   clearSeats,
   commitCurrentPrompt,
   commitLynchVotes,
+  commitSpatialDrop,
   computeGroupSeatWorldPositions,
   createInitialStore,
   decrementDeckSlot,
@@ -1256,5 +1257,60 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(packPrompt.allowedTargetIds).toEqual(['seat_2', 'seat_3']);
     expect(packPrompt.allowedTargetIds).not.toContain('seat_4');
     expect(packPrompt.allowedTargetIds).not.toContain('seat_5');
+  });
+
+  it('supports drugged Zuhälter Move(target) via 2-tap auto-commit, 1-gesture drag-drop D -> E, and timeline arrow label', () => {
+    const setupBase = () => {
+      let s = createInitialStore();
+      for (const n of ['Dealer', 'Zoe', 'Worker', 'HostB', 'GuestD', 'HostE', 'Wolf']) {
+        s = addPlayer(s, n);
+      }
+      s = assignRole(s, 'Dealer', 'Drogendealer');
+      s = assignRole(s, 'Zoe', 'Zuhälter');
+      s = assignRole(s, 'Worker', 'Dorfbewohner');
+      s = assignRole(s, 'HostB', 'Dorfbewohner');
+      s = assignRole(s, 'GuestD', 'Dorfbewohner');
+      s = assignRole(s, 'HostE', 'Dorfbewohner');
+      s = assignRole(s, 'Wolf', 'Werwolf');
+      s = startGame(s);
+      s = selectOrAutoCommitTarget(s, 'Zoe'); // give_drugs -> Zoe
+      s = selectOrAutoCommitTarget(s, 'Worker'); // pimp_designate -> Worker
+      s = selectOrAutoCommitTarget(s, 'HostB'); // pimp_move -> Worker to HostB
+      s = selectOrAutoCommitTarget(s, 'HostB'); // pack_hunt -> HostB
+      return s;
+    };
+
+    // 1. 2-tap flow: tap GuestD (1/2) -> tap HostE (2/2 auto-commits!)
+    let twoTap = setupBase();
+    const drugPrompt = getActivePrompt(twoTap)!;
+    expect(drugPrompt.promptId).toBe('on_drug:Zuhälter:1');
+    expect(drugPrompt.prompt.select).toEqual({ min: 2, max: 2, pool: 'alive' });
+
+    twoTap = selectOrAutoCommitTarget(twoTap, 'GuestD');
+    expect(twoTap.selectedTargetIds).toEqual(['GuestD']);
+    expect(twoTap.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+
+    twoTap = selectOrAutoCommitTarget(twoTap, 'HostE');
+    expect(twoTap.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(twoTap.evaluation.players.find((p) => p.playerId === 'Worker')?.inHouseId).toBe('HostB');
+    expect(twoTap.evaluation.players.find((p) => p.playerId === 'GuestD')?.inHouseId).toBe('HostE');
+
+    const tlNode = buildTimelineNodes(twoTap).find(
+      (n) => n.kind === 'action' && n.promptKey === 'on_drug:Zuhälter:1:Zoe',
+    );
+    expect(tlNode?.shortLabel).toBe('#5→#6');
+    expect(tlNode?.title).toContain('GuestD → HostE');
+
+    // 2. 1-gesture spatial drag-and-drop: commitSpatialDrop(['GuestD', 'HostE'], true)
+    let dragDrop = setupBase();
+    dragDrop = commitSpatialDrop(dragDrop, ['GuestD', 'HostE'], true);
+    expect(dragDrop.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(dragDrop.evaluation.players.find((p) => p.playerId === 'Worker')?.inHouseId).toBe('HostB');
+    expect(dragDrop.evaluation.players.find((p) => p.playerId === 'GuestD')?.inHouseId).toBe('HostE');
+    expect(dragDrop.evaluation.edges.find((e) => e.effectType === 'Move(target)')).toMatchObject({
+      subjectPlayerId: 'GuestD',
+      toTargetIds: ['HostE'],
+      category: 'visit',
+    });
   });
 });

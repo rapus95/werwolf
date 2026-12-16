@@ -206,6 +206,7 @@ function formatTargetCompact(
   players: readonly { readonly playerId: string; readonly name: string }[],
   targetIds: readonly string[],
   skipped?: boolean,
+  sep = ',',
 ): string {
   if (skipped || targetIds.length === 0) return '⏭';
   return targetIds
@@ -213,7 +214,7 @@ function formatTargetCompact(
       const idx = players.findIndex((p) => p.playerId === id);
       return idx >= 0 ? `#${idx + 1}` : getPlayerDisplayName(players, id).slice(0, 3);
     })
-    .join(',');
+    .join(sep);
 }
 
 function getRoleIconForAction(
@@ -298,10 +299,18 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
       });
     } else if (f.kind === 'ActionLogged') {
       const meta = getRoleIconForAction(ir, players, f, setupDeck);
-      const targetCompact = formatTargetCompact(players, f.targetIds, f.skipped);
+      const isTargetMove = f.emits.some((e) => e.kind === 'move' && e.subject === 'target');
+      const targetCompact = formatTargetCompact(
+        players,
+        f.targetIds,
+        f.skipped,
+        isTargetMove ? '→' : ',',
+      );
       const targetNames = f.skipped
         ? 'übersprungen'
-        : f.targetIds.map((id) => getPlayerDisplayName(players, id)).join(', ');
+        : f.targetIds
+            .map((id) => getPlayerDisplayName(players, id))
+            .join(isTargetMove ? ' → ' : ', ');
       const badge =
         f.actorId === '__assign__'
           ? '+'

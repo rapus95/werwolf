@@ -296,13 +296,14 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     expect(vote4c.players.find((p) => p.playerId === 'GuardTom')?.alive).toBe(false);
   });
 
-  it('5. Zuhälter (generic rel worker) designates, moves immediately, pulls on drugs, and re-designates if she dies', () => {
+  it('5. Zuhälter (generic rel worker) designates, moves immediately, freely moves D -> E on drugs, and re-designates if she dies', () => {
     const log = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Zoe: ['Zuhälter'],
       Worker: ['Dorfbewohner'],
       Host: ['Dorfbewohner'],
       Guest: ['Dorfbewohner'],
+      HostE: ['Dorfbewohner'],
       Lukas: ['Werwolf'],
     });
     addPhase(log, 1, 'Night');
@@ -338,17 +339,46 @@ describe('Generalized Linear 5-Step Engine & Complete Freiburg .werwolf Ruleset'
     addAction(log, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Host']);
 
     const nPrompts = computePhasePrompts(log, ir, evaluateLog(log, ir));
-    const pullPrompt = nPrompts.find((p) => p.promptId === 'on_drug:Zuhälter:1');
-    expect(pullPrompt).toBeDefined();
-    expect(pullPrompt?.anchorHouseId).toBe('Host');
+    const moveTargetPrompt = nPrompts.find((p) => p.promptId === 'on_drug:Zuhälter:1');
+    expect(moveTargetPrompt).toBeDefined();
+    expect(moveTargetPrompt?.subjectPlayerId).toBeUndefined();
+    expect(moveTargetPrompt?.prompt.select).toEqual({ min: 2, max: 2, pool: 'alive' });
+
+    // Free move: Worker -> Host AND independently Guest -> HostE!
+    const separateHouseLog = [...log];
+    addAction(
+      separateHouseLog,
+      1,
+      'Night',
+      'on_drug:Zuhälter:1',
+      'Zoe',
+      [{ kind: 'move', subject: 'target' }],
+      ['Guest', 'HostE'],
+      'Move(target)',
+    );
+    const liveSep = evaluateLog(separateHouseLog, ir);
+    expect(liveSep.players.find((p) => p.playerId === 'Worker')?.inHouseId).toBe('Host');
+    expect(liveSep.players.find((p) => p.playerId === 'Guest')?.inHouseId).toBe('HostE');
+    const freeEdge = liveSep.edges.find((e) => e.effectType === 'Move(target)');
+    expect(freeEdge?.subjectPlayerId).toBe('Guest');
+    expect(freeEdge?.toTargetIds).toEqual(['HostE']);
+
+    addPhase(separateHouseLog, 1, 'Dawn');
+    const sepDawn = evaluateLog(separateHouseLog, ir);
+    expect(sepDawn.players.find((p) => p.playerId === 'Host')?.alive).toBe(false);
+    expect(sepDawn.players.find((p) => p.playerId === 'Worker')?.alive).toBe(false);
+    expect(sepDawn.players.find((p) => p.playerId === 'Guest')?.alive).toBe(true);
+    expect(sepDawn.players.find((p) => p.playerId === 'HostE')?.alive).toBe(true);
+
+    // Can ALSO choose Host (same house as Worker) -> Worker, Guest & Host share the same house
     addAction(
       log,
       1,
       'Night',
       'on_drug:Zuhälter:1',
       'Zoe',
-      [{ kind: 'pull', anchor: { rel: 'worker' }, scope: 'player' }],
-      ['Guest'],
+      [{ kind: 'move', subject: 'target' }],
+      ['Guest', 'Host'],
     );
     addPhase(log, 1, 'Dawn');
 
@@ -1062,7 +1092,7 @@ wake_order {
     expect(escortRes.players.find((p) => p.playerId === 'PartnerC')?.alive).toBe(false);
   });
 
-  it('19. Dorfmatratze Pull(self) pulls Ward + Guard together, while Zuhälter Pull(worker, player) separates Guard onto new house', () => {
+  it('19. Dorfmatratze Pull(self) pulls Ward + Guard together, while Zuhälter Move(target) freely separates Guard/others & outranks Dorfmatratze', () => {
     const guardMove = { kind: 'move', subject: 'self', toLocation: true } as const;
 
     // 19a: Dorfmatratze Pull(self) takes Ward's entire house (including GuardTom inside!) to Matratze -> Guard protects Matratze's house!
@@ -1095,23 +1125,24 @@ wake_order {
     expect(resA.players.find((p) => p.playerId === 'Ward')?.alive).toBe(true);
     expect(resA.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('WächterOpfer');
 
-    // 19b: Zuhälter Pull(worker, player) fetches ONLY GuardTom personally into HostB:
-    // Ward is left alone in Ward and dies; GuardTom stays in HostB and protects HostB & Worker!
-    const playerPullLog = setupBasePlayers({
+    // 19b: Zuhälter Move(target) sends GuardTom freely to HostE (separate from Worker in HostB):
+    // forced > self overrides Guard's Move(self, location)! Ward is left alone in Ward and dies;
+    // GuardTom stays in HostE and protects HostE (while Worker stays safely in HostB)!
+    const playerMoveLog = setupBasePlayers({
       Dealer: ['Drogendealer'],
       Zoe: ['Zuhälter'],
       Worker: ['Dorfbewohner'],
       HostB: ['Dorfbewohner'],
+      HostE: ['Dorfbewohner'],
       Ward: ['Dorfbewohner'],
       GuardTom: ['Guard'],
       Lukas: ['Werwolf'],
     });
-    addPhase(playerPullLog, 1, 'Night');
-    // Drug Lukas so Wolves attack HostB in addition to Ward
-    addAction(playerPullLog, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Lukas']);
-    addAction(playerPullLog, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz'), guardMove], ['Ward']);
+    addPhase(playerMoveLog, 1, 'Night');
+    addAction(playerMoveLog, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Lukas']);
+    addAction(playerMoveLog, 1, 'Night', 'guard_protect', 'GuardTom', [eff('GuardSchutz'), guardMove], ['Ward']);
     addAction(
-      playerPullLog,
+      playerMoveLog,
       1,
       'Night',
       'pimp_designate',
@@ -1120,7 +1151,7 @@ wake_order {
       ['Worker'],
     );
     addAction(
-      playerPullLog,
+      playerMoveLog,
       1,
       'Night',
       'pimp_move',
@@ -1129,26 +1160,71 @@ wake_order {
       ['HostB'],
     );
     addAction(
-      playerPullLog,
+      playerMoveLog,
       1,
       'Night',
       'on_drug:Zuhälter:1',
       'Zoe',
-      [{ kind: 'pull', anchor: { rel: 'worker' }, scope: 'player' }],
-      ['GuardTom'],
+      [{ kind: 'move', subject: 'target' }],
+      ['GuardTom', 'HostE'],
     );
-    addAction(playerPullLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Ward']);
-    addAction(playerPullLog, 1, 'Night', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['HostB']);
-    addPhase(playerPullLog, 1, 'Dawn');
+    addAction(playerMoveLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['Ward']);
+    addAction(playerMoveLog, 1, 'Night', 'on_drug:Werwolf:1', 'Lukas', [eff('Wolfsbiss')], ['HostE']);
+    addPhase(playerMoveLog, 1, 'Dawn');
 
-    const resB = evaluateLog(playerPullLog, ir);
+    const resB = evaluateLog(playerMoveLog, ir);
+    expect(resB.players.find((p) => p.playerId === 'Worker')?.inHouseId).toBe('HostB');
     expect(resB.players.find((p) => p.playerId === 'Ward')?.inHouseId).toBe('Ward');
-    expect(resB.players.find((p) => p.playerId === 'GuardTom')?.inHouseId).toBe('HostB');
+    expect(resB.players.find((p) => p.playerId === 'GuardTom')?.inHouseId).toBe('HostE');
     expect(resB.players.find((p) => p.playerId === 'Ward')?.alive).toBe(false);
     expect(resB.players.find((p) => p.playerId === 'Ward')?.deathCause).toBe('Wolfsbiss');
     expect(resB.players.find((p) => p.playerId === 'HostB')?.alive).toBe(true);
     expect(resB.players.find((p) => p.playerId === 'Worker')?.alive).toBe(true);
+    expect(resB.players.find((p) => p.playerId === 'HostE')?.alive).toBe(true);
     expect(resB.players.find((p) => p.playerId === 'GuardTom')?.deathCause).toBe('WächterOpfer');
+
+    // 19c: Zuhälter Move(target) also outranks Dorfmatratze (forced > self even when she chooses A,
+    // and Ward moved out to HostE in step 1a cannot be pulled from empty Ward house in step 1b)
+    const vsDmLog = setupBasePlayers({
+      Zoe: ['Zuhälter'],
+      Matratze: ['Dorfmatratze'],
+      Ward: ['Dorfbewohner'],
+      HostA: ['Dorfbewohner'],
+      HostE: ['Dorfbewohner'],
+    });
+    addPhase(vsDmLog, 1, 'Night');
+    addAction(vsDmLog, 1, 'Night', 'visit_house', 'Matratze', [{ kind: 'move', subject: 'self' }], ['HostA']);
+    addAction(
+      vsDmLog,
+      1,
+      'Night',
+      'on_drug:Dorfmatratze:1',
+      'Matratze',
+      [{ kind: 'pull', anchor: 'self' }],
+      ['Ward'],
+    );
+    addAction(
+      vsDmLog,
+      1,
+      'Night',
+      'on_drug:Zuhälter:1',
+      'Zoe',
+      [{ kind: 'move', subject: 'target' }],
+      ['Ward', 'HostE'],
+    );
+    addAction(
+      vsDmLog,
+      1,
+      'Night',
+      'on_drug:Zuhälter:1',
+      'Zoe',
+      [{ kind: 'move', subject: 'target' }],
+      ['Matratze', 'HostE'],
+    );
+    const resC = evaluateLog(vsDmLog, ir);
+    expect(resC.players.find((p) => p.playerId === 'Ward')?.inHouseId).toBe('HostE');
+    expect(resC.players.find((p) => p.playerId === 'Matratze')?.inHouseId).toBe('HostE');
+    expect(resC.players.find((p) => p.playerId === 'HostA')?.guestsInOwnHouse).toEqual([]);
   });
 
   it('20. Hexe sees attacked house even when Dorfmatratze is away, Guard protects it, or Vampir is immune (and NOT empty otherwise)', () => {

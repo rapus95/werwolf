@@ -1854,12 +1854,28 @@ export function clearCompletedPrompt(state: StoreState, promptKey: string): Stor
 
 export function commitSpatialDrop(
   state: StoreState,
-  targetId: string,
+  targetIds: string | readonly string[],
   commitImmediately: boolean,
 ): StoreState {
   const prompt = getActivePrompt(state);
-  if (!prompt || !prompt.allowedTargetIds.includes(targetId)) return state;
-  const nextSel = toggleTargetSelection(state, targetId, prompt.prompt.select.max);
+  if (!prompt) return state;
+  const ids = typeof targetIds === 'string' ? [targetIds] : targetIds;
+  if (ids.length === 0 || ids.some((id) => !prompt.allowedTargetIds.includes(id))) {
+    return state;
+  }
+  if (ids.length > 1) {
+    const clamped = ids.slice(0, prompt.prompt.select.max);
+    const nextSel: StoreState = {
+      ...state,
+      selectedTargetIds: clamped,
+      undoPreApplyPromptKey: null,
+    };
+    if (commitImmediately && clamped.length >= prompt.prompt.select.max) {
+      return commitCurrentPrompt(nextSel);
+    }
+    return nextSel;
+  }
+  const nextSel = toggleTargetSelection(state, ids[0]!, prompt.prompt.select.max);
   if (commitImmediately && nextSel.selectedTargetIds.length >= prompt.prompt.select.max) {
     return commitCurrentPrompt({ ...nextSel, undoPreApplyPromptKey: null });
   }

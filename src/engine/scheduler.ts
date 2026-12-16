@@ -173,6 +173,8 @@ function deriveSpatialParticipants(
     if (em.kind === 'move') {
       if (em.subject === 'self') {
         subjectPlayerId = actor.playerId;
+      } else if (em.subject === 'target') {
+        subjectPlayerId = undefined;
       } else {
         const targetId = (actor.relations[em.subject.rel] ?? []).find(
           (id) => playersById.get(id)?.alive,

@@ -232,7 +232,12 @@ function parseEmitItem(c: ParserCursor): EmitSpec | null {
     if (!argTok) return null;
     return {
       kind: 'move',
-      subject: argTok.value === 'self' ? 'self' : { rel: argTok.value },
+      subject:
+        argTok.value === 'self'
+          ? 'self'
+          : argTok.value === 'target'
+            ? 'target'
+            : { rel: argTok.value },
       ...(toLocation ? { toLocation: true } : {}),
     };
   }

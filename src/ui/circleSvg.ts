@@ -41,7 +41,7 @@ export type CircleCallbacks = {
   readonly onSetSeatGroupRotation: (groupId: string, degrees: number) => void;
   readonly onSelectSeatGroup: (groupId: string | null) => void;
   readonly onDropSlotOnPlayer: (playerId: string, slotId: string) => void;
-  readonly onSpatialDrop: (targetId: string, commitImmediately: boolean) => void;
+  readonly onSpatialDrop: (targetIds: readonly string[], commitImmediately: boolean) => void;
 };
 
 type Point = { readonly x: number; readonly y: number };
@@ -162,10 +162,15 @@ export function renderCircleSvg(
       : state.selectedTargetIds,
   );
   const activeActorSet = new Set(isTimeTravel ? [] : activePrompt?.actorIds ?? []);
+  const hasFreeMoveEmit =
+    !isTimeTravel &&
+    (activePrompt?.prompt.emits.some((e) => e.kind === 'move' && e.subject === 'target') ?? false);
   const delegatedSubjectId =
     !isTimeTravel && activePrompt?.subjectPlayerId && !activeActorSet.has(activePrompt.subjectPlayerId)
       ? activePrompt.subjectPlayerId
-      : undefined;
+      : !isTimeTravel && hasFreeMoveEmit && state.selectedTargetIds.length === 1
+        ? state.selectedTargetIds[0]
+        : undefined;
   const anchorHouseId = isTimeTravel ? undefined : activePrompt?.anchorHouseId;
   const hasMoveEmit = !isTimeTravel && (activePrompt?.prompt.emits.some((e) => e.kind === 'move') ?? false);
   const hasPullEmit = !isTimeTravel && (activePrompt?.prompt.emits.some((e) => e.kind === 'pull') ?? false);
@@ -509,11 +514,15 @@ export function renderCircleSvg(
         ? `${gameOutcome.kind === 'win' ? '🏆 ' : ''}${gameOutcome.icon} ${gameOutcome.label}`
         : state.inspectMode
           ? '🔍 Prüf-Modus'
-          : hasMoveEmit || hasPullEmit
-            ? hasMoveEmit
-              ? '✋ Auf Ziel ziehen'
-              : '✋ Mitnehmen / Ziehen'
-            : activeHudLabel
+          : hasFreeMoveEmit
+            ? state.selectedTargetIds.length === 1
+              ? `🎯 Zielhaus für ${getPlayerDisplayName(players, state.selectedTargetIds[0]!)}`
+              : '✋ Person → Zielhaus'
+            : hasMoveEmit || hasPullEmit
+              ? hasMoveEmit
+                ? '✋ Auf Ziel ziehen'
+                : '✋ Mitnehmen / Ziehen'
+              : activeHudLabel
               ? activeHudLabel
               : currentPhase.stage === 'Dawn' || currentPhase.stage === 'Nightfall'
                 ? freshDeathByPlayer.size > 0
@@ -1670,16 +1679,22 @@ export function renderCircleSvg(
         const targetId = targetNode?.dataset.playerId ?? null;
 
         if (movedEnough && targetId && targetId !== playerId) {
+          if (hasFreeMoveEmit) {
+            if (allowedSet.has(playerId) && allowedSet.has(targetId)) {
+              cb.onSpatialDrop([playerId, targetId], true);
+            }
+            return;
+          }
           if (hasMoveEmit) {
             const expectedSubject = activePrompt?.subjectPlayerId;
             if (playerId === expectedSubject && allowedSet.has(targetId)) {
-              cb.onSpatialDrop(targetId, true);
+              cb.onSpatialDrop([targetId], true);
             }
             return;
           }
           if (hasPullEmit) {
             if (targetId === anchorHouseId && allowedSet.has(playerId)) {
-              cb.onSpatialDrop(playerId, false);
+              cb.onSpatialDrop([playerId], false);
             }
             return;
           }

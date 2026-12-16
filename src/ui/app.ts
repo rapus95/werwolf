@@ -740,8 +740,8 @@ export function mountApp(root: HTMLElement): void {
             onDropSlotOnPlayer: (playerId, slotId) => {
               update(assignSlotToPlayer(state, playerId, slotId));
             },
-            onSpatialDrop: (targetId, commitImmediately) => {
-              update(commitSpatialDrop(state, targetId, commitImmediately));
+            onSpatialDrop: (targetIds, commitImmediately) => {
+              update(commitSpatialDrop(state, targetIds, commitImmediately));
             },
           },
           ttCtx
