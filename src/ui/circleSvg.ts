@@ -2,6 +2,7 @@ import { getAuraStructForPlayer, resolveInspectionOutcome } from '../engine/data
 import { dispatchMethod } from '../engine/dispatch.ts';
 import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
 import { detectGameOutcome } from '../engine/outcome.ts';
+import { areRolelessSeatsDisabled } from '../engine/scheduler.ts';
 import type {
   EvaluationResult,
   NightEdge,
@@ -138,13 +139,19 @@ export function renderCircleSvg(
     ? getCausalSpotlightForPlayer(activeEval, state.inspectedPlayerId)
     : null;
 
+  const rolelessDisabled =
+    !isSetupView && areRolelessSeatsDisabled(state.ir, activeEval, state.setupDeck);
   const gameOutcome =
     !isSetupView && !isTimeTravel ? detectGameOutcome(state.ir, activeEval) : null;
   const isLiveVote = !isTimeTravel && !gameOutcome && !activePrompt && currentPhase.stage === 'Vote';
   const allowedTargets =
     preview?.allowedTargetIds ??
     activePrompt?.allowedTargetIds ??
-    (isLiveVote ? players.filter((p) => p.alive).map((p) => p.playerId) : []);
+    (isLiveVote
+      ? players
+          .filter((p) => p.alive && (!rolelessDisabled || p.roles.length > 0))
+          .map((p) => p.playerId)
+      : []);
   const hasFilterPrompt = isTimeTravel
     ? allowedTargets.length > 0
     : Boolean(activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) || isLiveVote;
@@ -433,22 +440,83 @@ export function renderCircleSvg(
     }
   }
 
+  const defenseContactDefs: string[] = [];
+  const defenseContactItems: string[] = [];
+  let defenseUidSeq = 0;
+
+  const pushDefenseContactVisual = (
+    targetPt: Point,
+    ang: number,
+    blockedBy: NonNullable<NightEdge['blockedBy']>,
+    opacity: string,
+  ): void => {
+    defenseUidSeq += 1;
+    const uid = defenseUidSeq;
+    const px = targetPt.x + Math.cos(ang) * nodeR;
+    const py = targetPt.y + Math.sin(ang) * nodeR;
+    const glowR = (nodeR * 0.78).toFixed(1);
+    const arcGradR = (nodeR * 0.85).toFixed(1);
+
+    defenseContactDefs.push(`
+      <clipPath id="def-clip-${uid}">
+        <circle cx="${targetPt.x}" cy="${targetPt.y}" r="${nodeR}" />
+      </clipPath>
+      <radialGradient id="def-grad-${uid}" gradientUnits="userSpaceOnUse" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${glowR}">
+        <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.45" />
+        <stop offset="48%" stop-color="#34d399" stop-opacity="0.16" />
+        <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+      </radialGradient>
+      <radialGradient id="def-arc-grad-${uid}" gradientUnits="userSpaceOnUse" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${arcGradR}">
+        <stop offset="0%" stop-color="#a7f3d0" stop-opacity="0.92" />
+        <stop offset="55%" stop-color="#34d399" stop-opacity="0.42" />
+        <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+      </radialGradient>`);
+
+    const span = 0.68;
+    const ax1 = targetPt.x + Math.cos(ang - span) * nodeR;
+    const ay1 = targetPt.y + Math.sin(ang - span) * nodeR;
+    const ax2 = targetPt.x + Math.cos(ang + span) * nodeR;
+    const ay2 = targetPt.y + Math.sin(ang + span) * nodeR;
+
+    const innerDist = Math.max(8, nodeR - 9.5);
+    const ix = targetPt.x + Math.cos(ang) * innerDist;
+    const iy = targetPt.y + Math.sin(ang) * innerDist;
+
+    defenseContactItems.push(`
+      <g class="defense-contact-entry" opacity="${opacity}">
+        <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${glowR}" fill="url(#def-grad-${uid})" clip-path="url(#def-clip-${uid})" />
+        <path d="M ${ax1.toFixed(1)} ${ay1.toFixed(1)} A ${nodeR} ${nodeR} 0 0 1 ${ax2.toFixed(1)} ${ay2.toFixed(1)}" fill="none" stroke="url(#def-arc-grad-${uid})" stroke-width="2.6" stroke-linecap="round" />
+        <g class="defense-contact-badge" data-blocked-by="${escapeXml(blockedBy.defenseType)}" transform="translate(${ix.toFixed(1)}, ${iy.toFixed(1)})">
+          <title>Abgewehrt durch ${escapeXml(blockedBy.label)} (${escapeXml(blockedBy.defenseType)})</title>
+          <circle r="8.5" fill="#064e3b" fill-opacity="0.94" stroke="#6ee7b7" stroke-width="1.15" />
+          <text x="0" y="3.2" text-anchor="middle" font-size="9.5">${escapeXml(blockedBy.icon)}</text>
+        </g>
+      </g>`);
+  };
+
   const edgesMarkup = edges
     .map((edge, idx) => {
       if (!isSetupView && edge.isGroupScope && edge.category === 'attack') {
         return '';
       }
+      const isBlockedAttack = !isSetupView && edge.category === 'attack' && Boolean(edge.blockedBy);
       const color = EDGE_COLOR[edge.category];
       const dash =
         edge.category === 'visit'
           ? 'stroke-dasharray="6 4"'
           : edge.category === 'inspect'
             ? 'stroke-dasharray="3 4"'
-            : '';
+            : isBlockedAttack
+              ? 'stroke-dasharray="4 3"'
+              : '';
 
       const isCausal = spotlight ? spotlight.edgeIds.has(edge.id) : true;
-      const edgeOpacity = spotlight ? (isCausal ? '1' : '0.07') : '0.9';
-      const strokeWidth = spotlight && isCausal ? '3.2' : '2.2';
+      const edgeOpacity = spotlight
+        ? (isCausal ? '1' : '0.07')
+        : isBlockedAttack
+          ? '0.62'
+          : '0.9';
+      const strokeWidth = spotlight && isCausal ? '3.2' : isBlockedAttack ? '1.9' : '2.2';
 
       if (!isSetupView && edge.category === 'visit') {
         const subjectId = edge.subjectPlayerId ?? edge.fromPlayerId;
@@ -475,8 +543,18 @@ export function renderCircleSvg(
           const toPt = posById.get(targetId);
           if (!toPt) return '';
           const offset = (idx % 2 === 0 ? 1 : -1) * (18 + tIdx * 14);
-          const d = curvedEdgePath(fromPt, toPt, offset, nodeR + 2, nodeR + 5);
-          return `<path data-edge-id="${escapeXml(edge.id)}" data-causal="${isCausal ? 'true' : 'false'}" d="${d}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" ${dash} opacity="${edgeOpacity}" marker-end="url(#arrow-${edge.category})" />`;
+          const padEnd = isBlockedAttack ? nodeR + 5 : nodeR + 2;
+          const d = curvedEdgePath(fromPt, toPt, offset, nodeR + 2, padEnd);
+          if (isBlockedAttack && edge.blockedBy) {
+            const dx = toPt.x - fromPt.x;
+            const dy = toPt.y - fromPt.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const ctrlX = (fromPt.x + toPt.x) / 2 + (-dy / len) * offset;
+            const ctrlY = (fromPt.y + toPt.y) / 2 + (dx / len) * offset;
+            const ang = Math.atan2(ctrlY - toPt.y, ctrlX - toPt.x);
+            pushDefenseContactVisual(toPt, ang, edge.blockedBy, spotlight ? (isCausal ? '1' : '0.15') : '1');
+          }
+          return `<path data-edge-id="${escapeXml(edge.id)}" data-causal="${isCausal ? 'true' : 'false'}" ${isBlockedAttack ? `data-attack-blocked="true" data-blocked-by="${escapeXml(edge.blockedBy!.defenseType)}"` : ''} d="${d}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" ${dash} opacity="${edgeOpacity}" marker-end="url(#arrow-${edge.category})" />`;
         })
         .join('');
     })
@@ -511,25 +589,41 @@ export function renderCircleSvg(
           .map((item, idx) => {
             const spread = list.length > 1 ? (idx - (list.length - 1) / 2) * 0.54 : 0;
             const ang = outAngle + spread;
+            const isBlocked = Boolean(item.edge.blockedBy);
+            const radialDist = isBlocked ? nodeR + packBadgeR + 1 : nodeR + 2;
             const bx = Math.round(
-              Math.max(18, Math.min(522, targetPt.x + Math.cos(ang) * (nodeR + 2))),
+              Math.max(18, Math.min(522, targetPt.x + Math.cos(ang) * radialDist)),
             );
             const by = Math.round(
-              Math.max(18, Math.min(522, targetPt.y + Math.sin(ang) * (nodeR + 2))),
+              Math.max(18, Math.min(522, targetPt.y + Math.sin(ang) * radialDist)),
             );
             const icon = item.edge.groupIcon ?? '⚔️';
             const badgeColor = item.edge.groupColor ?? '#ef4444';
-            const op = spotlight ? (item.isCausal ? '1' : '0.15') : '1';
+            const op = spotlight ? (item.isCausal ? '1' : '0.15') : isBlocked ? '0.88' : '1';
+            if (isBlocked && item.edge.blockedBy) {
+              pushDefenseContactVisual(
+                targetPt,
+                ang,
+                item.edge.blockedBy,
+                spotlight ? (item.isCausal ? '1' : '0.15') : '1',
+              );
+            }
+            const titleText =
+              isBlocked && item.edge.blockedBy
+                ? `${item.edge.label} — abgewehrt durch ${item.edge.blockedBy.label}`
+                : item.edge.label;
             return `
-              <g class="pack-attack-badge"
+              <g class="pack-attack-badge ${isBlocked ? 'is-blocked' : ''}"
                  data-edge-id="${escapeXml(item.edge.id)}"
                  data-pack-attack="true"
+                 data-attack-blocked="${isBlocked ? 'true' : 'false'}"
+                 ${isBlocked && item.edge.blockedBy ? `data-blocked-by="${escapeXml(item.edge.blockedBy.defenseType)}"` : ''}
                  data-causal="${item.isCausal ? 'true' : 'false'}"
                  transform="translate(${bx}, ${by})"
                  opacity="${op}">
-                <title>${escapeXml(item.edge.label)}</title>
-                <circle r="${packBadgeR}" fill="#0f172a" stroke="${escapeXml(badgeColor)}" stroke-width="2" />
-                <circle r="${packBadgeR - 1}" fill="${escapeXml(badgeColor)}" fill-opacity="0.32" />
+                <title>${escapeXml(titleText)}</title>
+                <circle r="${packBadgeR}" fill="#0f172a" stroke="${escapeXml(badgeColor)}" stroke-width="${isBlocked ? '1.5' : '2'}" ${isBlocked ? 'stroke-opacity="0.72"' : ''} />
+                <circle r="${packBadgeR - 1}" fill="${escapeXml(badgeColor)}" fill-opacity="${isBlocked ? '0.18' : '0.32'}" />
                 <text x="0" y="4.5" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">${escapeXml(icon)}</text>
               </g>`;
           })
@@ -537,6 +631,11 @@ export function renderCircleSvg(
       })
       .join('')}
   </g>`;
+
+  const defenseContactMarkup =
+    defenseContactItems.length > 0
+      ? `<g class="defense-contact-layer" style="pointer-events: none;">${defenseContactItems.join('')}</g>`
+      : '';
 
   const sofaMarkup = `<g class="sofa-layer">
     ${state.roomLayout.groups
@@ -584,6 +683,7 @@ export function renderCircleSvg(
       const isAnchor = anchorHouseId === p.playerId;
       const isInspected = !isSeatEdit && state.inspectedPlayerId === p.playerId;
       const isSpotlightRelevant = spotlight ? spotlight.playerIds.has(p.playerId) : true;
+      const isEmptyGeometrySeat = rolelessDisabled && p.alive && p.roles.length === 0;
       const isDimmed =
         (spotlight && !isSpotlightRelevant) ||
         (!spotlight &&
@@ -592,7 +692,8 @@ export function renderCircleSvg(
           !isTargetSelected &&
           !isActiveActor &&
           !isDelegated &&
-          !isAnchor);
+          !isAnchor &&
+          !isEmptyGeometrySeat);
       const isHouseEmpty = !isSetupView && p.alive && p.inHouseId !== p.playerId;
 
       const trimmedName = p.name.trim();
@@ -647,7 +748,9 @@ export function renderCircleSvg(
                           ? '#f59e0b'
                           : isDead
                             ? '#3f3f46'
-                            : '#475569';
+                            : isEmptyGeometrySeat
+                              ? '#334155'
+                              : '#475569';
       const ringWidth =
         isAuraReveal || isFreshDeath
           ? 3.8
@@ -667,7 +770,9 @@ export function renderCircleSvg(
         ? 'stroke-dasharray="5 3"'
         : isHouseEmpty
           ? 'stroke-dasharray="4 3"'
-          : '';
+          : isEmptyGeometrySeat
+            ? 'stroke-dasharray="3 4"'
+            : '';
 
       const glowHalo = isAuraReveal
         ? `<circle r="${nodeR + 7}" fill="none" stroke="${auraReveal!.ringColor}" stroke-width="2.6" class="glow-pulse" />`
@@ -712,7 +817,7 @@ export function renderCircleSvg(
             ? '#15803d'
             : isDead
               ? '#14161d'
-              : isHouseEmpty
+              : isHouseEmpty || isEmptyGeometrySeat
                 ? '#0b1222'
                 : '#1e293b';
       const innerOpacity = isAuraReveal
@@ -772,8 +877,9 @@ export function renderCircleSvg(
         : '';
 
       return `
-        <g class="seat-node ${isDead ? 'is-dead' : ''} ${isFreshDeath ? 'is-fresh-death' : ''} ${isFreshSaved ? 'is-fresh-saved' : ''} ${isFreshMiss ? 'is-fresh-miss' : ''} ${isAuraReveal ? 'is-aura-reveal' : ''} ${isHouseEmpty ? 'is-empty-house' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+        <g class="seat-node ${isDead ? 'is-dead' : ''} ${isEmptyGeometrySeat ? 'is-empty-seat' : ''} ${isFreshDeath ? 'is-fresh-death' : ''} ${isFreshSaved ? 'is-fresh-saved' : ''} ${isFreshMiss ? 'is-fresh-miss' : ''} ${isAuraReveal ? 'is-aura-reveal' : ''} ${isHouseEmpty ? 'is-empty-house' : ''} ${isDimmed ? 'is-dimmed' : ''}"
            data-player-id="${escapeXml(p.playerId)}"
+           ${isEmptyGeometrySeat ? 'data-empty-seat="true"' : ''}
            ${isFreshDeath ? 'data-fresh-death="true"' : ''}
            ${isFreshSaved ? 'data-fresh-saved="true"' : ''}
            ${isFreshMiss ? 'data-fresh-miss="true"' : ''}
@@ -920,10 +1026,12 @@ export function renderCircleSvg(
       <svg class="circle-svg" viewBox="0 0 540 540" role="img" aria-label="Werwolf DM Sitzplan">
         <defs>
           ${markerDefs}
+          ${defenseContactDefs.join('')}
         </defs>
         ${backdropMarkup}
         ${sofaMarkup}
         ${nodesMarkup}
+        ${defenseContactMarkup}
         ${edgesMarkup}
         ${guestBubblesMarkup}
         ${packAttackMarkup}

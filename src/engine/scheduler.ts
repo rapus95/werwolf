@@ -194,6 +194,31 @@ function deriveSpatialParticipants(
   return { subjectPlayerId, anchorHouseId };
 }
 
+export function areRolelessSeatsDisabled(
+  _ir: CompiledProgram,
+  result: EvaluationResult,
+  setupDeck?: readonly DeckSlotSpec[],
+): boolean {
+  if (!result.players.some((p) => p.roles.length > 0)) return false;
+
+  if (result.currentPhase.day === 1 && result.currentPhase.stage === 'Night') {
+    const activeSlots = (setupDeck ?? []).filter(
+      (slot) => slot.count > 0 && slot.roles.length > 0,
+    );
+    if (activeSlots.length > 0) {
+      const hasIncompleteSlot = activeSlots.some((slot) => {
+        const holders = result.players.filter((p) =>
+          slot.roles.every((r) => p.roles.includes(r)),
+        ).length;
+        return holders < slot.count;
+      });
+      if (hasIncompleteSlot) return false;
+    }
+  }
+
+  return true;
+}
+
 export function computePhasePrompts(
   log: readonly GroundFact[],
   ir: CompiledProgram,
@@ -380,6 +405,7 @@ export function computePhasePrompts(
   }
 
   let scheduled: ScheduledPrompt[] = [];
+  const excludeRolelessTargets = areRolelessSeatsDisabled(ir, result, options?.setupDeck);
 
   for (const b of buckets.values()) {
     if (!isGuardSatisfied(b.prompt.guard, b.actor, playersById)) continue;
@@ -400,6 +426,7 @@ export function computePhasePrompts(
       .filter((cand) => {
         if (b.prompt.select.pool === 'alive' && !cand.alive) return false;
         if (b.prompt.select.pool === 'dead' && cand.alive) return false;
+        if (excludeRolelessTargets && cand.roles.length === 0) return false;
         if (b.prompt.select.where) {
           return evaluateWhereExpr(b.prompt.select.where, {
             actor: b.actor,

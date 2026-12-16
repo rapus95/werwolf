@@ -46,6 +46,7 @@ export type ClaimFact = {
   dueStage: 'Dawn' | 'Day' | 'Vote' | 'Nightfall';
   kind: string;
   sourcePlayerId: string;
+  sourceFactId?: string;
   targetPlayerId: string;
   nodeId: string;
   resolved: boolean;
@@ -929,6 +930,7 @@ export function expandCycleClaimsAndDefenses(
             dueStage,
             kind: effectType,
             sourcePlayerId: f.actorId,
+            sourceFactId: f.id,
             targetPlayerId: tpId,
             nodeId: cNodeId,
             resolved: false,
@@ -960,6 +962,37 @@ export function expandCycleClaimsAndDefenses(
   }
 }
 
+function resolveDefenseIcon(
+  ir: CompiledProgram,
+  db: DatalogState,
+  defenseType: string,
+  sourcePlayerId: string,
+  roleId?: string,
+): { readonly icon: string; readonly label: string } {
+  if (roleId && ir.roles[roleId]) {
+    const def = ir.roles[roleId]!;
+    return { icon: def.icon, label: def.name };
+  }
+  const actor = db.playersMap.get(sourcePlayerId);
+  if (actor) {
+    for (const rId of actor.roles) {
+      const def = ir.roles[rId];
+      if (!def) continue;
+      if (
+        def.intrinsicDefense === defenseType ||
+        def.prompts.some((p) =>
+          p.emits.some((e) => e.kind === 'effect' && e.effectType === defenseType),
+        )
+      ) {
+        return { icon: def.icon, label: def.name };
+      }
+    }
+    const first = actor.roles[0] ? ir.roles[actor.roles[0]] : undefined;
+    if (first) return { icon: first.icon, label: first.name };
+  }
+  return { icon: '🛡️', label: defenseType };
+}
+
 /**
  * Linear Steps 3 & 4:
  * - Step 3: Resolve non-GiftAngriff Kills vs. Defenses
@@ -971,6 +1004,7 @@ export function resolveCycleClaimsStratum3(
   day: number,
   at: PhaseTime,
   savedOut: { playerId: string; by: string; nodeId: string }[],
+  edgeBlocksOut?: Map<string, NonNullable<NightEdge['blockedBy']>>,
 ): void {
   const cycleClaims = db.claims
     .filter((c) => c.originDay === day && !c.resolved)
@@ -985,6 +1019,34 @@ export function resolveCycleClaimsStratum3(
     string,
     { sacrificeKills: { kind: string; nodeId: string }[]; collateralKills: { kind: string; nodeId: string }[] }
   >();
+  const factBlockStats = new Map<
+    string,
+    {
+      blocked: number;
+      pierced: number;
+      defender?: NonNullable<NightEdge['blockedBy']>;
+      defenderActive?: boolean;
+    }
+  >();
+  const recordBlockStat = (
+    claim: ClaimFact,
+    didBlock: boolean,
+    defender?: NonNullable<NightEdge['blockedBy']>,
+    isActiveDefense?: boolean,
+  ): void => {
+    if (!edgeBlocksOut || !claim.sourceFactId) return;
+    const cur = factBlockStats.get(claim.sourceFactId) ?? { blocked: 0, pierced: 0 };
+    if (didBlock) {
+      cur.blocked += 1;
+      if (defender && (!cur.defender || (Boolean(isActiveDefense) && !cur.defenderActive))) {
+        cur.defender = defender;
+        cur.defenderActive = Boolean(isActiveDefense);
+      }
+    } else {
+      cur.pierced += 1;
+    }
+    factBlockStats.set(claim.sourceFactId, cur);
+  };
 
   for (const claim of cycleClaims) {
     const targetDefs = cycleDefenses.filter((d) => d.targetPlayerId === claim.targetPlayerId);
@@ -1044,6 +1106,18 @@ export function resolveCycleClaimsStratum3(
 
       claim.resolved = true;
       prevented = true;
+      const defVis = resolveDefenseIcon(ir, db, def.kind, def.sourcePlayerId, def.roleId);
+      recordBlockStat(
+        claim,
+        true,
+        {
+          defenseType: def.kind,
+          sourcePlayerId: def.sourcePlayerId,
+          icon: defVis.icon,
+          label: defVis.label,
+        },
+        !def.passive,
+      );
       const tp = db.playersMap.get(claim.targetPlayerId);
       if (tp && claim.dueStage === 'Nightfall') tp.bittenPending = false;
 
@@ -1096,6 +1170,19 @@ export function resolveCycleClaimsStratum3(
 
         if (disp.outcome.kind === 'SacrificeDefender') {
           claim.resolved = true;
+          prevented = true;
+          const defVis = resolveDefenseIcon(ir, db, def.kind, def.sourcePlayerId, def.roleId);
+          recordBlockStat(
+            claim,
+            true,
+            {
+              defenseType: def.kind,
+              sourcePlayerId: def.sourcePlayerId,
+              icon: defVis.icon,
+              label: defVis.label,
+            },
+            !def.passive,
+          );
           const tp = db.playersMap.get(claim.targetPlayerId);
           if (tp && claim.dueStage === 'Nightfall') tp.bittenPending = false;
           ev.sacrificeKills.push({ kind: disp.outcome.selfKillType, nodeId: resId });
@@ -1117,6 +1204,18 @@ export function resolveCycleClaimsStratum3(
         } else {
           ev.collateralKills.push({ kind: disp.outcome.selfKillType, nodeId: resId });
         }
+      }
+    }
+
+    if (!prevented) {
+      recordBlockStat(claim, false);
+    }
+  }
+
+  if (edgeBlocksOut) {
+    for (const [factId, st] of factBlockStats.entries()) {
+      if (st.blocked > 0 && st.pierced === 0 && st.defender) {
+        edgeBlocksOut.set(`edge_${factId}`, st.defender);
       }
     }
   }
@@ -1147,6 +1246,66 @@ export function resolveCycleClaimsStratum3(
       resolved: false,
     });
   }
+}
+
+export function annotateAttackEdgesWithBlocks(
+  edges: readonly NightEdge[],
+  edgeBlocks: ReadonlyMap<string, NonNullable<NightEdge['blockedBy']>>,
+): NightEdge[] {
+  return edges.map((edge) => {
+    const blockedBy = edgeBlocks.get(edge.id);
+    if (!blockedBy || edge.category !== 'attack') return edge;
+    return { ...edge, blockedBy };
+  });
+}
+
+export function computeSpeculativeNightEdgeBlocks(
+  db: DatalogState,
+  ir: CompiledProgram,
+  day: number,
+  nightActions: readonly LoggedActionEntry[],
+  finalOcc: Record<string, string[]>,
+): Map<string, NonNullable<NightEdge['blockedBy']>> {
+  const scratchDb: DatalogState = {
+    playersMap: new Map(
+      Array.from(db.playersMap.entries()).map(([id, p]) => [
+        id,
+        {
+          ...p,
+          roles: [...p.roles],
+          tags: [...p.tags],
+        },
+      ]),
+    ),
+    provenance: {},
+    provenanceOrder: [],
+    playerOutcomeNodes: {},
+    relations: db.relations.map((r) => ({ ...r })),
+    grantedDefenses: db.grantedDefenses.map((gd) => ({ ...gd })),
+    druggedByDay: new Map(
+      Array.from(db.druggedByDay.entries()).map(([d, list]) => [d, [...list]]),
+    ),
+    buffs: db.buffs.map((b) => ({ ...b })),
+    voteQuotaByDay: new Map(db.voteQuotaByDay),
+    announcementsByDay: new Map(),
+    claims: [],
+    defenses: [],
+    consumedIntrinsicDefenses: new Set(db.consumedIntrinsicDefenses),
+    nodeSeq: 0,
+  };
+
+  dispatchDrugEffects(scratchDb, ir, day, new Set<number>());
+  expandCycleClaimsAndDefenses(scratchDb, ir, day, nightActions, finalOcc, [], []);
+  const edgeBlocks = new Map<string, NonNullable<NightEdge['blockedBy']>>();
+  resolveCycleClaimsStratum3(
+    scratchDb,
+    ir,
+    day,
+    { day, stage: 'Dawn' },
+    [],
+    edgeBlocks,
+  );
+  return edgeBlocks;
 }
 
 export function executeStratum4DeathsAndCascades(
@@ -1417,9 +1576,15 @@ export function executeStratum4DeathsAndCascades(
               summary: `Reaktiver Prompt "${promptDef.label}" für ${dead.playerId}`,
               parents: [dead.diedNodeId],
             });
+            const hasAnyAssigned = Array.from(db.playersMap.values()).some((p) => p.roles.length > 0);
             const allowedTargetIds = Array.from(db.playersMap.values())
               .sort((a, b) => a.seatIndex - b.seatIndex)
-              .filter((cand) => cand.alive && cand.playerId !== dead.playerId)
+              .filter(
+                (cand) =>
+                  cand.alive &&
+                  (!hasAnyAssigned || cand.roles.length > 0) &&
+                  cand.playerId !== dead.playerId,
+              )
               .map((cand) => cand.playerId);
             reactivePromptsOut.push({
               promptId: trig.promptId,
@@ -1440,12 +1605,18 @@ export function executeStratum4DeathsAndCascades(
     wave = nextWave;
   }
 
-  // Prune reactive prompts that no longer have any living targets (e.g., mutual death leaves 0 alive)
+  // Prune reactive prompts that no longer have any living assigned targets (e.g., mutual death leaves 0 alive)
+  const hasAnyAssignedPost = Array.from(db.playersMap.values()).some((p) => p.roles.length > 0);
   for (let i = reactivePromptsOut.length - 1; i >= 0; i -= 1) {
     const rp = reactivePromptsOut[i]!;
     const filteredTargets = Array.from(db.playersMap.values())
       .sort((a, b) => a.seatIndex - b.seatIndex)
-      .filter((cand) => cand.alive && cand.playerId !== rp.actorId)
+      .filter(
+        (cand) =>
+          cand.alive &&
+          (!hasAnyAssignedPost || cand.roles.length > 0) &&
+          cand.playerId !== rp.actorId,
+      )
       .map((cand) => cand.playerId);
     if (filteredTargets.length === 0) {
       reactivePromptsOut.splice(i, 1);

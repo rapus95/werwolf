@@ -477,6 +477,7 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
   }
 
   if (fact.kind === 'Lynched') {
+    const hasAnyAssigned = evalBefore.players.some((p) => p.roles.length > 0);
     return {
       fact,
       factIndex: idx,
@@ -486,7 +487,9 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
       editable: !hasConflict,
       deletable,
       hasConflict,
-      allowedTargetIds: evalBefore.players.filter((p) => p.alive).map((p) => p.playerId),
+      allowedTargetIds: evalBefore.players
+        .filter((p) => p.alive && (!hasAnyAssigned || p.roles.length > 0))
+        .map((p) => p.playerId),
       minTargets: 1,
       maxTargets: 1,
       title: `Abstimmung (Tag ${fact.at.day})`,

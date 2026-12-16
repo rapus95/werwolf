@@ -3,7 +3,7 @@ import type { CompiledProgram, PhaseTime, SeerMode } from '../dsl/ir.ts';
 import { createEvaluationCache, evaluateWithCache, type EvaluationCache } from '../engine/cache.ts';
 import { formatEmitsSummary } from '../engine/datalog.ts';
 import { detectGameOutcome } from '../engine/outcome.ts';
-import { computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
+import { areRolelessSeatsDisabled, computePhasePrompts, nextPhaseTime } from '../engine/scheduler.ts';
 import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/types.ts';
 import type { PersistedConfig } from '../storage/idb.ts';
 import {
@@ -1908,6 +1908,14 @@ export function toggleLynchTarget(state: StoreState, targetId: string): StoreSta
   if (cur.includes(targetId)) {
     return { ...state, selectedLynchIds: cur.filter((id) => id !== targetId) };
   }
+  const tp = state.evaluation.players.find((p) => p.playerId === targetId);
+  if (
+    tp &&
+    tp.roles.length === 0 &&
+    areRolelessSeatsDisabled(state.ir, state.evaluation, state.setupDeck)
+  ) {
+    return state;
+  }
   return { ...state, selectedLynchIds: [targetId] };
 }
 
@@ -1930,7 +1938,21 @@ export function hasNightfallRoleInGame(state: StoreState): boolean {
 }
 
 export function commitLynchVotes(state: StoreState, explicitTargets?: readonly string[]): StoreState {
-  const targets = explicitTargets ?? state.selectedLynchIds;
+  const rawTargets = explicitTargets ?? state.selectedLynchIds;
+  const rolelessDisabled = areRolelessSeatsDisabled(
+    state.ir,
+    state.evaluation,
+    state.setupDeck,
+  );
+  const targets = rolelessDisabled
+    ? rawTargets.filter((tId) => {
+        const tp = state.evaluation.players.find((p) => p.playerId === tId);
+        return !tp || tp.roles.length > 0;
+      })
+    : rawTargets;
+  if (rawTargets.length > 0 && targets.length === 0) {
+    return state;
+  }
   let seq = nextSeq(state.log);
   const at = state.evaluation.currentPhase;
   const factsToAdd: GroundFact[] = [];

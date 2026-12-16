@@ -164,6 +164,10 @@ body {
   opacity: 0.35;
 }
 
+.seat-node.is-empty-seat {
+  opacity: 0.44;
+}
+
 .seat-node.is-dead:not(.is-fresh-death) {
   filter: grayscale(0.88);
 }

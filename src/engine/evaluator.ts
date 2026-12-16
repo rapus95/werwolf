@@ -2,9 +2,11 @@ import type { CompiledProgram, PhaseTime } from '../dsl/ir.ts';
 import type { EvaluationCache } from './cache.ts';
 import {
   addRelationEdge,
+  annotateAttackEdgesWithBlocks,
   assertFact,
   buildNightEdge,
   computeNightPositions,
+  computeSpeculativeNightEdgeBlocks,
   createDatalogState,
   dispatchDrugEffects,
   executeStratum4DeathsAndCascades,
@@ -91,7 +93,9 @@ export function evaluateLog(
     );
 
     // Linear Steps 3 & 4: Resolve Kills vs Defenses (Attacks before Poison) + Defender consolidation
-    resolveCycleClaimsStratum3(db, ir, day, resolveAt, reportOut.saved);
+    const edgeBlocks = new Map<string, NonNullable<NightEdge['blockedBy']>>();
+    resolveCycleClaimsStratum3(db, ir, day, resolveAt, reportOut.saved, edgeBlocks);
+    currentNightEdges = annotateAttackEdgesWithBlocks(currentNightEdges, edgeBlocks);
 
     const anns = db.announcementsByDay.get(day) ?? [];
     reportOut.announcements.push(...anns);
@@ -520,6 +524,17 @@ export function evaluateLog(
     currentNightEdges = nightActionsBuffer
       .filter((e) => !e.fact.skipped && e.fact.targetIds.length > 0)
       .map((e) => buildNightEdge(db, ir, currentHouseOccupancy, e.fact));
+
+    if (currentNightEdges.some((e) => e.category === 'attack')) {
+      const edgeBlocks = computeSpeculativeNightEdgeBlocks(
+        db,
+        ir,
+        currentPhase.day,
+        nightActionsBuffer,
+        currentHouseOccupancy,
+      );
+      currentNightEdges = annotateAttackEdgesWithBlocks(currentNightEdges, edgeBlocks);
+    }
   }
 
   // Build final immutable PlayerRuntimeState[]

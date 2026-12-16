@@ -1239,4 +1239,112 @@ wake_order {
     expect(witchSkip.speculativeVictims).toEqual([]);
     expect(witchSkip.dmHintText).toBe('Aktuell kein Wolfsopfer.');
   });
+
+  it('21. On-the-fly Night & Dawn attack edges annotate blockedBy for Heiltrank, GuardSchutz & VampirImmunität, leaving piercing attacks unblocked', () => {
+    // 21a: Unblocked Wolfsbiss -> blockedBy undefined; after Heiltrank -> live Night AND Dawn blockedBy Heiltrank!
+    const healLog = setupBasePlayers({
+      Lukas: ['Werwolf'],
+      Hexe: ['Hexe'],
+      A: ['Dorfbewohner'],
+    });
+    addPhase(healLog, 1, 'Night');
+    addAction(healLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['A']);
+
+    const nightUnblocked = evaluateLog(healLog, ir);
+    expect(nightUnblocked.edges.find((e) => e.category === 'attack')?.blockedBy).toBeUndefined();
+
+    addAction(healLog, 1, 'Night', 'witch_heal', 'Hexe', [eff('Heiltrank')], ['A']);
+    const nightHealed = evaluateLog(healLog, ir);
+    expect(nightHealed.edges.find((e) => e.category === 'attack')?.blockedBy).toMatchObject({
+      defenseType: 'Heiltrank',
+      sourcePlayerId: 'Hexe',
+      icon: '🧪',
+    });
+
+    addPhase(healLog, 1, 'Dawn');
+    const dawnHealed = evaluateLog(healLog, ir);
+    expect(dawnHealed.edges.find((e) => e.category === 'attack')?.blockedBy).toMatchObject({
+      defenseType: 'Heiltrank',
+      sourcePlayerId: 'Hexe',
+      icon: '🧪',
+    });
+
+    // 21b: GuardSchutz blocks Wolfsbiss (SacrificeDefender -> blockedBy GuardSchutz), but Gifttrank pierces GuardSchutz (CollateralDefender -> blockedBy undefined)!
+    const guardLog = setupBasePlayers({
+      G: ['Guard'],
+      Lukas: ['Werwolf'],
+      Hexe: ['Hexe'],
+      A: ['Dorfbewohner'],
+    });
+    addPhase(guardLog, 1, 'Night');
+    addAction(
+      guardLog,
+      1,
+      'Night',
+      'guard_protect',
+      'G',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['A'],
+    );
+    addAction(guardLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['A']);
+
+    const nightGuard = evaluateLog(guardLog, ir);
+    expect(nightGuard.edges.find((e) => e.category === 'attack')?.blockedBy).toMatchObject({
+      defenseType: 'GuardSchutz',
+      sourcePlayerId: 'G',
+      icon: '🛡️',
+    });
+
+    addAction(guardLog, 1, 'Night', 'witch_poison', 'Hexe', [eff('Gifttrank')], ['A']);
+    const nightPoison = evaluateLog(guardLog, ir);
+    const poisonEdge = nightPoison.edges.find((e) => e.effectType === 'Gifttrank');
+    expect(poisonEdge?.blockedBy).toBeUndefined();
+
+    // 21c: Lone Vampir -> VampirImmunität blocks Wolfsbiss; Vampir + visiting Dorfmatratze -> NOT blocked (Dorfmatratze still dies unless Hexe heals)!
+    const vampSoloLog = setupBasePlayers({
+      Lukas: ['Werwolf'],
+      V: ['Vampir'],
+      D: ['Dorfmatratze'],
+      Hexe: ['Hexe'],
+    });
+    addPhase(vampSoloLog, 1, 'Night');
+    addAction(vampSoloLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['V']);
+    expect(evaluateLog(vampSoloLog, ir).edges.find((e) => e.category === 'attack')?.blockedBy).toMatchObject({
+      defenseType: 'VampirImmunität',
+      sourcePlayerId: 'V',
+      icon: '🧛',
+    });
+
+    // Dorfmatratze visits V -> attack now pierces V's house (kills D), so blockedBy clears until Hexe heals V!
+    const vampVisitedLog: GroundFact[] = [
+      ...vampSoloLog.slice(0, vampSoloLog.length - 1),
+      {
+        id: 'f_visit',
+        seq: vampSoloLog.length,
+        kind: 'ActionLogged',
+        at: { day: 1, stage: 'Night' },
+        promptId: 'visit_house',
+        actorId: 'D',
+        emits: [{ kind: 'move', subject: 'self' }],
+        effectType: 'Move(self)',
+        targetIds: ['V'],
+      },
+      {
+        ...vampSoloLog[vampSoloLog.length - 1]!,
+        seq: vampSoloLog.length + 1,
+      },
+    ];
+    expect(
+      evaluateLog(vampVisitedLog, ir).edges.find((e) => e.category === 'attack')?.blockedBy,
+    ).toBeUndefined();
+
+    addAction(vampVisitedLog, 1, 'Night', 'witch_heal', 'Hexe', [eff('Heiltrank')], ['V']);
+    expect(
+      evaluateLog(vampVisitedLog, ir).edges.find((e) => e.category === 'attack')?.blockedBy,
+    ).toMatchObject({
+      defenseType: 'Heiltrank',
+      sourcePlayerId: 'Hexe',
+      icon: '🧪',
+    });
+  });
 });

@@ -1,5 +1,6 @@
 import type { SeerMode } from '../dsl/ir.ts';
 import { detectGameOutcome } from '../engine/outcome.ts';
+import { areRolelessSeatsDisabled } from '../engine/scheduler.ts';
 import {
   loadPersistedState,
   persistConfig,
@@ -691,7 +692,12 @@ export function mountApp(root: HTMLElement): void {
               }
               if (currentPhase.stage === 'Vote') {
                 const p = state.evaluation.players.find((pl) => pl.playerId === playerId);
-                if (p?.alive) {
+                const rolelessDisabled = areRolelessSeatsDisabled(
+                  state.ir,
+                  state.evaluation,
+                  state.setupDeck,
+                );
+                if (p?.alive && (!rolelessDisabled || p.roles.length > 0)) {
                   update(commitLynchVotes(state, [playerId]));
                   return;
                 }

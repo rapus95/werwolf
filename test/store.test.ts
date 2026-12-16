@@ -1192,4 +1192,65 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(parsedRaw?.facts.length).toBe(gerberWitch.log.length);
     expect(parseImportedLogOrReport({ schema: 'wrong' })).toBeNull();
   });
+
+  it('disables roleless geometry seats everywhere except role assignment once assignments complete', () => {
+    // 1. Progressive Night-1 assignment with 6 seats & 4 cards (Vampir, Werwolf, Jäger, Gerber)
+    let s = createInitialStore();
+    for (let i = 0; i < 6; i += 1) s = addSeat(s);
+    for (const rId of ['Vampir', 'Werwolf', 'Jäger', 'Gerber']) {
+      s = addRoleFromCatalog(s, rId);
+    }
+    s = startGame(s);
+
+    // Role assign prompts include roleless seats!
+    const vampAssign = getActivePrompt(s)!;
+    expect(vampAssign.isRoleAssign).toBe(true);
+    expect(vampAssign.allowedTargetIds).toContain('seat_5');
+    s = selectOrAutoCommitTarget(s, 'seat_1'); // Vampir assign
+
+    // While Werwolf/Jäger/Gerber assigns remain open, Night 1 Vampir bite can target unassigned seats
+    const vampBiteN1 = getActivePrompt(s)!;
+    expect(vampBiteN1.promptId).toBe('vampire_pack_bite');
+    expect(vampBiteN1.allowedTargetIds).toContain('seat_5');
+    s = selectOrAutoCommitTarget(s, 'seat_4'); // Vampir bites seat_4 (later Gerber)
+
+    // Assign Werwolf -> seat_2, Wolf kills Jäger (seat_3) after Jäger is assigned later? Assign Werwolf first:
+    s = selectOrAutoCommitTarget(s, 'seat_2'); // Werwolf assign
+    s = selectOrAutoCommitTarget(s, 'seat_3'); // Wolf bites seat_3 (soon Jäger)
+    s = selectOrAutoCommitTarget(s, 'seat_3'); // Jäger assign
+    s = selectOrAutoCommitTarget(s, 'seat_4'); // Gerber assign -> all slots filled -> auto-advances to Dawn 1!
+
+    // At Dawn 1, reactive Jäger shot prompt MUST exclude roleless seat_5 & seat_6!
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    const hunterPrompt = getActivePrompt(s)!;
+    expect(hunterPrompt.promptId).toBe('jäger_schuss');
+    expect(hunterPrompt.allowedTargetIds).not.toContain('seat_5');
+    expect(hunterPrompt.allowedTargetIds).not.toContain('seat_6');
+    expect(hunterPrompt.allowedTargetIds).toEqual(['seat_1', 'seat_2', 'seat_4']);
+
+    s = skipCurrentPrompt(s); // Skip hunter shot -> still Day/Vote
+    s = advancePhase(s); // Day 1
+    s = advancePhase(s); // Vote 1
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+
+    // Roleless seats CANNOT be lynched or toggled in Vote!
+    const afterToggleEmpty = toggleLynchTarget(s, 'seat_5');
+    expect(afterToggleEmpty.selectedLynchIds).toEqual([]);
+    const afterCommitEmpty = commitLynchVotes(s, ['seat_5']);
+    expect(afterCommitEmpty.evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+    expect(afterCommitEmpty.evaluation.lynchesUsedToday).toBe(0);
+
+    // Pre-assigned setup with 2 extra roleless seats disables seat_5/seat_6 right from Night 1 step 1
+    let pre = createInitialStore();
+    for (let i = 0; i < 5; i += 1) pre = addSeat(pre);
+    pre = assignRole(pre, 'seat_1', 'Werwolf');
+    pre = assignRole(pre, 'seat_2', 'Hexe');
+    pre = assignRole(pre, 'seat_3', 'Dorfbewohner');
+    pre = startGame(pre);
+    const packPrompt = getActivePrompt(pre)!;
+    expect(packPrompt.promptId).toBe('pack_hunt');
+    expect(packPrompt.allowedTargetIds).toEqual(['seat_2', 'seat_3']);
+    expect(packPrompt.allowedTargetIds).not.toContain('seat_4');
+    expect(packPrompt.allowedTargetIds).not.toContain('seat_5');
+  });
 });

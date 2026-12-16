@@ -187,6 +187,12 @@ export type NightEdge = {
   readonly groupColor?: string;
   readonly subjectPlayerId?: string;
   readonly pullAnchorHouseId?: string;
+  readonly blockedBy?: {
+    readonly defenseType: string;
+    readonly sourcePlayerId: string;
+    readonly icon: string;
+    readonly label: string;
+  };
 };
 
 export type PhaseReport = {
