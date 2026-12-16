@@ -190,7 +190,12 @@ export function evaluateLog(
           for (const p of Array.from(db.playersMap.values()).sort(
             (a, b) => a.seatIndex - b.seatIndex,
           )) {
+            p.protectedBy = undefined;
             currentHouseOccupancy[p.playerId] = p.alive ? [p.playerId] : [];
+          }
+        } else if (fact.at.stage === 'Day') {
+          for (const p of db.playersMap.values()) {
+            p.protectedBy = undefined;
           }
         } else if (fact.at.stage === 'Dawn') {
           const report = {

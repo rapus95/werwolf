@@ -1346,5 +1346,58 @@ wake_order {
       sourcePlayerId: 'Hexe',
       icon: '🧪',
     });
+
+    // 21d: Active Heiltrank takes priority over passive VampirImmunität on a lone Vampir (live Night + Dawn),
+    // and protectedBy clears once Day 1 is reached!
+    const activeBeatsPassiveLog = [...vampSoloLog];
+    addAction(activeBeatsPassiveLog, 1, 'Night', 'witch_heal', 'Hexe', [eff('Heiltrank')], ['V']);
+    const nightHealVamp = evaluateLog(activeBeatsPassiveLog, ir);
+    expect(nightHealVamp.edges.find((e) => e.category === 'attack')?.blockedBy).toMatchObject({
+      defenseType: 'Heiltrank',
+      sourcePlayerId: 'Hexe',
+      icon: '🧪',
+    });
+
+    addPhase(activeBeatsPassiveLog, 1, 'Dawn');
+    const dawnHealVamp = evaluateLog(activeBeatsPassiveLog, ir);
+    expect(dawnHealVamp.edges.find((e) => e.category === 'attack')?.blockedBy).toMatchObject({
+      defenseType: 'Heiltrank',
+      sourcePlayerId: 'Hexe',
+      icon: '🧪',
+    });
+    expect(dawnHealVamp.players.find((p) => p.playerId === 'V')?.protectedBy).toBe('Heiltrank');
+
+    addPhase(activeBeatsPassiveLog, 1, 'Day');
+    const dayHealVamp = evaluateLog(activeBeatsPassiveLog, ir);
+    expect(dayHealVamp.players.find((p) => p.playerId === 'V')?.protectedBy).toBeUndefined();
+
+    // 21e: Guard moves into Vampir's house to protect it -> Guard himself is inside V's house, so active GuardSchutz
+    // absorbs the Wolfsbiss there (blockedBy: GuardSchutz 🛡️) and sacrifices Guard (WächterOpfer) while V stays alive!
+    const vampGuardLog = setupBasePlayers({
+      Lukas: ['Werwolf'],
+      G: ['Guard'],
+      V: ['Vampir'],
+    });
+    addPhase(vampGuardLog, 1, 'Night');
+    addAction(
+      vampGuardLog,
+      1,
+      'Night',
+      'guard_protect',
+      'G',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['V'],
+    );
+    addAction(vampGuardLog, 1, 'Night', 'pack_hunt', 'Lukas', [eff('Wolfsbiss')], ['V']);
+    expect(evaluateLog(vampGuardLog, ir).edges.find((e) => e.category === 'attack')?.blockedBy).toMatchObject({
+      defenseType: 'GuardSchutz',
+      sourcePlayerId: 'G',
+      icon: '🛡️',
+    });
+    addPhase(vampGuardLog, 1, 'Dawn');
+    const dawnVampGuard = evaluateLog(vampGuardLog, ir);
+    expect(dawnVampGuard.players.find((p) => p.playerId === 'G')?.alive).toBe(false);
+    expect(dawnVampGuard.players.find((p) => p.playerId === 'G')?.deathCause).toBe('WächterOpfer');
+    expect(dawnVampGuard.players.find((p) => p.playerId === 'V')?.alive).toBe(true);
   });
 });

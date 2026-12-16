@@ -1049,7 +1049,9 @@ export function resolveCycleClaimsStratum3(
   };
 
   for (const claim of cycleClaims) {
-    const targetDefs = cycleDefenses.filter((d) => d.targetPlayerId === claim.targetPlayerId);
+    const targetDefs = cycleDefenses
+      .filter((d) => d.targetPlayerId === claim.targetPlayerId)
+      .sort((a, b) => Number(a.passive) - Number(b.passive));
 
     const evaluated = targetDefs
       .filter((def) => {
@@ -1469,6 +1471,7 @@ export function executeStratum4DeathsAndCascades(
       const deadPlayer = db.playersMap.get(dead.playerId)!;
 
       // 1. Role win condition check (win_on trigger + optional day/buff)
+      const winnerDisplayName = deadPlayer.name.trim() || `#${deadPlayer.seatIndex + 1}`;
       for (const rId of deadPlayer.roles) {
         const roleDef = ir.roles[rId];
         if (!roleDef) continue;
@@ -1479,7 +1482,7 @@ export function executeStratum4DeathsAndCascades(
             ? Boolean(hasActiveBuff(db, dead.playerId, wc.buff, at.day))
             : false;
           if (dayMatches || buffMatches) {
-            const msg = `${dead.playerId} (${roleDef.name}) gewinnt solo durch ${dead.cause} an Tag ${at.day}!`;
+            const msg = `${winnerDisplayName} (${roleDef.name}) gewinnt solo durch ${dead.cause} an Tag ${at.day}!`;
             assertFact(db, {
               kind: 'WinAlert',
               stratum: 4,
@@ -1491,7 +1494,7 @@ export function executeStratum4DeathsAndCascades(
             report.winAlerts.push({ playerId: dead.playerId, roleId: rId, message: msg });
           }
         } else if (!wc && roleDef.winOn && roleDef.winOn === dead.cause) {
-          const msg = `${dead.playerId} (${roleDef.name}) gewinnt durch ${dead.cause}!`;
+          const msg = `${winnerDisplayName} (${roleDef.name}) gewinnt durch ${dead.cause}!`;
           assertFact(db, {
             kind: 'WinAlert',
             stratum: 4,

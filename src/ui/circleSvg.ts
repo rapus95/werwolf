@@ -442,14 +442,17 @@ export function renderCircleSvg(
 
   const defenseContactDefs: string[] = [];
   const defenseContactItems: string[] = [];
+  const seatsWithDefenseContact = new Set<string>();
   let defenseUidSeq = 0;
 
   const pushDefenseContactVisual = (
+    targetId: string,
     targetPt: Point,
     ang: number,
     blockedBy: NonNullable<NightEdge['blockedBy']>,
     opacity: string,
   ): void => {
+    seatsWithDefenseContact.add(targetId);
     defenseUidSeq += 1;
     const uid = defenseUidSeq;
     const px = targetPt.x + Math.cos(ang) * nodeR;
@@ -552,7 +555,13 @@ export function renderCircleSvg(
             const ctrlX = (fromPt.x + toPt.x) / 2 + (-dy / len) * offset;
             const ctrlY = (fromPt.y + toPt.y) / 2 + (dx / len) * offset;
             const ang = Math.atan2(ctrlY - toPt.y, ctrlX - toPt.x);
-            pushDefenseContactVisual(toPt, ang, edge.blockedBy, spotlight ? (isCausal ? '1' : '0.15') : '1');
+            pushDefenseContactVisual(
+              targetId,
+              toPt,
+              ang,
+              edge.blockedBy,
+              spotlight ? (isCausal ? '1' : '0.15') : '1',
+            );
           }
           return `<path data-edge-id="${escapeXml(edge.id)}" data-causal="${isCausal ? 'true' : 'false'}" ${isBlockedAttack ? `data-attack-blocked="true" data-blocked-by="${escapeXml(edge.blockedBy!.defenseType)}"` : ''} d="${d}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" ${dash} opacity="${edgeOpacity}" marker-end="url(#arrow-${edge.category})" />`;
         })
@@ -602,6 +611,7 @@ export function renderCircleSvg(
             const op = spotlight ? (item.isCausal ? '1' : '0.15') : isBlocked ? '0.88' : '1';
             if (isBlocked && item.edge.blockedBy) {
               pushDefenseContactVisual(
+                targetId,
                 targetPt,
                 ang,
                 item.edge.blockedBy,
@@ -705,12 +715,15 @@ export function renderCircleSvg(
       const roleText =
         showRolesOnSeat && p.roles.length > 0 ? p.roles.join('+') : isSetupView ? '' : '–';
 
+      const hasDefenseContact = seatsWithDefenseContact.has(p.playerId);
+      const isNightOrDawn = currentPhase.stage === 'Night' || currentPhase.stage === 'Dawn';
+
       const statusBadges: string[] = [];
       if (p.druggedDay === currentPhase.day) statusBadges.push('💊');
-      if (p.buffs.includes('GuardExtraLife')) statusBadges.push('✨');
+      if (p.buffs.includes('GuardExtraLeben') || p.buffs.includes('GuardExtraLife')) statusBadges.push('✨');
       if (p.pimpId) statusBadges.push('⛓️');
       if (p.bittenPending) statusBadges.push('🩸');
-      if (p.protectedBy) statusBadges.push('🛡️');
+      if (p.protectedBy && isNightOrDawn && !hasDefenseContact) statusBadges.push('🛡️');
       if (p.loversWith.length > 0) statusBadges.push('💘');
 
       const isDead = !p.alive;
@@ -722,7 +735,7 @@ export function renderCircleSvg(
       const freshMisses = freshMissByHouse.get(p.playerId);
       const isFreshMiss = Boolean(freshMisses && freshMisses.length > 0 && !isDead);
 
-      if (isFreshSaved && !statusBadges.includes('🛡️')) {
+      if (isFreshSaved && !hasDefenseContact && !statusBadges.includes('🛡️')) {
         statusBadges.push('🛡️');
       }
 
