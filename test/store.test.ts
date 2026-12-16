@@ -59,6 +59,11 @@ import {
   buildTimelineNodes,
   getTimeTravelContext,
 } from '../src/store/timeline.ts';
+import {
+  buildDebugReport,
+  formatDebugReportFilename,
+  parseImportedLogOrReport,
+} from '../src/store/debugReport.ts';
 import { detectGameOutcome, detectSoleWinningFaction } from '../src/ui/roleInfo.ts';
 
 describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () => {
@@ -1067,5 +1072,124 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(detectGameOutcome(gerberWin.ir, gerberWin.evaluation)?.kind).toBe('win');
     expect(detectGameOutcome(gerberWin.ir, gerberWin.evaluation)?.label).toContain('Gerber');
     expect(advancePhase(gerberWin).evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+  });
+
+  it('ignores cardless extra seats in win/draw outcome after Night 1 and supports Bugreport export & round-trip import', () => {
+    // 1a. 6 seats, only 4 cards (Vampir, Werwolf, Hexe, Gerber; 0x Dorfbewohner) -> 2 seats remain roles: []
+    // Hexe bitten at Nightfall -> leaves Gerber + 2 cardless seats -> Nightfall short victory!
+    let s = createInitialStore();
+    for (let i = 0; i < 6; i += 1) s = addSeat(s);
+    for (const rId of ['Vampir', 'Werwolf', 'Hexe', 'Gerber']) {
+      s = addRoleFromCatalog(s, rId);
+    }
+    s = startGame(s);
+    s = selectOrAutoCommitTarget(s, 'seat_1'); // Vampir assign
+    s = selectOrAutoCommitTarget(s, 'seat_4'); // Vampir bites Hexe
+    s = selectOrAutoCommitTarget(s, 'seat_3'); // Werwolf assign
+    s = selectOrAutoCommitTarget(s, 'seat_2'); // Werwolf attacks Gerber
+    s = selectOrAutoCommitTarget(s, 'seat_4'); // Hexe assign
+    s = selectOrAutoCommitTarget(s, 'seat_2'); // Hexe heals Gerber
+    s = selectOrAutoCommitTarget(s, 'seat_3'); // Hexe poisons Werwolf
+    s = selectOrAutoCommitTarget(s, 'seat_2'); // Gerber assign -> auto-advances to Dawn 1
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_5')?.roles).toEqual([]);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_6')?.roles).toEqual([]);
+    expect(detectGameOutcome(s.ir, s.evaluation)).toBeNull();
+    s = advancePhase(s); // Day 1
+    s = advancePhase(s); // Vote 1
+    s = commitLynchVotes(s, ['seat_1']); // Lynch Vampir -> Nightfall 1 kills Hexe -> Gerber + 2 cardless seats!
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Nightfall' });
+    expect(detectGameOutcome(s.ir, s.evaluation)?.kind).toBe('win');
+    expect(detectGameOutcome(s.ir, s.evaluation)?.label).toBe('Dorf gewinnt!');
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_4')?.alive).toBe(false);
+
+    // 1b. Exact scenario: 6 seats, only Gerber + Hexe + 2 cardless seats survive after Vampir & Werwolf die -> Dorf gewinnt!
+    let gerberWitch = createInitialStore();
+    for (let i = 0; i < 6; i += 1) gerberWitch = addSeat(gerberWitch);
+    for (const rId of ['Vampir', 'Werwolf', 'Hexe', 'Gerber']) {
+      gerberWitch = addRoleFromCatalog(gerberWitch, rId);
+    }
+    gerberWitch = startGame(gerberWitch);
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_1'); // Vampir assign
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_3'); // Vampir bites Werwolf (already dead by Dawn -> Nightfall empty)
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_3'); // Werwolf assign
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_2'); // Werwolf attacks Gerber
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_4'); // Hexe assign
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_2'); // Hexe heals Gerber
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_3'); // Hexe poisons Werwolf
+    gerberWitch = selectOrAutoCommitTarget(gerberWitch, 'seat_2'); // Gerber assign -> Dawn 1
+    expect(gerberWitch.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    gerberWitch = advancePhase(gerberWitch); // Day 1
+    gerberWitch = advancePhase(gerberWitch); // Vote 1
+    gerberWitch = commitLynchVotes(gerberWitch, ['seat_1']); // Lynch Vampir -> Nightfall 1 (empty)
+
+    // Only Gerber (seat_2), Hexe (seat_4), and cardless seat_5 & seat_6 are alive!
+    const outcome = detectGameOutcome(gerberWitch.ir, gerberWitch.evaluation);
+    expect(outcome).toEqual({
+      kind: 'win',
+      icon: '🏘️',
+      label: 'Dorf gewinnt!',
+    });
+    expect(gerberWitch.evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+    expect(gerberWitch.scheduledPrompts).toEqual([]);
+    expect(advancePhase(gerberWitch).evaluation.currentPhase).toEqual({ day: 1, stage: 'Vote' });
+
+    // 2. All assigned players die while 2 cardless seats remain -> Draw!
+    let drawExtraSeats = createInitialStore();
+    for (let i = 0; i < 4; i += 1) drawExtraSeats = addSeat(drawExtraSeats);
+    drawExtraSeats = addRoleFromCatalog(drawExtraSeats, 'Werwolf');
+    drawExtraSeats = addRoleFromCatalog(drawExtraSeats, 'Hexe');
+    drawExtraSeats = startGame(drawExtraSeats);
+    drawExtraSeats = selectOrAutoCommitTarget(drawExtraSeats, 'seat_1'); // Wolf assign
+    drawExtraSeats = selectOrAutoCommitTarget(drawExtraSeats, 'seat_2'); // Wolf attacks Hexe
+    drawExtraSeats = selectOrAutoCommitTarget(drawExtraSeats, 'seat_2'); // Hexe assign
+    drawExtraSeats = skipCurrentPrompt(drawExtraSeats); // Hexe heal skip
+    drawExtraSeats = selectOrAutoCommitTarget(drawExtraSeats, 'seat_1'); // Hexe poisons Wolf -> Dawn 1
+    expect(drawExtraSeats.evaluation.currentPhase).toEqual({ day: 1, stage: 'Dawn' });
+    // seat_3 & seat_4 are still alive (cardless), while all role-bearing players died!
+    expect(detectGameOutcome(drawExtraSeats.ir, drawExtraSeats.evaluation)).toEqual({
+      kind: 'draw',
+      icon: '💀',
+      label: 'Unentschieden — Alle sind gestorben!',
+    });
+    expect(drawExtraSeats.scheduledPrompts).toEqual([]);
+
+    // 3. Bugreport builder + round-trip import
+    const report = buildDebugReport(
+      gerberWitch,
+      '  Gerber und Hexe leben noch mit 2 leeren Plätzen  ',
+      {
+        appVersion: '0.9.4',
+        exportedAt: '2026-12-16T05:50:00.000Z',
+        environment: {
+          userAgent: 'TestUA',
+          viewport: { width: 390, height: 844 },
+        },
+      },
+    );
+    expect(report.schema).toBe('werwolf-dm-bugreport/v1');
+    expect(report.appVersion).toBe('0.9.4');
+    expect(report.feedback).toBe('Gerber und Hexe leben noch mit 2 leeren Plätzen');
+    expect(report.log).toEqual(gerberWitch.log);
+    expect(report.snapshot.gameOutcome).toEqual({
+      kind: 'win',
+      icon: '🏘️',
+      label: 'Dorf gewinnt!',
+    });
+    expect(report.snapshot.players.length).toBe(6);
+    expect(formatDebugReportFilename(new Date('2026-12-16T06:45:00'))).toBe(
+      'werwolf-dm-bugreport-2026-12-16-0645.json',
+    );
+
+    const parsedReport = parseImportedLogOrReport(JSON.parse(JSON.stringify(report)));
+    expect(parsedReport).not.toBeNull();
+    expect(parsedReport?.facts.length).toBe(gerberWitch.log.length);
+    expect(parsedReport?.config?.setupDeck?.some((sl) => sl.roles[0] === 'Gerber' && sl.count === 1)).toBe(
+      true,
+    );
+
+    const parsedRaw = parseImportedLogOrReport(JSON.parse(JSON.stringify(gerberWitch.log)));
+    expect(parsedRaw?.facts.length).toBe(gerberWitch.log.length);
+    expect(parseImportedLogOrReport({ schema: 'wrong' })).toBeNull();
   });
 });

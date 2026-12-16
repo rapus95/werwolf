@@ -1,5 +1,12 @@
 import type { GroundFact } from '../engine/types.ts';
 import {
+  buildDebugReport,
+  formatDebugReportFilename,
+  getAppVersion,
+  parseImportedLogOrReport,
+  type ParsedImportPayload,
+} from '../store/debugReport.ts';
+import {
   getPlayerDisplayName,
   isFactDeletableInLog,
   type StoreState,
@@ -7,7 +14,7 @@ import {
 
 export type LogViewCallbacks = {
   readonly onDeleteFact: (factId: string) => void;
-  readonly onImportLog: (facts: readonly GroundFact[]) => void;
+  readonly onImportPayload: (payload: ParsedImportPayload) => void;
   readonly onCloseLog: () => void;
 };
 
@@ -58,8 +65,27 @@ export function renderLogView(
   container: HTMLElement,
   state: StoreState,
   cb: LogViewCallbacks,
+  options?: { readonly initialOpenBugReport?: boolean },
 ): void {
   const players = state.evaluation.players;
+  const openBugReport = Boolean(options?.initialOpenBugReport);
+  const appVersion = getAppVersion();
+  const phase = state.evaluation.currentPhase;
+  const phaseSummary = phase.day > 0 ? `${phase.stage} ${phase.day}` : 'Setup';
+
+  let canShareFile = false;
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.canShare === 'function' &&
+      typeof File === 'function'
+    ) {
+      const probe = new File(['{}'], 'werwolf-dm-bugreport.json', { type: 'application/json' });
+      canShareFile = navigator.canShare({ files: [probe] });
+    }
+  } catch {
+    canShareFile = false;
+  }
 
   container.innerHTML = `
     <div class="subview-wrap">
@@ -70,11 +96,30 @@ export function renderLogView(
             <h2>Log (${state.log.length})</h2>
           </div>
           <div class="btn-row-compact">
+            <button type="button" class="btn btn-secondary btn-sm ${openBugReport ? 'is-active' : ''}" id="toggle-bugreport-btn">🐞 Bugreport</button>
             <button type="button" class="btn btn-secondary btn-sm" id="export-log-btn">⬇ Export</button>
             <button type="button" class="btn btn-secondary btn-sm" id="import-log-btn">⬆ Import</button>
             <input type="file" id="import-log-file" accept=".json,application/json" style="display:none" />
           </div>
         </div>
+        <details class="debug-report-box" id="debug-report-box" ${openBugReport ? 'open' : ''}>
+          <summary class="debug-report-summary">🐞 Bugreport / Debug-Export</summary>
+          <div class="debug-report-body">
+            <label class="bugreport-label" for="bugreport-feedback">Was ist falsch?</label>
+            <textarea id="bugreport-feedback" class="bugreport-textarea" rows="3" placeholder="Kurz beschreiben, was passiert ist und was du erwartet hast…"></textarea>
+            <div class="bugreport-meta muted small">v${esc(appVersion)} · ${state.log.length} Log-Einträge · ${esc(phaseSummary)}</div>
+            <div class="btn-row-compact">
+              <button type="button" class="btn btn-primary btn-sm" id="download-bugreport-btn">⬇ Bugreport (.json)</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="copy-bugreport-btn">📋 Kopieren</button>
+              ${
+                canShareFile
+                  ? '<button type="button" class="btn btn-secondary btn-sm" id="share-bugreport-btn">📤 Teilen</button>'
+                  : ''
+              }
+            </div>
+            <span class="bugreport-status muted small" id="bugreport-status" role="status"></span>
+          </div>
+        </details>
         ${
           state.log.length === 0
             ? '<p class="muted">Leer.</p>'
@@ -110,6 +155,94 @@ export function renderLogView(
     });
   });
 
+  const bugBox = container.querySelector<HTMLDetailsElement>('#debug-report-box');
+  const feedbackEl = container.querySelector<HTMLTextAreaElement>('#bugreport-feedback');
+  const statusEl = container.querySelector<HTMLElement>('#bugreport-status');
+
+  const createReportJson = (): { readonly filename: string; readonly json: string } => {
+    const report = buildDebugReport(state, feedbackEl?.value ?? '', {
+      environment: {
+        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
+        viewport:
+          typeof window !== 'undefined'
+            ? { width: window.innerWidth, height: window.innerHeight }
+            : undefined,
+        url: typeof location !== 'undefined' ? location.href : undefined,
+      },
+    });
+    return {
+      filename: formatDebugReportFilename(),
+      json: JSON.stringify(report, null, 2),
+    };
+  };
+
+  container.querySelector('#toggle-bugreport-btn')?.addEventListener('click', () => {
+    if (!bugBox) return;
+    bugBox.open = !bugBox.open;
+    if (bugBox.open) {
+      feedbackEl?.focus();
+    }
+  });
+
+  container.querySelector('#download-bugreport-btn')?.addEventListener('click', () => {
+    const { filename, json } = createReportJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    if (statusEl) statusEl.textContent = `✓ Gespeichert: ${filename}`;
+  });
+
+  container.querySelector('#copy-bugreport-btn')?.addEventListener('click', async () => {
+    const { json } = createReportJson();
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(json);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = json;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      }
+      ta.remove();
+    }
+    if (statusEl) {
+      statusEl.textContent = copied
+        ? '✓ Bugreport-JSON in Zwischenablage kopiert.'
+        : 'Konnte nicht automatisch kopieren — nutze ⬇ Bugreport (.json).';
+    }
+  });
+
+  container.querySelector('#share-bugreport-btn')?.addEventListener('click', async () => {
+    const { filename, json } = createReportJson();
+    try {
+      const file = new File([json], filename, { type: 'application/json' });
+      await navigator.share({
+        files: [file],
+        title: 'Werwolf DM Bugreport',
+        text: (feedbackEl?.value ?? '').trim() || undefined,
+      });
+      if (statusEl) statusEl.textContent = `✓ Geteilt: ${filename}`;
+    } catch {
+      // User aborted or share unavailable — no noise
+    }
+  });
+
   container.querySelector('#export-log-btn')?.addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(state.log, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -130,20 +263,12 @@ export function renderLogView(
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as unknown;
-      if (
-        !Array.isArray(parsed) ||
-        !parsed.every(
-          (item) =>
-            item &&
-            typeof item === 'object' &&
-            typeof (item as GroundFact).id === 'string' &&
-            typeof (item as GroundFact).kind === 'string',
-        )
-      ) {
-        window.alert('Ungültiges Werwolf-DM JSON-Log.');
+      const payload = parseImportedLogOrReport(parsed);
+      if (!payload) {
+        window.alert('Ungültiges Werwolf-DM JSON-Log oder Bugreport-Format.');
         return;
       }
-      cb.onImportLog(parsed as readonly GroundFact[]);
+      cb.onImportPayload(payload);
     } catch {
       window.alert('JSON-Datei konnte nicht gelesen werden.');
     } finally {

@@ -130,6 +130,7 @@ function playTimerChime(muted: boolean): void {
 export function mountApp(root: HTMLElement): void {
   let state: StoreState = createInitialStore();
   let lastViewKey = '';
+  let openBugReportOnLog = false;
   let timerDefaultSec = 180;
   let timerMode: 'countdown' | 'stopwatch' = 'countdown';
   let timerMuted = false;
@@ -357,6 +358,7 @@ export function mountApp(root: HTMLElement): void {
     root.querySelectorAll<HTMLElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.tab as AppTab;
+        if (tab !== 'log') openBugReportOnLog = false;
         update({ ...state, activeTab: tab }, { saveLog: false });
       });
     });
@@ -762,27 +764,51 @@ export function mountApp(root: HTMLElement): void {
         }
       }
     } else if (state.activeTab === 'log') {
-      renderLogView(mainEl, state, {
-        onDeleteFact: (factId) => update(deleteFactById(state, factId)),
-        onImportLog: (facts) =>
-          update(
-            createInitialStore(facts, state.customHouseRules, {
-              setupDeck: state.setupDeck,
-              callDeadRoles: state.callDeadRoles,
-              sinkInactiveRoles: state.sinkInactiveRoles,
-              seerMode: state.seerMode,
-              setupStep: state.setupStep,
-              activeView: state.activeView,
-              roomLayout: state.roomLayout,
-            }),
-          ),
-        onCloseLog: () => update({ ...state, activeTab: 'circle' }, { saveLog: false }),
-      });
+      const initialOpenBugReport = openBugReportOnLog;
+      openBugReportOnLog = false;
+      renderLogView(
+        mainEl,
+        state,
+        {
+          onDeleteFact: (factId) => update(deleteFactById(state, factId)),
+          onImportPayload: (payload) => {
+            const nextRules = payload.customHouseRules ?? state.customHouseRules;
+            const rulesChanged =
+              payload.customHouseRules !== undefined &&
+              payload.customHouseRules !== state.customHouseRules;
+            update(
+              createInitialStore(payload.facts, nextRules, {
+                setupDeck: state.setupDeck,
+                callDeadRoles: state.callDeadRoles,
+                sinkInactiveRoles: state.sinkInactiveRoles,
+                seerMode: state.seerMode,
+                setupStep: state.setupStep,
+                activeView: state.activeView,
+                roomLayout: state.roomLayout,
+                ...(payload.config ?? {}),
+              }),
+              { saveRules: rulesChanged },
+            );
+          },
+          onCloseLog: () => {
+            openBugReportOnLog = false;
+            update({ ...state, activeTab: 'circle' }, { saveLog: false });
+          },
+        },
+        { initialOpenBugReport },
+      );
     } else {
       renderDslView(mainEl, state, {
         onApplyHouseRules: (src) =>
           update(updateHouseRules(state, src), { saveLog: false, saveRules: true }),
-        onOpenLogView: () => update({ ...state, activeTab: 'log' }, { saveLog: false }),
+        onOpenLogView: () => {
+          openBugReportOnLog = false;
+          update({ ...state, activeTab: 'log' }, { saveLog: false });
+        },
+        onOpenBugReport: () => {
+          openBugReportOnLog = true;
+          update({ ...state, activeTab: 'log' }, { saveLog: false });
+        },
       });
     }
 

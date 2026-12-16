@@ -61,20 +61,21 @@ function detectSoleWinningFactionFromList(
   ir: CompiledProgram,
   group: readonly PlayerRuntimeState[],
 ): SoleWinner | null {
-  if (group.length === 0 || group.some((p) => p.roles.length === 0)) return null;
+  const assigned = group.filter((p) => p.roles.length > 0);
+  if (assigned.length === 0) return null;
 
-  if (group.length === 2 && group[0]!.loversWith.includes(group[1]!.playerId)) {
-    const pa = getPlayerWinningParty(ir, group[0]!);
-    const pb = getPlayerWinningParty(ir, group[1]!);
+  if (assigned.length === 2 && assigned[0]!.loversWith.includes(assigned[1]!.playerId)) {
+    const pa = getPlayerWinningParty(ir, assigned[0]!);
+    const pb = getPlayerWinningParty(ir, assigned[1]!);
     if (pa && pb && pa.key !== pb.key) {
       return { icon: '💘', label: 'Liebespaar gewinnt!' };
     }
   }
 
-  const parties = group
+  const parties = assigned
     .map((p) => getPlayerWinningParty(ir, p))
     .filter((party): party is WinningParty => party !== null);
-  if (parties.length !== group.length) return null;
+  if (parties.length !== assigned.length) return null;
 
   const uniqueKeys = new Set(parties.map((party) => party.key));
   if (uniqueKeys.size !== 1) return null;
@@ -89,7 +90,7 @@ export function detectSoleWinningFaction(
 ): SoleWinner | null {
   return detectSoleWinningFactionFromList(
     ir,
-    players.filter((p) => p.alive),
+    players.filter((p) => p.alive && p.roles.length > 0),
   );
 }
 
@@ -176,10 +177,42 @@ export function detectGameOutcome(
     return null;
   }
 
-  const sole = detectSoleWinningFaction(ir, evaluation.players);
+  const hasAnyAssignedRole = evaluation.players.some((p) => p.roles.length > 0);
+  if (!hasAnyAssignedRole) return null;
+
+  const livingAssigned = living.filter((p) => p.roles.length > 0);
+  if (livingAssigned.length === 0) {
+    if (evaluation.currentPhase.stage === 'Nightfall') {
+      const nightfallVictims = evaluation.players.filter(
+        (p) =>
+          p.roles.length > 0 &&
+          p.diedAt?.day === evaluation.currentPhase.day &&
+          p.diedAt?.stage === 'Nightfall',
+      );
+      if (nightfallVictims.length > 0) {
+        const sole = detectSoleWinningFactionFromList(ir, nightfallVictims);
+        if (sole !== null) {
+          return {
+            kind: 'win',
+            icon: sole.icon,
+            label: sole.label,
+            detail: 'Kurzer Sieg — letzte Überlebende sterben danach in der Abenddämmerung',
+            isShortVictory: true,
+          };
+        }
+      }
+    }
+    return {
+      kind: 'draw',
+      icon: '💀',
+      label: 'Unentschieden — Alle sind gestorben!',
+    };
+  }
+
+  const sole = detectSoleWinningFactionFromList(ir, livingAssigned);
   if (sole === null) return null;
 
-  if (areAllLivingDoomedByDeferredKill(living)) {
+  if (areAllLivingDoomedByDeferredKill(livingAssigned)) {
     return {
       kind: 'win',
       icon: sole.icon,
