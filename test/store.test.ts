@@ -929,9 +929,11 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(dealerInsp?.signal).toBe('reveal');
     expect(dealerInsp?.label).toBe('💊 Drogendealer');
 
-    // Switch mode dynamically to 'reveal' -> normal seer_check also reveals exact role!
+    // Switch mode dynamically to 'reveal' -> normal seer_check also reveals exact role (ByPlayer), while drugged stays ByHouse!
     s = setSeerMode(s, 'reveal');
     expect(s.ir.ambiguities).toEqual([]);
+    expect(s.ir.targetModes['SeherLinse']).toBe('ByPlayer');
+    expect(s.ir.targetModes['SeherVollLinse']).toBe('ByHouse');
     const revealCheck = s.evaluation.players.find((p) => p.playerId === 'Wolf')?.lastInspection;
     expect(revealCheck?.signal).toBe('reveal');
     expect(revealCheck?.label).toBe('🐺 Werwolf');
@@ -939,6 +941,8 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     // Switch mode dynamically to 'aura' -> even drugged scan is pure Aura!
     s = setSeerMode(s, 'aura');
     expect(s.ir.ambiguities).toEqual([]);
+    expect(s.ir.targetModes['SeherLinse']).toBe('ByPlayer');
+    expect(s.ir.targetModes['SeherVollLinse']).toBe('ByHouse');
   });
 
   it('handles delayed Vampirbiss Nightfall short victory, all-dead Draw, reactive empty pruning & clean Game-Over stop with Undo', () => {

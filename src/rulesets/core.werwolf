@@ -43,7 +43,7 @@ bind TargetMode(Wolfsbiss)      = ByHouse
 bind TargetMode(Gifttrank)      = ByHouse
 bind TargetMode(Heiltrank)      = ByHouse
 bind TargetMode(SeherLinse)     = ByPlayer
-bind TargetMode(SeherVollLinse) = ByPlayer
+bind TargetMode(SeherVollLinse) = ByHouse
 bind TargetMode(Lynch)          = ByPlayer
 bind TargetMode(Liebeskummer)   = ByPlayer
 bind TargetMode(Jägerschuss)    = ByPlayer
@@ -69,7 +69,7 @@ rule on_drug(Werwolf) => Action {
 }
 
 rule on_drug(Seher) => Action {
-  label: "Seherin (auf Drogen): voller Rollen-Scan"
+  label: "Seherin (auf Drogen): Haus-Rollen-Scan"
   select: 0..1 from alive where !self
   emit: [SeherVollLinse]
   hint: aura_inspect(SeherVollLinse)

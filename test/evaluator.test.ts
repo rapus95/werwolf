@@ -1400,4 +1400,49 @@ wake_order {
     expect(dawnVampGuard.players.find((p) => p.playerId === 'G')?.deathCause).toBe('WächterOpfer');
     expect(dawnVampGuard.players.find((p) => p.playerId === 'V')?.alive).toBe(true);
   });
+
+  it('22. Regular Seher always auto-aims ByPlayer while drugged Seher scans ByHouse (all occupants revealed, empty house = none)', () => {
+    const log = setupBasePlayers({
+      Dealer: ['Drogendealer'],
+      D: ['Dorfmatratze'],
+      G: ['Guard'],
+      A: ['Werwolf'],
+      Seher: ['Seher'],
+    });
+    addPhase(log, 1, 'Night');
+    addAction(log, 1, 'Night', 'give_drugs', 'Dealer', [{ kind: 'drug' }], ['Seher']);
+    addAction(
+      log,
+      1,
+      'Night',
+      'guard_protect',
+      'G',
+      [eff('GuardSchutz'), { kind: 'move', subject: 'self', toLocation: true }],
+      ['A'],
+    );
+    addAction(log, 1, 'Night', 'visit_house', 'D', [{ kind: 'move', subject: 'self' }], ['A']);
+    addAction(log, 1, 'Night', 'pack_hunt', 'A', [eff('Wolfsbiss')], ['Dealer']);
+
+    // Regular Seher scans D while D is away at A -> ByPlayer still inspects D directly!
+    addAction(log, 1, 'Night', 'seer_check', 'Seher', [eff('SeherLinse')], ['D']);
+    const afterNormalSeer = evaluateLog(log, ir);
+    expect(afterNormalSeer.players.find((p) => p.playerId === 'D')?.lastInspection?.signal).toBe('good');
+
+    // Drugged Seher scans House A (occupants: A, G, D) -> ByHouse reveals ALL 3 occupants!
+    const houseScanLog = [...log];
+    addAction(houseScanLog, 1, 'Night', 'on_drug:Seher:1', 'Seher', [eff('SeherVollLinse')], ['A']);
+    const afterHouseScan = evaluateLog(houseScanLog, ir);
+    expect(afterHouseScan.players.find((p) => p.playerId === 'A')?.lastInspection?.signal).toBe('reveal');
+    expect(afterHouseScan.players.find((p) => p.playerId === 'A')?.lastInspection?.label).toBe('🐺 Werwolf');
+    expect(afterHouseScan.players.find((p) => p.playerId === 'G')?.lastInspection?.signal).toBe('reveal');
+    expect(afterHouseScan.players.find((p) => p.playerId === 'G')?.lastInspection?.label).toBe('🛡️ Guard');
+    expect(afterHouseScan.players.find((p) => p.playerId === 'D')?.lastInspection?.signal).toBe('reveal');
+    expect(afterHouseScan.players.find((p) => p.playerId === 'D')?.lastInspection?.label).toBe('🛏️ Dorfmatratze');
+
+    // Drugged Seher scans empty House G (G is away at A, and G had no prior ByPlayer inspection) -> 0 occupants inspected!
+    const emptyScanLog = [...log];
+    addAction(emptyScanLog, 1, 'Night', 'on_drug:Seher:1', 'Seher', [eff('SeherVollLinse')], ['G']);
+    const afterEmptyScan = evaluateLog(emptyScanLog, ir);
+    expect(afterEmptyScan.players.find((p) => p.playerId === 'G')?.lastInspection).toBeUndefined();
+  });
 });

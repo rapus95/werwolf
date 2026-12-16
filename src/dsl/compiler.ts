@@ -19,10 +19,10 @@ rule on_drug(Seher) => Action {
 struct SeherLinse <: RevealInfo
 
 rule on_drug(Seher) => Action {
-  label: "Seherin (auf Drogen): voller Rollen-Scan"
+  label: "Seherin (auf Drogen): Haus-Rollen-Scan"
   select: 0..1 from alive where !self
-  emit: [SeherLinse]
-  hint: aura_inspect(SeherLinse)
+  emit: [SeherVollLinse]
+  hint: aura_inspect(SeherVollLinse)
 }
 `,
 };

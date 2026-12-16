@@ -2,16 +2,13 @@ ruleset hausregeln extends freiburg
 
 // Lokale Hausregel-Erweiterungen (einkommentieren zum Aktivieren):
 //
-// // 1. Full-Reveal Seherin per Subtyping auf RevealInfo:
-// struct SeherLinse <: RevealInfo
-//
-// // 2. Heiltrank wirkt nicht gegen Vampirbisse:
+// // 1. Heiltrank wirkt nicht gegen Vampirbisse:
 // rule resolve(Vampirbiss, Heiltrank) => Pierce("Hausregel: Heiltrank heilt keinen Vampirbiss")
 //
-// // 3. Seherin prüft das Haus statt direkt die Person:
+// // 2. Normale Seherin prüft das Haus-Aura-Aggregat statt direkt die Person:
 // bind TargetMode(SeherLinse) = ByHouse
 //
-// // 4. Eigene Fraktion + Rolle komplett per .werwolf hinzufügen:
+// // 3. Eigene Fraktion + Rolle komplett per .werwolf hinzufügen:
 // struct KultFluch <: NachtAngriff
 // struct AuraKult  <: AuraBöse
 // bind TargetMode(KultFluch) = ByHouse

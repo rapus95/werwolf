@@ -1,5 +1,5 @@
 import { getAuraStructForPlayer, resolveInspectionOutcome } from '../engine/datalog.ts';
-import { dispatchMethod } from '../engine/dispatch.ts';
+import { dispatchMethod, isSubtype } from '../engine/dispatch.ts';
 import { getCausalSpotlightForPlayer } from '../engine/evaluator.ts';
 import { detectGameOutcome } from '../engine/outcome.ts';
 import { areRolelessSeatsDisabled } from '../engine/scheduler.ts';
@@ -228,6 +228,13 @@ export function renderCircleSvg(
     readonly innerFill: string;
     readonly ringColor: string;
     readonly accentColor: string;
+    readonly isHouseMode: boolean;
+    readonly emptyHouse?: boolean;
+    readonly revealCards?: readonly {
+      readonly icon: string;
+      readonly name: string;
+      readonly color: string;
+    }[];
   } | null = (() => {
     if (
       isSetupView ||
@@ -242,6 +249,148 @@ export function renderCircleSvg(
     const targetPlayer = players.find((pl) => pl.playerId === targetId);
     if (!targetPlayer) return null;
 
+    const lens = activePrompt.prompt.hint.lens;
+    const targetMode = state.ir.targetModes[lens] ?? 'ByPlayer';
+    const isHouseMode = targetMode === 'ByHouse' || targetMode === 'ByLocation';
+    const houseId = targetMode === 'ByLocation' ? targetPlayer.inHouseId : targetId;
+    const houseLabel = `Haus ${getPlayerDisplayName(players, houseId)}`;
+    const occupants = isHouseMode
+      ? (activeEval.houseOccupancy[houseId] ?? [])
+          .map((id) => players.find((pl) => pl.playerId === id))
+          .filter((pl): pl is PlayerRuntimeState => Boolean(pl))
+      : [targetPlayer];
+
+    const isRevealLens = Boolean(state.ir.types[lens] && isSubtype(state.ir.types, lens, 'RevealInfo'));
+
+    if (isHouseMode && isRevealLens) {
+      if (occupants.length === 0) {
+        return {
+          targetId,
+          targetLabel: houseLabel,
+          signal: 'reveal',
+          label: 'Niemand zuhause',
+          icon: '🏚️',
+          outerFill: '#1e293b',
+          innerFill: '#334155',
+          ringColor: '#94a3b8',
+          accentColor: '#94a3b8',
+          isHouseMode: true,
+          emptyHouse: true,
+          revealCards: [],
+        };
+      }
+
+      const revealCards = occupants
+        .map((occ) => {
+          const defs = occ.roles
+            .map((rId) => state.ir.roles[rId])
+            .filter((d): d is NonNullable<typeof d> => Boolean(d));
+          return {
+            icon: defs.map((d) => d.icon).join('') || '🎭',
+            name: defs.map((d) => d.name).join(' + ') || 'Ohne Rolle',
+            color: defs[0]?.color ?? '#38bdf8',
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+
+      return {
+        targetId,
+        targetLabel: houseLabel,
+        signal: 'reveal',
+        label: revealCards.map((c) => c.name).join(' · '),
+        icon: revealCards[0]!.icon,
+        outerFill: '#0c4a6e',
+        innerFill: '#0369a1',
+        ringColor: '#38bdf8',
+        accentColor: revealCards.length === 1 ? revealCards[0]!.color : '#38bdf8',
+        isHouseMode: true,
+        emptyHouse: false,
+        revealCards,
+      };
+    }
+
+    if (isHouseMode) {
+      if (occupants.length === 0) {
+        return {
+          targetId,
+          targetLabel: houseLabel,
+          signal: 'empty',
+          label: 'Haus leer',
+          icon: '🏚️',
+          outerFill: '#1e293b',
+          innerFill: '#334155',
+          ringColor: '#94a3b8',
+          accentColor: '#94a3b8',
+          isHouseMode: true,
+          emptyHouse: true,
+        };
+      }
+
+      const signals = occupants
+        .map((occ) => {
+          const aura = getAuraStructForPlayer(
+            {
+              playerId: occ.playerId,
+              name: occ.name,
+              seatIndex: occ.seatIndex,
+              alive: occ.alive,
+              roles: [...occ.roles],
+              tags: [...occ.tags],
+            },
+            state.ir,
+          );
+          const res = dispatchMethod('inspect', [lens, aura], state.ir.rules, state.ir.types);
+          return res.ok ? resolveInspectionOutcome(res, occ, state.ir) : null;
+        })
+        .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+      if (signals.length === 0) return null;
+      const countSuffix = occupants.length > 1 ? ` (${occupants.length})` : '';
+      const hasVamp = signals.some((s) => s.signal === 'vampire');
+      const hasEvil = signals.some((s) => s.signal === 'evil');
+      const allGood = signals.every((s) => s.signal === 'good');
+      if (hasVamp || hasEvil) {
+        return {
+          targetId,
+          targetLabel: houseLabel,
+          signal: hasVamp ? 'vampire' : 'evil',
+          label: `Böse${countSuffix}`,
+          icon: hasVamp ? '🧛' : '🐺',
+          outerFill: '#7f1d1d',
+          innerFill: '#b91c1c',
+          ringColor: '#ff4d4f',
+          accentColor: '#ef4444',
+          isHouseMode: true,
+        };
+      }
+      if (allGood) {
+        return {
+          targetId,
+          targetLabel: houseLabel,
+          signal: 'good',
+          label: `Gut${countSuffix}`,
+          icon: '🏘️',
+          outerFill: '#065f46',
+          innerFill: '#15803d',
+          ringColor: '#4ade80',
+          accentColor: '#22c55e',
+          isHouseMode: true,
+        };
+      }
+      return {
+        targetId,
+        targetLabel: houseLabel,
+        signal: 'neutral',
+        label: `Neutral${countSuffix}`,
+        icon: '👁️',
+        outerFill: '#78350f',
+        innerFill: '#b45309',
+        ringColor: '#fbbf24',
+        accentColor: '#f59e0b',
+        isHouseMode: true,
+      };
+    }
+
     const aura = getAuraStructForPlayer(
       {
         playerId: targetPlayer.playerId,
@@ -255,7 +404,7 @@ export function renderCircleSvg(
     );
     const res = dispatchMethod(
       'inspect',
-      [activePrompt.prompt.hint.lens, aura],
+      [lens, aura],
       state.ir.rules,
       state.ir.types,
     );
@@ -275,6 +424,7 @@ export function renderCircleSvg(
         innerFill: '#0369a1',
         ringColor: '#38bdf8',
         accentColor: primaryRole?.color ?? '#38bdf8',
+        isHouseMode: false,
       };
     }
     if (resolved.signal === 'good') {
@@ -288,6 +438,7 @@ export function renderCircleSvg(
         innerFill: '#15803d',
         ringColor: '#4ade80',
         accentColor: '#22c55e',
+        isHouseMode: false,
       };
     }
     if (resolved.signal === 'evil' || resolved.signal === 'vampire') {
@@ -301,6 +452,7 @@ export function renderCircleSvg(
         innerFill: '#b91c1c',
         ringColor: '#ff4d4f',
         accentColor: '#ef4444',
+        isHouseMode: false,
       };
     }
     return {
@@ -313,6 +465,7 @@ export function renderCircleSvg(
       innerFill: '#b45309',
       ringColor: '#fbbf24',
       accentColor: '#f59e0b',
+      isHouseMode: false,
     };
   })();
 
@@ -1014,24 +1167,64 @@ export function renderCircleSvg(
     return btns.length > 0 ? `<g class="svg-overlay-controls">${btns.join('')}</g>` : '';
   })();
 
-  const fullscreenRevealHtml =
-    auraReveal && auraReveal.signal === 'reveal'
-      ? `<div class="fullscreen-reveal-overlay" id="fullscreen-reveal-overlay" role="dialog" aria-modal="true" aria-label="Rollen-Enthüllung">
-           <div class="fullscreen-reveal-card" style="--reveal-color:${escapeXml(auraReveal.accentColor)}">
-             <div class="fullscreen-reveal-meta">
-               <span>🔮 Für die Seherin</span>
-               <span class="badge">${escapeXml(auraReveal.targetLabel)}</span>
-             </div>
-             <div class="fullscreen-reveal-icon">${escapeXml(auraReveal.icon)}</div>
-             <div class="fullscreen-reveal-role">${escapeXml(auraReveal.label)}</div>
-             <p class="muted small">Alle anderen Spieler-Rollen sind verdeckt.</p>
-             <div class="fullscreen-reveal-actions">
-               <button type="button" class="btn btn-primary btn-lg" id="fullscreen-reveal-confirm">✓ Gesehen &amp; Weiter</button>
-               <button type="button" class="btn btn-ghost btn-sm" id="fullscreen-reveal-cancel">✕ Andere Person</button>
-             </div>
-           </div>
-         </div>`
-      : '';
+  const fullscreenRevealHtml = (() => {
+    if (!auraReveal || auraReveal.signal !== 'reveal') return '';
+
+    const cancelLabel = auraReveal.isHouseMode ? '✕ Anderes Haus' : '✕ Andere Person';
+    const metaBadge =
+      auraReveal.isHouseMode && auraReveal.revealCards && auraReveal.revealCards.length > 1
+        ? `${auraReveal.targetLabel} · ${auraReveal.revealCards.length} Rollen`
+        : auraReveal.targetLabel;
+
+    let bodyHtml = '';
+    if (auraReveal.emptyHouse) {
+      bodyHtml = `
+        <div class="fullscreen-reveal-icon">🏚️</div>
+        <div class="fullscreen-reveal-role">Niemand zuhause</div>
+        <p class="muted small">Keine Rolle im Haus anwesend.</p>
+      `;
+    } else if (
+      auraReveal.isHouseMode &&
+      auraReveal.revealCards &&
+      auraReveal.revealCards.length > 1
+    ) {
+      bodyHtml = `
+        <div class="fullscreen-reveal-list">
+          ${auraReveal.revealCards
+            .map(
+              (c) => `
+            <div class="fullscreen-reveal-item" style="--card-color:${escapeXml(c.color)}">
+              <span class="fullscreen-reveal-item-icon">${escapeXml(c.icon)}</span>
+              <span class="fullscreen-reveal-item-name">${escapeXml(c.name)}</span>
+            </div>`,
+            )
+            .join('')}
+        </div>
+        <p class="muted small">Ohne Zuordnung — alle Rollen im Haus (andere Plätze verdeckt).</p>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="fullscreen-reveal-icon">${escapeXml(auraReveal.icon)}</div>
+        <div class="fullscreen-reveal-role">${escapeXml(auraReveal.label)}</div>
+        <p class="muted small">Alle anderen Spieler-Rollen sind verdeckt.</p>
+      `;
+    }
+
+    return `
+      <div class="fullscreen-reveal-overlay" id="fullscreen-reveal-overlay" role="dialog" aria-modal="true" aria-label="Rollen-Enthüllung">
+        <div class="fullscreen-reveal-card" style="--reveal-color:${escapeXml(auraReveal.accentColor)}">
+          <div class="fullscreen-reveal-meta">
+            <span>🔮 Für die Seherin</span>
+            <span class="badge">${escapeXml(metaBadge)}</span>
+          </div>
+          ${bodyHtml}
+          <div class="fullscreen-reveal-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="fullscreen-reveal-confirm">✓ Gesehen &amp; Weiter</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="fullscreen-reveal-cancel">${cancelLabel}</button>
+          </div>
+        </div>
+      </div>`;
+  })();
 
   const showLegend = !isSeatEdit && (edgesMarkup.trim().length > 0 || packAttackByTarget.size > 0);
   container.innerHTML = `

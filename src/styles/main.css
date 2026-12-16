@@ -813,6 +813,43 @@ select {
   overflow-y: auto;
 }
 
+.dsl-source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.dsl-source-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dsl-source-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dsl-source-code {
+  margin: 0;
+  padding: 10px 12px;
+  background: #020617;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.48;
+  color: #e2e8f0;
+  max-height: 520px;
+  overflow: auto;
+  white-space: pre;
+  max-width: 100%;
+}
+
 .role-doc {
   background: #0b1222;
   border: 1px solid var(--border);
@@ -2088,6 +2125,39 @@ select {
   color: var(--text);
 }
 
+.fullscreen-reveal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.fullscreen-reveal-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #1e293b;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-left: 4px solid var(--card-color, #38bdf8);
+  text-align: left;
+}
+
+.fullscreen-reveal-item-icon {
+  font-size: 1.85rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.fullscreen-reveal-item-name {
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
 .fullscreen-reveal-actions {
   display: flex;
   flex-direction: column;
@@ -2205,6 +2275,39 @@ select {
 .fullscreen-reveal-role {
   font-size: 1.75rem;
   font-weight: 800;
+  color: var(--text);
+}
+
+.fullscreen-reveal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.fullscreen-reveal-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #1e293b;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-left: 4px solid var(--card-color, #38bdf8);
+  text-align: left;
+}
+
+.fullscreen-reveal-item-icon {
+  font-size: 1.85rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.fullscreen-reveal-item-name {
+  font-size: 1.18rem;
+  font-weight: 700;
   color: var(--text);
 }
 
