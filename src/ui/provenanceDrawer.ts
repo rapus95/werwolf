@@ -12,6 +12,7 @@ export type ProvenanceDrawerCallbacks = {
   readonly onAssignRole: (playerId: string, roleId: string) => void;
   readonly onRemoveRole: (playerId: string, roleId: string) => void;
   readonly onRenamePlayer: (playerId: string, name: string) => void;
+  readonly onSwapSeatHot: (playerA: string, playerB: string) => void;
 };
 
 function esc(str: string): string {
@@ -68,6 +69,22 @@ export function renderProvenancePanel(
           <input type="text" id="inspector-rename-input" value="${esc(player.name)}" placeholder="Name" autocomplete="off" />
           <button type="submit" class="btn btn-secondary btn-sm">✓ Name</button>
         </form>
+        ${
+          players.length >= 2
+            ? `<div class="inline-form inspector-swap-row">
+                 <select id="inspector-swap-select" aria-label="Platz tauschen mit">
+                   ${players
+                     .filter((pl) => pl.playerId !== playerId)
+                     .map(
+                       (pl) =>
+                         `<option value="${esc(pl.playerId)}">${esc(getPlayerDisplayName(players, pl.playerId))}</option>`,
+                     )
+                     .join('')}
+                 </select>
+                 <button type="button" class="btn btn-secondary btn-sm" id="inspector-swap-btn">⇄ Platz tauschen</button>
+               </div>`
+            : ''
+        }
 
         <div class="drawer-section">
           <h3>Verlauf</h3>
@@ -150,6 +167,11 @@ export function renderProvenancePanel(
   renameForm?.addEventListener('submit', (ev) => {
     ev.preventDefault();
     if (renameInput) cb.onRenamePlayer(playerId, renameInput.value);
+  });
+
+  container.querySelector('#inspector-swap-btn')?.addEventListener('click', () => {
+    const sel = container.querySelector<HTMLSelectElement>('#inspector-swap-select');
+    if (sel?.value) cb.onSwapSeatHot(playerId, sel.value);
   });
 
   const reasonEl = container.querySelector<HTMLInputElement>('#dm-reason-input');

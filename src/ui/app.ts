@@ -3,6 +3,7 @@ import { detectGameOutcome } from '../engine/outcome.ts';
 import { areRolelessSeatsDisabled } from '../engine/scheduler.ts';
 import {
   loadPersistedState,
+  persistAuditLog,
   persistConfig,
   persistHouseRules,
   persistLog,
@@ -11,10 +12,13 @@ import {
   addPlayer,
   addRoleFromCatalog,
   addSeat,
+  adjustDeckCheckCount,
   advancePhase,
+  applyDeckCheckCounts,
   applyDMOverride,
   assignRole,
   assignSlotToPlayer,
+  cancelDeckCheckMode,
   clearCompletedPrompt,
   clearDeck,
   clearSeats,
@@ -26,6 +30,7 @@ import {
   decrementDeckSlot,
   deleteFactById,
   deleteTimeTravelFact,
+  enterDeckCheckMode,
   enterTimeTravel,
   exitTimeTravel,
   fillRemainingSeatsWithPassiveRole,
@@ -41,6 +46,7 @@ import {
   moveDeckSlot,
   moveSeatGroup,
   moveSeatToFreeSpace,
+  rebaseTimeTravelActor,
   rebaseTimeTravelFact,
   removeLastSeat,
   removePlayer,
@@ -50,22 +56,27 @@ import {
   reorderSeatPosition,
   resetGame,
   resetSeatsToCircle,
+  rotateRoom,
   selectOrAutoCommitTarget,
   selectPrompt,
   selectSeatGroup,
   setDmView,
   setInfoRoleId,
+  setRoomRotation,
   setSeatGroupRotation,
   setSeerMode,
   setSetupStep,
   skipCurrentPrompt,
   startGame,
+  startGameFromDeck,
   startNewRoundKeepTable,
+  swapSeatsHot,
   swapTwoSeats,
   toggleCallDeadRoles,
   toggleInspectMode,
   toggleLynchTarget,
   toggleSinkInactive,
+  toggleWakeOverlay,
   undoLastFact,
   undoLayoutChange,
   ungroupSeatGroup,
@@ -76,7 +87,7 @@ import {
 } from '../store/gameStore.ts';
 import { getTimeTravelContext } from '../store/timeline.ts';
 import { renderActionBar } from './actionBar.ts';
-import { renderCircleSvg } from './circleSvg.ts';
+import { renderCircleSvg, type WakeOverlayModel } from './circleSvg.ts';
 import { renderDslView } from './dslView.ts';
 import { renderLogView } from './logView.ts';
 import { renderProvenancePanel } from './provenanceDrawer.ts';
@@ -132,6 +143,19 @@ export function mountApp(root: HTMLElement): void {
   let state: StoreState = createInitialStore();
   let lastViewKey = '';
   let openBugReportOnLog = false;
+  let seatSwapMode = false;
+  let seatSwapFirstId: string | null = null;
+  let roomRotDrawerOpen = false;
+  let dismissedWakePromptInstanceKey: string | null = null;
+  let compassActive = false;
+  let compassNorthHeading: number | null = null;
+  let compassLastHeading: number | null = null;
+  let compassDeltaDeg = 0;
+  let compassLastUpdateMs = 0;
+  let compassEventName: 'deviceorientationabsolute' | 'deviceorientation' | null = null;
+  let compassListener: ((ev: DeviceOrientationEvent) => void) | null = null;
+  let compassSensorSeen = false;
+  let compassWarnTimer: number | null = null;
   let timerDefaultSec = 180;
   let timerMode: 'countdown' | 'stopwatch' = 'countdown';
   let timerMuted = false;
@@ -190,10 +214,139 @@ export function mountApp(root: HTMLElement): void {
     return `${neg ? '-' : ''}${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
   };
 
+  const shortestAngleDelta = (fromDeg: number, toDeg: number): number => {
+    let diff = ((toDeg - fromDeg + 540) % 360) - 180;
+    if (diff < -180) diff += 360;
+    return diff;
+  };
+
+  const stopCompass = (): void => {
+    if (compassListener && compassEventName) {
+      window.removeEventListener(compassEventName, compassListener);
+    }
+    if (compassWarnTimer !== null) {
+      window.clearTimeout(compassWarnTimer);
+      compassWarnTimer = null;
+    }
+    compassListener = null;
+    compassEventName = null;
+    compassActive = false;
+    compassNorthHeading = null;
+    compassDeltaDeg = 0;
+  };
+
+  const calibrateCompassNorth = (): void => {
+    if (compassLastHeading !== null) {
+      compassNorthHeading = compassLastHeading;
+      compassDeltaDeg = 0;
+      state = { ...state, lastNotice: 'Aktuelle Richtung eingenordet.' };
+      render();
+    } else {
+      compassNorthHeading = null;
+      compassDeltaDeg = 0;
+      state = { ...state, lastNotice: 'Warte auf Kompass-Signal zum Einnorden…' };
+      render();
+    }
+  };
+
+  const toggleCompass = async (): Promise<void> => {
+    if (compassActive) {
+      stopCompass();
+      state = { ...state, lastNotice: 'Handy-Kompass deaktiviert.' };
+      render();
+      return;
+    }
+    if (typeof window === 'undefined' || typeof DeviceOrientationEvent === 'undefined') {
+      state = { ...state, lastNotice: 'Kein Kompass-Sensor erkannt — manuelle Drehung bleibt aktiv.' };
+      render();
+      return;
+    }
+    const doeCtor = DeviceOrientationEvent as unknown as {
+      readonly requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    if (typeof doeCtor.requestPermission === 'function') {
+      try {
+        const perm = await doeCtor.requestPermission();
+        if (perm !== 'granted') {
+          state = { ...state, lastNotice: 'Kompass-Zugriff abgelehnt — manuelle Drehung bleibt aktiv.' };
+          render();
+          return;
+        }
+      } catch {
+        state = { ...state, lastNotice: 'Kompass-Zugriff nicht verfügbar — manuelle Drehung bleibt aktiv.' };
+        render();
+        return;
+      }
+    }
+
+    compassActive = true;
+    compassNorthHeading = null;
+    compassLastHeading = null;
+    compassDeltaDeg = 0;
+    compassSensorSeen = false;
+    compassLastUpdateMs = 0;
+    compassEventName = 'ondeviceorientationabsolute' in window
+      ? 'deviceorientationabsolute'
+      : 'deviceorientation';
+
+    compassListener = (ev: DeviceOrientationEvent): void => {
+      const webkitHeading = (ev as DeviceOrientationEvent & { readonly webkitCompassHeading?: number })
+        .webkitCompassHeading;
+      const heading =
+        typeof webkitHeading === 'number' && Number.isFinite(webkitHeading)
+          ? webkitHeading
+          : typeof ev.alpha === 'number' && Number.isFinite(ev.alpha)
+            ? (360 - ev.alpha) % 360
+            : null;
+      if (heading === null) return;
+      compassSensorSeen = true;
+      if (compassWarnTimer !== null) {
+        window.clearTimeout(compassWarnTimer);
+        compassWarnTimer = null;
+      }
+      compassLastHeading = heading;
+      if (compassNorthHeading === null) {
+        compassNorthHeading = heading;
+        compassDeltaDeg = 0;
+        return;
+      }
+      const nextDelta = shortestAngleDelta(heading, compassNorthHeading);
+      const now = Date.now();
+      const activeEl = document.activeElement;
+      const typing = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+      const hasOverlay = Boolean(root.querySelector('#fullscreen-reveal-overlay, #fullscreen-wake-overlay'));
+      if (
+        typing ||
+        hasOverlay ||
+        state.activeTab !== 'circle' ||
+        state.activeView !== 'play' ||
+        now - compassLastUpdateMs < 140 ||
+        Math.abs(shortestAngleDelta(compassDeltaDeg, nextDelta)) < 3
+      ) {
+        return;
+      }
+      compassDeltaDeg = nextDelta;
+      compassLastUpdateMs = now;
+      render();
+    };
+    window.addEventListener(compassEventName, compassListener);
+    compassWarnTimer = window.setTimeout(() => {
+      compassWarnTimer = null;
+      if (compassActive && !compassSensorSeen) {
+        stopCompass();
+        state = { ...state, lastNotice: 'Kein Kompass-Sensor erkannt — manuelle Drehung bleibt aktiv.' };
+        render();
+      }
+    }, 1200);
+    state = { ...state, lastNotice: 'Kompass aktiv — mit „⌖ Einnorden“ ausrichten.' };
+    render();
+  };
+
   const persistAllConfig = (): void => {
     void persistConfig({
       setupDeck: state.setupDeck,
       callDeadRoles: state.callDeadRoles,
+      wakeOverlayEnabled: state.wakeOverlayEnabled,
       sinkInactiveRoles: state.sinkInactiveRoles,
       seerMode: state.seerMode,
       setupStep: state.setupStep,
@@ -273,17 +426,27 @@ export function mountApp(root: HTMLElement): void {
     const configChanged =
       next.setupDeck !== state.setupDeck ||
       next.callDeadRoles !== state.callDeadRoles ||
+      next.wakeOverlayEnabled !== state.wakeOverlayEnabled ||
       next.sinkInactiveRoles !== state.sinkInactiveRoles ||
       next.seerMode !== state.seerMode ||
       next.setupStep !== state.setupStep ||
       next.activeView !== state.activeView ||
       next.roomLayout !== state.roomLayout;
+    const auditChanged = next.auditLog !== state.auditLog;
+
+    if (next.activeView !== 'seats') {
+      seatSwapMode = false;
+      seatSwapFirstId = null;
+    }
 
     state = next;
     render({ keepNameInputFocus: options?.keepNameInputFocus });
 
     if (options?.saveLog !== false) {
       void persistLog(state.log);
+    }
+    if (auditChanged) {
+      void persistAuditLog(state.auditLog);
     }
     if (options?.saveRules) {
       void persistHouseRules(state.customHouseRules);
@@ -388,6 +551,14 @@ export function mountApp(root: HTMLElement): void {
         </nav>
       `;
 
+      const isCheckMode = state.activeView === 'deck' && state.deckCheck.active;
+      const totalCheckedCards = isCheckMode
+        ? state.setupDeck.reduce((sum, s) => sum + (state.deckCheck.checkedCounts[s.id] ?? 0), 0)
+        : 0;
+      const allCheckMatched =
+        isCheckMode &&
+        totalDeckCards > 0 &&
+        state.setupDeck.every((s) => (state.deckCheck.checkedCounts[s.id] ?? 0) === s.count);
       const syncBtnConfig =
         state.activeView === 'seats'
           ? {
@@ -396,11 +567,17 @@ export function mountApp(root: HTMLElement): void {
               disabled: false,
             }
           : state.activeView === 'deck'
-            ? {
-                label: hasStarted ? '▶ Zum Spiel' : '▶ Runde starten',
-                cls: 'btn-accent',
-                disabled: !hasStarted && !canStartOrEnterPlay,
-              }
+            ? isCheckMode
+              ? {
+                  label: allCheckMatched ? '▶ Runde starten' : '▶ Check übernehmen & starten',
+                  cls: 'btn-accent',
+                  disabled: totalCheckedCards === 0 || players.length < 2 || diagCount > 0,
+                }
+              : {
+                  label: hasStarted ? '▶ Zum Spiel' : '▶ Runde starten',
+                  cls: 'btn-accent',
+                  disabled: !hasStarted && !canStartOrEnterPlay,
+                }
             : {
                 label: '🔁 Neue Runde',
                 cls: 'btn-secondary',
@@ -437,12 +614,18 @@ export function mountApp(root: HTMLElement): void {
         onMoveDeckSlot: (slotId: string, delta: -1 | 1) =>
           update(moveDeckSlot(state, slotId, delta), { saveLog: false }),
         onToggleCallDeadRoles: () => update(toggleCallDeadRoles(state), { saveLog: false }),
+        onToggleWakeOverlay: () => update(toggleWakeOverlay(state), { saveLog: false }),
         onToggleSinkInactive: () => update(toggleSinkInactive(state), { saveLog: false }),
         onSetSeerMode: (mode: SeerMode) => update(setSeerMode(state, mode), { saveLog: false }),
         onLoadFreiburgDeck: () => update(loadFreiburgDeckPreset(state), { saveLog: false }),
         onClearDeck: () => update(clearDeck(state), { saveLog: false }),
         onFillRemainingWithPassive: () =>
           update(fillRemainingSeatsWithPassiveRole(state), { saveLog: false }),
+        onEnterDeckCheck: () => update(enterDeckCheckMode(state), { saveLog: false }),
+        onCancelDeckCheck: () => update(cancelDeckCheckMode(state), { saveLog: false }),
+        onAdjustDeckCheck: (slotId: string, delta: 1 | -1) =>
+          update(adjustDeckCheckCount(state, slotId, delta), { saveLog: false }),
+        onApplyDeckCheck: () => update(applyDeckCheckCounts(state), { saveLog: false }),
         onOpenDslTab: () => update({ ...state, activeTab: 'dsl' }, { saveLog: false }),
         onAddSeat: () => update(addSeat(state)),
         onRemoveLastSeat: () => update(removeLastSeat(state)),
@@ -450,6 +633,25 @@ export function mountApp(root: HTMLElement): void {
         onRenamePlayer: (playerId: string, name: string) =>
           update(renamePlayer(state, playerId, name)),
         onResetSeatsToCircle: () => update(resetSeatsToCircle(state), { saveLog: false }),
+        onSetRoomRotation: (deg: number) => {
+          if (compassActive && compassLastHeading !== null) {
+            compassNorthHeading = compassLastHeading;
+            compassDeltaDeg = 0;
+          }
+          update(setRoomRotation(state, deg), { saveLog: false });
+        },
+        onRotateRoom: (delta: number) => {
+          if (compassActive && compassLastHeading !== null) {
+            compassNorthHeading = compassLastHeading;
+            compassDeltaDeg = 0;
+          }
+          update(rotateRoom(state, delta), { saveLog: false });
+        },
+        onToggleSeatSwapMode: () => {
+          seatSwapMode = !seatSwapMode;
+          seatSwapFirstId = null;
+          render();
+        },
         onUngroupSeatGroup: (groupId: string) =>
           update(ungroupSeatGroup(state, groupId), { saveLog: false }),
         onUndoLayout: () => update(undoLayoutChange(state), { saveLog: false }),
@@ -490,12 +692,28 @@ export function mountApp(root: HTMLElement): void {
         onSetInfoRole: (rId: string | null) =>
           update(setInfoRoleId(state, rId), { saveLog: false }),
         onRebaseTimeTravel: () => update(rebaseTimeTravelFact(state)),
+        onRebaseTimeTravelActor: (newActorId: string) =>
+          update(rebaseTimeTravelActor(state, newActorId)),
         onForkTimeTravel: () => update(forkFromTimeTravel(state)),
         onDeleteTimeTravel: () => update(deleteTimeTravelFact(state)),
         onExitTimeTravel: () => update(exitTimeTravel(state), { saveLog: false }),
         onStartNewRound: () => {
           stopDayTimer();
           update(startNewRoundKeepTable(state));
+        },
+        seatSwapMode,
+        roomControls: {
+          rotationDeg: state.roomLayout.roomRotation ?? 0,
+          compassActive,
+          drawerOpen: roomRotDrawerOpen,
+          onToggleDrawer: () => {
+            roomRotDrawerOpen = !roomRotDrawerOpen;
+            render();
+          },
+          onToggleCompass: () => {
+            void toggleCompass();
+          },
+          onCalibrateNorth: calibrateCompassNorth,
         },
         dayTimer: {
           remainingSec: getTimerRemainingSec(),
@@ -573,7 +791,7 @@ export function mountApp(root: HTMLElement): void {
           if (state.activeView === 'seats') {
             update(setDmView(state, hasStarted ? 'play' : 'deck'), { saveLog: false });
           } else if (state.activeView === 'deck') {
-            update(hasStarted ? setDmView(state, 'play') : startGame(state), {
+            update(hasStarted ? setDmView(state, 'play') : startGameFromDeck(state), {
               saveLog: !hasStarted,
             });
           } else {
@@ -635,6 +853,58 @@ export function mountApp(root: HTMLElement): void {
         const circlePane = mainEl.querySelector<HTMLElement>('#circle-pane')!;
         const sidebarPane = mainEl.querySelector<HTMLElement>('#sidebar-pane')!;
 
+        const wakeInstanceKey =
+          isPlayView && activePrompt
+            ? `${currentPhase.day}:${currentPhase.stage}:${activePrompt.promptId}:${activePrompt.actorId}`
+            : null;
+        const wakeOverlay: WakeOverlayModel | null = (() => {
+          if (
+            !state.wakeOverlayEnabled ||
+            !isPlayView ||
+            ttCtx ||
+            gameOutcome ||
+            !activePrompt ||
+            activePrompt.completed ||
+            !wakeInstanceKey ||
+            dismissedWakePromptInstanceKey === wakeInstanceKey ||
+            state.selectedTargetIds.length > 0 ||
+            state.inspectedPlayerId !== null ||
+            state.inspectMode
+          ) {
+            return null;
+          }
+          const roles = activePrompt.assignRoles ?? [activePrompt.roleId];
+          const primaryRole = state.ir.roles[roles[0] ?? activePrompt.roleId];
+          const icons = roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join(' ');
+          const roleTitle = activePrompt.isRoleAssign
+            ? roles.join(' + ')
+            : (primaryRole?.name ?? activePrompt.roleId);
+          const stageLabel =
+            currentPhase.stage === 'Night'
+              ? `🌙 Nacht ${currentPhase.day}`
+              : currentPhase.stage === 'Day'
+                ? `☀️ Tag ${currentPhase.day}`
+                : `${currentPhase.stage} ${currentPhase.day}`;
+          const badgeText = activePrompt.isDeadBluff
+            ? '💀 Tot (Schein)'
+            : activePrompt.isRoleAssign
+              ? '➕ Zuweisen'
+              : activePrompt.promptId.startsWith('on_drug:')
+                ? '💊 Auf Drogen'
+                : activePrompt.isRevealOnly
+                  ? '👁️ Nur N1'
+                  : undefined;
+          return {
+            phaseLabel: stageLabel,
+            badgeText,
+            icons,
+            roleTitle,
+            promptLabel: activePrompt.prompt.label,
+            accentColor: primaryRole?.color ?? '#38bdf8',
+            isDeadBluff: activePrompt.isDeadBluff,
+          };
+        })();
+
         renderCircleSvg(
           circlePane,
           state,
@@ -642,6 +912,21 @@ export function mountApp(root: HTMLElement): void {
           {
             onSelectPlayer: (playerId) => {
               if (!isPlayView) {
+                if (seatSwapMode) {
+                  if (!seatSwapFirstId) {
+                    seatSwapFirstId = playerId;
+                    render();
+                  } else if (seatSwapFirstId === playerId) {
+                    seatSwapFirstId = null;
+                    render();
+                  } else {
+                    const a = seatSwapFirstId;
+                    seatSwapFirstId = null;
+                    seatSwapMode = false;
+                    update(swapSeatsHot(state, a, playerId));
+                  }
+                  return;
+                }
                 update(
                   { ...state, selectedSetupPlayerId: playerId, selectedGroupId: null },
                   { saveLog: false },
@@ -752,6 +1037,18 @@ export function mountApp(root: HTMLElement): void {
                 isLynch: ttCtx.fact.kind === 'Lynched',
               }
             : undefined,
+          {
+            compassDeltaDeg,
+            swapMode: seatSwapMode,
+            swapFirstId: seatSwapFirstId,
+            wakeOverlay,
+            onDismissWakeOverlay: () => {
+              if (wakeInstanceKey) {
+                dismissedWakePromptInstanceKey = wakeInstanceKey;
+                render();
+              }
+            },
+          },
         );
 
         const showingInspector =
@@ -763,6 +1060,7 @@ export function mountApp(root: HTMLElement): void {
             onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
             onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
             onRenamePlayer: (pId, name) => update(renamePlayer(state, pId, name)),
+            onSwapSeatHot: (pA, pB) => update(swapSeatsHot(state, pA, pB)),
           });
 
         if (!showingInspector) {
@@ -783,16 +1081,22 @@ export function mountApp(root: HTMLElement): void {
               payload.customHouseRules !== undefined &&
               payload.customHouseRules !== state.customHouseRules;
             update(
-              createInitialStore(payload.facts, nextRules, {
-                setupDeck: state.setupDeck,
-                callDeadRoles: state.callDeadRoles,
-                sinkInactiveRoles: state.sinkInactiveRoles,
-                seerMode: state.seerMode,
-                setupStep: state.setupStep,
-                activeView: state.activeView,
-                roomLayout: state.roomLayout,
-                ...(payload.config ?? {}),
-              }),
+              createInitialStore(
+                payload.facts,
+                nextRules,
+                {
+                  setupDeck: state.setupDeck,
+                  callDeadRoles: state.callDeadRoles,
+                  wakeOverlayEnabled: state.wakeOverlayEnabled,
+                  sinkInactiveRoles: state.sinkInactiveRoles,
+                  seerMode: state.seerMode,
+                  setupStep: state.setupStep,
+                  activeView: state.activeView,
+                  roomLayout: state.roomLayout,
+                  ...(payload.config ?? {}),
+                },
+                payload.auditLog ?? [],
+              ),
               { saveRules: rulesChanged },
             );
           },
@@ -858,11 +1162,17 @@ export function mountApp(root: HTMLElement): void {
       }
       timerPausedSec = timerMode === 'countdown' ? timerDefaultSec : 0;
     }
-    if ((persisted.log && persisted.log.length > 0) || persisted.houseRules || persisted.config) {
+    if (
+      (persisted.log && persisted.log.length > 0) ||
+      persisted.houseRules ||
+      persisted.config ||
+      (persisted.auditLog && persisted.auditLog.length > 0)
+    ) {
       state = createInitialStore(
         persisted.log ?? [],
         persisted.houseRules ?? '',
         persisted.config ?? undefined,
+        persisted.auditLog ?? [],
       );
       render();
     }

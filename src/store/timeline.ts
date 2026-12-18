@@ -1,4 +1,4 @@
-import type { CompiledProgram, PhaseTime, PromptDef } from '../dsl/ir.ts';
+import type { CompiledProgram, PhaseTime, PromptDef, WhereExpr } from '../dsl/ir.ts';
 import { evaluateWithCache } from '../engine/cache.ts';
 import { evaluateLog } from '../engine/evaluator.ts';
 import { computePhasePrompts } from '../engine/scheduler.ts';
@@ -42,6 +42,9 @@ export type TimeTravelContext = {
   readonly icon: string;
   readonly roleId?: string;
   readonly assignRoles?: readonly string[];
+  readonly editHint: string;
+  readonly conflictDetail?: string;
+  readonly suggestedActorId?: string;
 };
 
 const STAGE_ICON: Readonly<Record<string, string>> = {
@@ -129,7 +132,7 @@ function isGroupPromptInProgram(ir: CompiledProgram, promptId: string): boolean 
   return false;
 }
 
-function roleOwnsPromptOrDrug(
+export function roleOwnsPromptOrDrug(
   roleId: string,
   promptId: string,
   ir: CompiledProgram,
@@ -138,6 +141,25 @@ function roleOwnsPromptOrDrug(
     return true;
   }
   return Boolean(ir.roles[roleId]?.prompts.some((p) => p.id === promptId));
+}
+
+function whereForbidsSelf(expr: WhereExpr | undefined): boolean {
+  if (!expr) return false;
+  if (expr.kind === 'not' && expr.inner.kind === 'atom' && expr.inner.name === 'self') {
+    return true;
+  }
+  if (expr.kind === 'and') {
+    return whereForbidsSelf(expr.left) || whereForbidsSelf(expr.right);
+  }
+  return false;
+}
+
+function findPromptDefById(ir: CompiledProgram, promptId: string): PromptDef | null {
+  for (const role of Object.values(ir.roles)) {
+    const pr = role.prompts.find((p) => p.id === promptId);
+    if (pr) return pr;
+  }
+  return null;
 }
 
 export function detectCausalConflicts(
@@ -189,6 +211,12 @@ export function detectCausalConflicts(
             break;
           }
         }
+        if (!isGroup && !conflicts.has(fact.id) && fact.targetIds.includes(fact.actorId)) {
+          const pDef = findPromptDefById(ir, fact.promptId);
+          if (whereForbidsSelf(pDef?.select.where)) {
+            conflicts.add(fact.id);
+          }
+        }
       }
     } else if (fact.kind === 'Lynched') {
       const prefix = log.slice(0, i);
@@ -233,7 +261,7 @@ function getRoleIconForAction(
   }
   if (fact.actorId === '__dead__') {
     const rId = fact.promptId.replace(/^bluff_/, '');
-    return { icon: '💀', title: `${rId} (Schein)` };
+    return { icon: ir.roles[rId]?.icon ?? '🎭', title: `${rId} (tot — Schein)` };
   }
   if (fact.actorId === '__reveal__') {
     const rId = fact.promptId.replace(/^reveal_/, '');
@@ -314,9 +342,11 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
       const badge =
         f.actorId === '__assign__'
           ? '+'
-          : f.promptId.startsWith('on_drug:')
-            ? '💊'
-            : undefined;
+          : f.actorId === '__dead__'
+            ? '💀'
+            : f.promptId.startsWith('on_drug:')
+              ? '💊'
+              : undefined;
       nodes.push({
         id: f.id,
         kind: f.actorId === '__assign__' ? 'assign' : 'action',
@@ -377,16 +407,16 @@ export function buildTimelineNodes(state: StoreState): readonly TimelineNode[] {
   openPrompts.forEach((sp, idx) => {
     const pKey = `${sp.promptId}:${sp.actorId}`;
     const isActive = !timeTravelFactId && (activeKey === pKey || (!activeKey && idx === 0));
-    const roleIcon = sp.isDeadBluff
-      ? '💀'
-      : sp.isRevealOnly
-        ? '👁️'
-        : ir.roles[sp.roleId]?.icon ?? '🎭';
+    const roleIcon = sp.isRevealOnly
+      ? ir.roles[sp.roleId]?.icon ?? '👁️'
+      : ir.roles[sp.roleId]?.icon ?? '🎭';
     const badge = sp.isRoleAssign
       ? '+'
-      : sp.promptId.startsWith('on_drug:')
-        ? '💊'
-        : undefined;
+      : sp.isDeadBluff
+        ? '💀'
+        : sp.promptId.startsWith('on_drug:')
+          ? '💊'
+          : undefined;
     nodes.push({
       id: `open:${pKey}`,
       kind: 'open',
@@ -466,6 +496,49 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
             .find((p) => p.playerId === fact.actorId)
             ?.roles.find((r) => roleOwnsPromptOrDrug(r, fact.promptId, state.ir));
 
+    let conflictDetail: string | undefined;
+    let suggestedActorId: string | undefined;
+    if (hasConflict && !fact.actorId.startsWith('__')) {
+      const actorBefore = evalBefore.players.find((p) => p.playerId === fact.actorId);
+      const actorName = getPlayerDisplayName(evalAfter.players, fact.actorId);
+      const isGroup = isGroupPromptInProgram(state.ir, fact.promptId);
+      if (!isGroup && (!actorBefore || !actorBefore.alive)) {
+        conflictDetail = `Akteur ${actorName} lebt zu diesem Zeitpunkt nicht mehr.`;
+      } else if (
+        !isGroup &&
+        fact.promptId.startsWith('on_drug:') &&
+        actorBefore &&
+        actorBefore.druggedDay !== fact.at.day
+      ) {
+        conflictDetail = `${actorName} ist an Tag ${fact.at.day} nicht auf Drogen.`;
+      } else if (
+        !isGroup &&
+        actorBefore &&
+        !actorBefore.roles.some((r) => roleOwnsPromptOrDrug(r, fact.promptId, state.ir))
+      ) {
+        const candidates = evalBefore.players.filter(
+          (p) =>
+            p.alive &&
+            p.playerId !== fact.actorId &&
+            p.roles.some((r) => roleOwnsPromptOrDrug(r, fact.promptId, state.ir)),
+        );
+        conflictDetail = `${actorName} besitzt diese Rolle zu diesem Zeitpunkt nicht.`;
+        if (candidates.length === 1) {
+          suggestedActorId = candidates[0]!.playerId;
+        }
+      } else if (!isGroup && fact.targetIds.includes(fact.actorId)) {
+        conflictDetail = `${actorName} kann sich bei dieser Aktion nicht selbst wählen.`;
+      } else if (fact.targetIds.some((tId) => !evalBefore.players.find((p) => p.playerId === tId)?.alive)) {
+        conflictDetail = 'Mindestens ein gewähltes Ziel ist zu diesem Zeitpunkt bereits tot.';
+      }
+    }
+
+    const editHint = isAssign
+      ? `Rollen-Zuweisung ändern (${slot ? slot.roles.join(' + ') : meta.title}): Wer hat diese Rolle wirklich? Folge-Aktionen werden automatisch mitverschoben.`
+      : isBluffOrReveal
+        ? 'Dieser Aufruf hat keine wählbaren Ziele.'
+        : `Aktion von ${getPlayerDisplayName(evalAfter.players, fact.actorId)} ändern: Ziel(e) für „${meta.title}“ neu wählen.`;
+
     return {
       fact,
       factIndex: idx,
@@ -482,6 +555,9 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
       icon: meta.icon,
       roleId,
       assignRoles: slot?.roles,
+      editHint,
+      conflictDetail,
+      suggestedActorId,
     };
   }
 
@@ -503,6 +579,10 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
       maxTargets: 1,
       title: `Abstimmung (Tag ${fact.at.day})`,
       icon: '🪓',
+      editHint: `Abstimmung ändern: Wer wurde an Tag ${fact.at.day} gehängt?`,
+      ...(hasConflict
+        ? { conflictDetail: 'Die gewählte Person lebt zu diesem Zeitpunkt nicht mehr.' }
+        : {}),
     };
   }
 
@@ -521,6 +601,7 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
       maxTargets: 0,
       title: `${STAGE_NAME[fact.at.stage] ?? fact.at.stage} ${fact.at.day}`,
       icon: STAGE_ICON[fact.at.stage] ?? '•',
+      editHint: 'Phasenübergang (kann hier nur als Startpunkt für „Ab hier neu“ genutzt werden).',
     };
   }
 
@@ -540,6 +621,7 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
       maxTargets: 0,
       title: `Eingriff (${fact.action}) → ${tName}`,
       icon: '⚡',
+      editHint: 'Manueller Spielleiter-Eingriff (kann gelöscht oder als Startpunkt genutzt werden).',
     };
   }
 
@@ -557,5 +639,6 @@ export function getTimeTravelContext(state: StoreState): TimeTravelContext | nul
     maxTargets: 0,
     title: fact.kind,
     icon: '•',
+    editHint: '',
   };
 }

@@ -30,17 +30,25 @@ export type ActionBarCallbacks = {
   ) => void;
   readonly onMoveDeckSlot: (slotId: string, delta: -1 | 1) => void;
   readonly onToggleCallDeadRoles: () => void;
+  readonly onToggleWakeOverlay: () => void;
   readonly onToggleSinkInactive: () => void;
   readonly onSetSeerMode: (mode: SeerMode) => void;
   readonly onLoadFreiburgDeck: () => void;
   readonly onClearDeck: () => void;
   readonly onFillRemainingWithPassive: () => void;
+  readonly onEnterDeckCheck: () => void;
+  readonly onCancelDeckCheck: () => void;
+  readonly onAdjustDeckCheck: (slotId: string, delta: 1 | -1) => void;
+  readonly onApplyDeckCheck: () => void;
   readonly onOpenDslTab: () => void;
   readonly onAddSeat: () => void;
   readonly onRemoveLastSeat: () => void;
   readonly onMatchSeatsToDeck: () => void;
   readonly onRenamePlayer: (playerId: string, name: string) => void;
   readonly onResetSeatsToCircle: () => void;
+  readonly onSetRoomRotation: (degrees: number) => void;
+  readonly onRotateRoom: (deltaDeg: number) => void;
+  readonly onToggleSeatSwapMode: () => void;
   readonly onUngroupSeatGroup: (groupId: string) => void;
   readonly onAddPlayer: (name: string) => void;
   readonly onRemovePlayer: (playerId: string) => void;
@@ -72,10 +80,20 @@ export type ActionBarCallbacks = {
   readonly onInspectPlayer: (playerId: string) => void;
   readonly onSetInfoRole: (roleId: string | null) => void;
   readonly onRebaseTimeTravel: () => void;
+  readonly onRebaseTimeTravelActor: (newActorId: string) => void;
   readonly onForkTimeTravel: () => void;
   readonly onDeleteTimeTravel: () => void;
   readonly onExitTimeTravel: () => void;
   readonly onStartNewRound: () => void;
+  readonly seatSwapMode: boolean;
+  readonly roomControls: {
+    readonly rotationDeg: number;
+    readonly compassActive: boolean;
+    readonly drawerOpen: boolean;
+    readonly onToggleDrawer: () => void;
+    readonly onToggleCompass: () => void;
+    readonly onCalibrateNorth: () => void;
+  };
   readonly dayTimer: {
     readonly remainingSec: number;
     readonly defaultSec: number;
@@ -148,6 +166,30 @@ export function renderActionBar(
       ? (state.ir.roles[passiveFillSlot.roles[0]]?.icon ?? '🌾')
       : '🌾';
 
+    const isCheckMode = state.deckCheck.active;
+    const totalCheckedCards = isCheckMode
+      ? state.setupDeck.reduce((sum, s) => sum + (state.deckCheck.checkedCounts[s.id] ?? 0), 0)
+      : 0;
+    const allCheckMatched =
+      isCheckMode &&
+      totalDeckCards > 0 &&
+      state.setupDeck.every((s) => (state.deckCheck.checkedCounts[s.id] ?? 0) === s.count);
+    const rc = cb.roomControls;
+    const renderRoomRotBar = (): string => `
+      <div class="room-rot-bar" role="group" aria-label="Raum drehen">
+        <button type="button" class="btn btn-secondary btn-sm" id="room-rot-ccw-btn" title="45° gegen Uhrzeigersinn">⟲</button>
+        <input type="range" id="room-rot-slider" class="room-rot-slider" min="0" max="355" step="5" value="${rc.rotationDeg}" aria-label="Raum-Drehung in Grad" />
+        <button type="button" class="btn btn-secondary btn-sm" id="room-rot-cw-btn" title="45° im Uhrzeigersinn">⟳</button>
+        <span class="room-rot-deg" id="room-rot-deg-label">${rc.rotationDeg}°</span>
+        <button type="button" class="btn btn-sm ${rc.compassActive ? 'btn-accent' : 'btn-secondary'}" id="room-compass-btn" title="Live-Handy-Kompass">🧭</button>
+        ${
+          rc.compassActive
+            ? `<button type="button" class="btn btn-secondary btn-sm" id="room-north-btn" title="Aktuelle Blickrichtung einnorden">⌖ Einnorden</button>`
+            : ''
+        }
+      </div>
+    `;
+
     const renderDeckRow = (slot: StoreState['setupDeck'][number], activeNum: number | null): string => {
       const icons = slot.roles.map((rId) => state.ir.roles[rId]?.icon ?? '🎭').join('');
       const label = slot.roles.join(' + ');
@@ -156,12 +198,27 @@ export function renderActionBar(
       const isPureReveal = slot.roles.every((r) => revealSet.has(r));
       const isInactive = slot.count === 0;
       const isInfoOpen = state.infoRoleId === firstRole;
+      const checkedVal = state.deckCheck.checkedCounts[slot.id] ?? 0;
+      const checkCls = isCheckMode
+        ? checkedVal === slot.count && slot.count > 0
+          ? 'is-check-ok'
+          : checkedVal > slot.count
+            ? 'is-check-over'
+            : slot.count > 0
+              ? 'is-check-pending'
+              : ''
+        : '';
+      const showDec = isCheckMode ? checkedVal > 0 : slot.count > 0;
       return `
-        <div class="deck-row ${isInactive ? 'is-inactive' : 'is-active'} ${isPureReveal ? 'is-reveal-only' : ''}"
+        <div class="deck-row ${isInactive && (!isCheckMode || checkedVal === 0) ? 'is-inactive' : 'is-active'} ${isPureReveal ? 'is-reveal-only' : ''} ${checkCls}"
              style="--chip-color:${esc(firstColor)}"
              data-deck-slot="${esc(slot.id)}"
              data-slot-label="${esc(label)}">
-          <span class="drag-handle" data-drag-handle="${esc(slot.id)}" aria-label="Ziehen zum Sortieren oder Mergen">☰</span>
+          ${
+            isCheckMode
+              ? `<span class="drag-handle is-disabled" aria-hidden="true">✓</span>`
+              : `<span class="drag-handle" data-drag-handle="${esc(slot.id)}" aria-label="Ziehen zum Sortieren oder Mergen">☰</span>`
+          }
           <span class="deck-row-idx">${activeNum !== null ? `${activeNum}.` : '·'}</span>
           <span class="deck-icon">${esc(icons)}</span>
           <span class="deck-row-name" title="${esc(label)}">
@@ -169,11 +226,11 @@ export function renderActionBar(
             ${isPureReveal ? '<small class="reveal-tag">👁️ N1</small>' : ''}
           </span>
           ${
-            slot.count > 0
+            showDec
               ? `<button type="button" class="btn-mini deck-dec-btn" data-deck-dec="${esc(slot.id)}" title="−1">−</button>`
               : ''
           }
-          <span class="deck-count ${isInactive ? 'is-zero' : ''}">${slot.count}×</span>
+          <span class="deck-count ${isInactive && (!isCheckMode || checkedVal === 0) ? 'is-zero' : ''}">${isCheckMode ? `${checkedVal}/${slot.count}` : `${slot.count}×`}</span>
           <button type="button"
                   class="btn-mini deck-info-btn ${isInfoOpen ? 'is-active' : ''}"
                   data-role-info="${esc(firstRole)}"
@@ -208,16 +265,26 @@ export function renderActionBar(
           <section class="card">
             <div class="deck-head-row">
               <div class="btn-row-compact">
-                <button type="button" class="btn btn-secondary btn-sm" id="load-freiburg-deck-btn">Freiburg-Deck</button>
                 ${
-                  players.length > 0
-                    ? `<span class="deck-count-pill ${totalDeckCards === players.length ? 'is-match' : ''}">${totalDeckCards}/${players.length} Plätze</span>`
-                    : `<span class="deck-count-pill">${totalDeckCards} Karten</span>`
-                }
-                ${
-                  passiveFillSlot && passiveFillCount > 0
-                    ? `<button type="button" class="btn btn-secondary btn-sm" id="fill-passive-deck-btn">+${passiveFillCount} ${esc(passiveFillIcon)}</button>`
-                    : ''
+                  isCheckMode
+                    ? `<span class="deck-count-pill ${allCheckMatched ? 'is-match' : ''}">✓ Geprüft: ${totalCheckedCards}/${totalDeckCards}</span>
+                       <button type="button" class="btn btn-primary btn-sm" id="apply-deck-check-btn" ${totalCheckedCards === 0 ? 'disabled' : ''}>✓ Stand übernehmen</button>
+                       <button type="button" class="btn btn-ghost btn-sm" id="cancel-deck-check-btn">✕ Abbrechen</button>`
+                    : `${
+                        players.length > 0
+                          ? `<span class="deck-count-pill ${totalDeckCards === players.length ? 'is-match' : ''}">${totalDeckCards}/${players.length} Plätze</span>`
+                          : `<span class="deck-count-pill">${totalDeckCards} Karten</span>`
+                      }
+                      ${
+                        !hasStarted && totalDeckCards > 0
+                          ? `<button type="button" class="btn btn-secondary btn-sm" id="enter-deck-check-btn">✓ Karten prüfen</button>`
+                          : ''
+                      }
+                      ${
+                        passiveFillSlot && passiveFillCount > 0
+                          ? `<button type="button" class="btn btn-secondary btn-sm" id="fill-passive-deck-btn">+${passiveFillCount} ${esc(passiveFillIcon)}</button>`
+                          : ''
+                      }`
                 }
               </div>
               ${
@@ -230,6 +297,10 @@ export function renderActionBar(
               <label class="toggle-row">
                 <input type="checkbox" id="call-dead-roles-chk" ${state.callDeadRoles ? 'checked' : ''} />
                 <span>Tote Rollen aufrufen</span>
+              </label>
+              <label class="toggle-row">
+                <input type="checkbox" id="wake-overlay-chk" ${state.wakeOverlayEnabled ? 'checked' : ''} />
+                <span>Aufwach-Overlay</span>
               </label>
               <label class="toggle-row">
                 <input type="checkbox" id="sink-inactive-chk" ${state.sinkInactiveRoles ? 'checked' : ''} />
@@ -248,6 +319,7 @@ export function renderActionBar(
           </section>
 
           <div class="danger-footer">
+            <button type="button" class="btn btn-ghost btn-sm danger-link-btn" id="load-freiburg-deck-btn" title="Überschreibt das aktuelle Deck">🐺 Freiburg-Deck</button>
             <button type="button" class="btn btn-ghost btn-sm danger-link-btn" id="clear-deck-btn" ${totalDeckCards === 0 ? 'disabled' : ''}>🗑️ Deck leeren</button>
           </div>
           `
@@ -277,6 +349,10 @@ export function renderActionBar(
                       class="btn btn-secondary btn-sm"
                       id="reset-seats-circle-btn"
                       ${players.length === 0 ? 'disabled' : ''}>↺ Kreis</button>
+              <button type="button"
+                      class="btn btn-sm ${cb.seatSwapMode ? 'btn-accent' : 'btn-secondary'}"
+                      id="toggle-seat-swap-btn"
+                      ${players.length < 2 ? 'disabled' : ''}>⇄ Tauschen</button>
               ${
                 !hasStarted && totalDeckCards > 0
                   ? `<button type="button"
@@ -286,6 +362,7 @@ export function renderActionBar(
                   : ''
               }
             </div>
+            ${renderRoomRotBar()}
 
             ${
               selectedGroup
@@ -361,20 +438,34 @@ export function renderActionBar(
     container.querySelector('#load-freiburg-deck-btn')?.addEventListener('click', cb.onLoadFreiburgDeck);
     container.querySelector('#fill-passive-deck-btn')?.addEventListener('click', cb.onFillRemainingWithPassive);
     container.querySelector('#clear-deck-btn')?.addEventListener('click', cb.onClearDeck);
+    container.querySelector('#enter-deck-check-btn')?.addEventListener('click', cb.onEnterDeckCheck);
+    container.querySelector('#cancel-deck-check-btn')?.addEventListener('click', cb.onCancelDeckCheck);
+    container.querySelector('#apply-deck-check-btn')?.addEventListener('click', cb.onApplyDeckCheck);
     container.querySelectorAll<HTMLElement>('[data-deck-dec]').forEach((btn) => {
       btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const slotId = btn.dataset.deckDec;
-        if (slotId) cb.onDecrementSlot(slotId);
+        if (!slotId) return;
+        if (isCheckMode) cb.onAdjustDeckCheck(slotId, -1);
+        else cb.onDecrementSlot(slotId);
       });
     });
     container.querySelector('#inc-seat-btn')?.addEventListener('click', cb.onAddSeat);
     container.querySelector('#dec-seat-btn')?.addEventListener('click', cb.onRemoveLastSeat);
     container.querySelector('#match-deck-seats-btn')?.addEventListener('click', cb.onMatchSeatsToDeck);
     container.querySelector('#layout-undo-btn')?.addEventListener('click', cb.onUndoLayout);
+    container.querySelector('#toggle-seat-swap-btn')?.addEventListener('click', cb.onToggleSeatSwapMode);
     container.querySelector('#clear-all-btn')?.addEventListener('click', cb.onClearAllTable);
     container.querySelector('#reset-seats-circle-btn')?.addEventListener('click', cb.onResetSeatsToCircle);
+    container.querySelector('#room-rot-ccw-btn')?.addEventListener('click', () => cb.onRotateRoom(-45));
+    container.querySelector('#room-rot-cw-btn')?.addEventListener('click', () => cb.onRotateRoom(45));
+    container.querySelector('#room-compass-btn')?.addEventListener('click', rc.onToggleCompass);
+    container.querySelector('#room-north-btn')?.addEventListener('click', rc.onCalibrateNorth);
+    container.querySelector<HTMLInputElement>('#room-rot-slider')?.addEventListener('input', (ev) => {
+      const val = Number((ev.currentTarget as HTMLInputElement).value);
+      if (Number.isFinite(val)) cb.onSetRoomRotation(val);
+    });
     container.querySelector('#ungroup-btn')?.addEventListener('click', () => {
       if (selectedGroup) cb.onUngroupSeatGroup(selectedGroup.id);
     });
@@ -401,6 +492,7 @@ export function renderActionBar(
       cb.onSetInfoRole(null);
     });
     container.querySelector('#call-dead-roles-chk')?.addEventListener('change', cb.onToggleCallDeadRoles);
+    container.querySelector('#wake-overlay-chk')?.addEventListener('change', cb.onToggleWakeOverlay);
     container.querySelector('#sink-inactive-chk')?.addEventListener('change', cb.onToggleSinkInactive);
     container.querySelectorAll<HTMLElement>('[data-seer-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -604,10 +696,16 @@ export function renderActionBar(
         const dy = ev.clientY - startY;
 
         if (wasSwiping) {
-          if (dx > 36) cb.onIncrementSlot(slotId);
-          else if (dx < -36) cb.onDecrementSlot(slotId);
+          if (dx > 36) {
+            if (isCheckMode) cb.onAdjustDeckCheck(slotId, 1);
+            else cb.onIncrementSlot(slotId);
+          } else if (dx < -36) {
+            if (isCheckMode) cb.onAdjustDeckCheck(slotId, -1);
+            else cb.onDecrementSlot(slotId);
+          }
         } else if (Math.hypot(dx, dy) < 10) {
-          cb.onIncrementSlot(slotId);
+          if (isCheckMode) cb.onAdjustDeckCheck(slotId, 1);
+          else cb.onIncrementSlot(slotId);
         }
       });
 
@@ -833,6 +931,21 @@ export function renderActionBar(
         </div>
         ${roleId && state.infoRoleId === roleId ? renderRoleInfoBox(state.ir, roleId) : ''}
         ${
+          ttCtx.conflictDetail
+            ? `<p class="tt-conflict-detail">⚠ ${esc(ttCtx.conflictDetail)}</p>`
+            : ''
+        }
+        <p class="tt-edit-hint">${esc(ttCtx.editHint)}</p>
+        ${
+          ttCtx.suggestedActorId
+            ? `<div class="btn-row-compact">
+                 <button type="button" class="btn btn-accent btn-sm" id="tt-rebase-actor-btn" data-new-actor="${esc(ttCtx.suggestedActorId)}">
+                   🔄 Akteur → ${esc(getPlayerDisplayName(ttCtx.evalAfter.players, ttCtx.suggestedActorId))}
+                 </button>
+               </div>`
+            : ''
+        }
+        ${
           ttCtx.editable
             ? `<p class="muted small">${selList.length > 0 ? `Auswahl: ${esc(selNames)}` : 'Im Kreis wählen'}</p>
                <div class="btn-row">
@@ -1056,14 +1169,45 @@ export function renderActionBar(
               : ''
           }
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" id="undo-btn" ${state.log.length === 0 ? 'disabled' : ''}>↩ Undo</button>
+        <div class="btn-row-compact">
+          <button type="button"
+                  class="btn btn-sm ${cb.roomControls.drawerOpen || cb.roomControls.compassActive ? 'btn-accent' : 'btn-ghost'}"
+                  id="toggle-play-rot-btn"
+                  title="Raum drehen / Kompass">🧭</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="undo-btn" ${state.log.length === 0 ? 'disabled' : ''}>↩ Undo</button>
+        </div>
       </div>
+      ${
+        cb.roomControls.drawerOpen
+          ? `<div class="room-rot-bar is-play-drawer" role="group" aria-label="Raum drehen">
+               <button type="button" class="btn btn-secondary btn-sm" id="play-rot-ccw-btn" title="45° gegen Uhrzeigersinn">⟲</button>
+               <input type="range" id="play-rot-slider" class="room-rot-slider" min="0" max="355" step="5" value="${cb.roomControls.rotationDeg}" aria-label="Raum-Drehung in Grad" />
+               <button type="button" class="btn btn-secondary btn-sm" id="play-rot-cw-btn" title="45° im Uhrzeigersinn">⟳</button>
+               <span class="room-rot-deg" id="play-rot-deg-label">${cb.roomControls.rotationDeg}°</span>
+               <button type="button" class="btn btn-sm ${cb.roomControls.compassActive ? 'btn-accent' : 'btn-secondary'}" id="play-compass-btn" title="Live-Handy-Kompass">🧭</button>
+               ${
+                 cb.roomControls.compassActive
+                   ? `<button type="button" class="btn btn-secondary btn-sm" id="play-north-btn" title="Aktuelle Blickrichtung einnorden">⌖ Einnorden</button>`
+                   : ''
+               }
+             </div>`
+          : ''
+      }
 
       ${isEvaluationStage || Boolean(gameOutcome) ? `${alertsHtml}${activePromptHtml}${advanceHtml}` : `${dayTimerHtml}${activePromptHtml}${advanceHtml}${alertsHtml}`}
     </div>
   `;
 
   container.querySelector('#undo-btn')?.addEventListener('click', cb.onUndo);
+  container.querySelector('#toggle-play-rot-btn')?.addEventListener('click', cb.roomControls.onToggleDrawer);
+  container.querySelector('#play-rot-ccw-btn')?.addEventListener('click', () => cb.onRotateRoom(-45));
+  container.querySelector('#play-rot-cw-btn')?.addEventListener('click', () => cb.onRotateRoom(45));
+  container.querySelector('#play-compass-btn')?.addEventListener('click', cb.roomControls.onToggleCompass);
+  container.querySelector('#play-north-btn')?.addEventListener('click', cb.roomControls.onCalibrateNorth);
+  container.querySelector<HTMLInputElement>('#play-rot-slider')?.addEventListener('input', (ev) => {
+    const val = Number((ev.currentTarget as HTMLInputElement).value);
+    if (Number.isFinite(val)) cb.onSetRoomRotation(val);
+  });
   container.querySelector('#advance-phase-btn')?.addEventListener('click', cb.onAdvancePhase);
   container.querySelector('#skip-to-vote-btn')?.addEventListener('click', cb.onAdvanceToVote);
   container.querySelector('#win-new-round-btn')?.addEventListener('click', cb.onStartNewRound);
@@ -1108,6 +1252,10 @@ export function renderActionBar(
       });
     });
     container.querySelector('#tt-rebase-btn')?.addEventListener('click', cb.onRebaseTimeTravel);
+    container.querySelector('#tt-rebase-actor-btn')?.addEventListener('click', (ev) => {
+      const actorId = (ev.currentTarget as HTMLElement).dataset.newActor;
+      if (actorId) cb.onRebaseTimeTravelActor(actorId);
+    });
     container.querySelector('#tt-fork-btn')?.addEventListener('click', cb.onForkTimeTravel);
     container.querySelector('#tt-delete-btn')?.addEventListener('click', cb.onDeleteTimeTravel);
     container.querySelector('#tt-exit-btn')?.addEventListener('click', cb.onExitTimeTravel);

@@ -14,6 +14,7 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'PlayerAdded';
       readonly playerId: string;
       readonly name: string;
@@ -22,6 +23,7 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'PlayerRenamed';
       readonly playerId: string;
       readonly name: string;
@@ -29,12 +31,14 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'SeatsReordered';
       readonly order: readonly string[];
     }
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'RoleAssigned';
       readonly playerId: string;
       readonly roleId: string;
@@ -42,6 +46,7 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'RoleRemoved';
       readonly playerId: string;
       readonly roleId: string;
@@ -49,12 +54,14 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'PhaseReached';
       readonly at: PhaseTime;
     }
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'ActionLogged';
       readonly at: PhaseTime;
       readonly promptId: string;
@@ -67,6 +74,7 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'Lynched';
       readonly at: PhaseTime;
       readonly targetId: string;
@@ -74,6 +82,7 @@ export type GroundFact =
   | {
       readonly id: string;
       readonly seq: number;
+      readonly ts?: number;
       readonly kind: 'DMOverride';
       readonly at: PhaseTime;
       readonly action: 'kill' | 'revive' | 'add_tag' | 'remove_tag' | 'note';

@@ -17,6 +17,7 @@ import {
   getPlayerDisplayName,
   getSeatNodeRadius,
   getSeatStep,
+  rotatePointAroundCenter,
   type SeatGroup,
   type StoreState,
 } from '../store/gameStore.ts';
@@ -112,23 +113,51 @@ export type CirclePreviewContext = {
   readonly isLynch?: boolean;
 };
 
+export type WakeOverlayModel = {
+  readonly phaseLabel: string;
+  readonly badgeText?: string;
+  readonly icons: string;
+  readonly roleTitle: string;
+  readonly promptLabel: string;
+  readonly accentColor: string;
+  readonly isDeadBluff?: boolean;
+};
+
+export type CircleDisplayOptions = {
+  readonly compassDeltaDeg?: number;
+  readonly swapMode?: boolean;
+  readonly swapFirstId?: string | null;
+  readonly wakeOverlay?: WakeOverlayModel | null;
+  readonly onDismissWakeOverlay?: () => void;
+};
+
 export function renderCircleSvg(
   container: HTMLElement,
   state: StoreState,
   activePrompt: ScheduledPrompt | null,
   cb: CircleCallbacks,
   preview?: CirclePreviewContext,
+  displayOpts?: CircleDisplayOptions,
 ): void {
   const activeEval = preview?.evaluation ?? state.evaluation;
   const { players, currentPhase, edges } = activeEval;
   const isTimeTravel = Boolean(preview?.isTimeTravel);
   const isSeatEdit = state.activeView === 'seats';
   const isSetupView = isSeatEdit || currentPhase.day === 0;
+  const baseRoomRot = state.roomLayout.roomRotation ?? 0;
+  const compassDelta = isSeatEdit ? 0 : (displayOpts?.compassDeltaDeg ?? 0);
+  const effectiveRotation = ((Math.round(baseRoomRot + compassDelta) % 360) + 360) % 360;
+  const swapMode = Boolean(isSeatEdit && displayOpts?.swapMode);
+  const swapFirstId = swapMode ? (displayOpts?.swapFirstId ?? null) : null;
   const count = players.length;
   const nodeR = getSeatNodeRadius(count);
   const step = getSeatStep(nodeR);
   const innerR = nodeR - 4;
-  const worldPositions = computeGroupSeatWorldPositions(state.roomLayout.groups, count);
+  const worldPositions = computeGroupSeatWorldPositions(
+    state.roomLayout.groups,
+    count,
+    effectiveRotation,
+  );
   const posById = new Map<string, Point>();
   players.forEach((p, idx) => {
     const pos = worldPositions[p.playerId] ?? computeCircleSeatPos(idx, count);
@@ -486,13 +515,13 @@ export function renderCircleSvg(
         return `➕ ${icons} ${roles.join('+')} (${state.selectedTargetIds.length}/${max})`;
       }
       hudPrimaryRole = activePrompt.roleId;
+      const roleIcon = state.ir.roles[activePrompt.roleId]?.icon ?? '🎭';
       if (activePrompt.isDeadBluff) {
-        return `💀 ${activePrompt.roleId} (tot)`;
+        return `${roleIcon} ${activePrompt.roleId} (tot 💀)`;
       }
       if (activePrompt.isRevealOnly) {
         return `👁️ ${activePrompt.roleId}`;
       }
-      const roleIcon = state.ir.roles[activePrompt.roleId]?.icon ?? '🎭';
       const prefix = activePrompt.promptId.startsWith('on_drug:') ? '💊' : roleIcon;
       const max = activePrompt.prompt.select.max;
       return `${prefix} ${activePrompt.roleId}${max > 1 ? ` (${state.selectedTargetIds.length}/${max})` : ''}`;
@@ -817,13 +846,15 @@ export function renderCircleSvg(
         const { width: boxW, height: boxH } = getGroupBoxDimensions(g.seatIds.length, nodeR);
         const stroke = isSel ? '#38bdf8' : '#64748b';
         const strokeWidth = isSel ? 2.5 : 1.5;
+        const rPos = rotatePointAroundCenter(g.x, g.y, effectiveRotation);
+        const displayRot = ((Math.round(g.rotation + effectiveRotation) % 360) + 360) % 360;
         return `
           <g class="sofa-group ${isSel ? 'is-selected' : ''}"
              data-group-id="${escapeXml(g.id)}"
              data-orig-x="${g.x}"
              data-orig-y="${g.y}"
              data-rot="${g.rotation}"
-             transform="translate(${g.x}, ${g.y}) rotate(${g.rotation})"
+             transform="translate(${rPos.x}, ${rPos.y}) rotate(${displayRot})"
              style="${isSeatEdit ? 'cursor: grab; touch-action: none;' : 'pointer-events: none; opacity: 0.85;'}">
             <rect x="${-boxW / 2}" y="${-boxH / 2 - 4}" width="${boxW}" height="${boxH + 4}" rx="18" fill="rgba(30, 41, 59, 0.72)" stroke="${stroke}" stroke-width="${strokeWidth}" />
             <rect x="${-boxW / 2 + 8}" y="${-boxH / 2 - 2}" width="${boxW - 16}" height="8" rx="4" fill="#334155" />
@@ -848,6 +879,7 @@ export function renderCircleSvg(
     .map((p: PlayerRuntimeState, idx: number) => {
       const pt = posById.get(p.playerId)!;
       const isSetupSelected = isSeatEdit && state.selectedSetupPlayerId === p.playerId;
+      const isSwapSelected = swapFirstId === p.playerId;
       const isTargetSelected = selectedSet.has(p.playerId);
       const isTargetAllowed = hasFilterPrompt ? allowedSet.has(p.playerId) : true;
       const isActiveActor = activeActorSet.has(p.playerId);
@@ -903,31 +935,33 @@ export function renderCircleSvg(
 
       const ringStroke = isAuraReveal
         ? auraReveal!.ringColor
-        : isInspected
-          ? '#38bdf8'
-          : isTargetSelected
-            ? '#f8fafc'
-            : isActiveActor || isDelegated
+        : isSwapSelected
+          ? '#f59e0b'
+          : isInspected
+            ? '#38bdf8'
+            : isTargetSelected
               ? '#f8fafc'
-              : isAnchor
-                ? '#facc15'
-                : isSetupSelected
-                  ? '#38bdf8'
-                  : isFreshDeath
-                    ? '#ff4d4f'
-                    : isFreshSaved
-                      ? '#4ade80'
-                      : isTargetAllowed && hasFilterPrompt
-                        ? '#34d399'
-                        : isFreshMiss
-                          ? '#f59e0b'
-                          : isDead
-                            ? '#3f3f46'
-                            : isEmptyGeometrySeat
-                              ? '#334155'
-                              : '#475569';
+              : isActiveActor || isDelegated
+                ? '#f8fafc'
+                : isAnchor
+                  ? '#facc15'
+                  : isSetupSelected
+                    ? '#38bdf8'
+                    : isFreshDeath
+                      ? '#ff4d4f'
+                      : isFreshSaved
+                        ? '#4ade80'
+                        : isTargetAllowed && hasFilterPrompt
+                          ? '#34d399'
+                          : isFreshMiss
+                            ? '#f59e0b'
+                            : isDead
+                              ? '#1e293b'
+                              : isEmptyGeometrySeat
+                                ? '#334155'
+                                : '#475569';
       const ringWidth =
-        isAuraReveal || isFreshDeath
+        isAuraReveal || isFreshDeath || isSwapSelected
           ? 3.8
           : isInspected ||
               isTargetSelected ||
@@ -951,26 +985,32 @@ export function renderCircleSvg(
 
       const glowHalo = isAuraReveal
         ? `<circle r="${nodeR + 7}" fill="none" stroke="${auraReveal!.ringColor}" stroke-width="2.6" class="glow-pulse" />`
-        : isActiveActor || isInspected
-          ? `<circle r="${nodeR + 6}" fill="none" stroke="${isInspected ? '#38bdf8' : '#f8fafc'}" stroke-width="2" class="glow-pulse" />`
-          : isDelegated
-            ? `<circle r="${nodeR + 6}" fill="none" stroke="#f8fafc" stroke-width="2" stroke-dasharray="4 3" class="glow-pulse" />`
-            : isAnchor
-              ? `<circle r="${nodeR + 6}" fill="none" stroke="#facc15" stroke-width="2" stroke-dasharray="4 3" class="glow-pulse" />`
-              : isTargetSelected
-                ? `<circle r="${nodeR + 5}" fill="none" stroke="#f8fafc" stroke-width="1.8" />`
-                : isFreshDeath
-                  ? `<circle r="${nodeR + 7}" fill="rgba(239, 68, 68, 0.28)" stroke="#ff4d4f" stroke-width="2.8" class="glow-pulse" />`
-                  : isFreshSaved
-                    ? `<circle r="${nodeR + 6}" fill="rgba(34, 197, 94, 0.2)" stroke="#4ade80" stroke-width="2.2" stroke-dasharray="4 3" />`
-                    : '';
+        : isSwapSelected
+          ? `<circle r="${nodeR + 7}" fill="rgba(245, 158, 11, 0.16)" stroke="#f59e0b" stroke-width="2.6" stroke-dasharray="5 3" class="glow-pulse" />`
+          : isActiveActor || isInspected
+            ? `<circle r="${nodeR + 6}" fill="none" stroke="${isInspected ? '#38bdf8' : '#f8fafc'}" stroke-width="2" class="glow-pulse" />`
+            : isDelegated
+              ? `<circle r="${nodeR + 6}" fill="none" stroke="#f8fafc" stroke-width="2" stroke-dasharray="4 3" class="glow-pulse" />`
+              : isAnchor
+                ? `<circle r="${nodeR + 6}" fill="none" stroke="#facc15" stroke-width="2" stroke-dasharray="4 3" class="glow-pulse" />`
+                : isTargetSelected
+                  ? `<circle r="${nodeR + 5}" fill="none" stroke="#f8fafc" stroke-width="1.8" />`
+                  : isFreshDeath
+                    ? `<circle r="${nodeR + 7}" fill="rgba(239, 68, 68, 0.28)" stroke="#ff4d4f" stroke-width="2.8" class="glow-pulse" />`
+                    : isFreshSaved
+                      ? `<circle r="${nodeR + 6}" fill="rgba(34, 197, 94, 0.2)" stroke="#4ade80" stroke-width="2.2" stroke-dasharray="4 3" />`
+                      : '';
 
+      const hasLargeRoleIcon = Boolean(!isAuraReveal && showRolesOnSeat && roleIcons);
+      const roleIconSize = Math.round(
+        nodeR * (p.roles.length > 2 ? 0.56 : p.roles.length > 1 ? 0.72 : 0.94),
+      );
       const seatWatermark = isAuraReveal
         ? `<text class="seat-bg-icon is-aura-icon" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.44)}" opacity="0.32" style="pointer-events: none;">${escapeXml(auraReveal!.icon)}</text>`
-        : isDead
-          ? `<text class="seat-bg-icon is-dead-skull" x="0" y="${Math.round(nodeR * 0.44)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.48)}" opacity="${isFreshDeath ? '0.28' : '0.28'}" style="pointer-events: none;">💀</text>`
+        : isHouseEmpty && !hasLargeRoleIcon
+          ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.4)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.4)}" opacity="0.26" style="pointer-events: none;">🏚️</text>`
           : isHouseEmpty
-            ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.4)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.4)}" opacity="0.26" style="pointer-events: none;">🏚️</text>`
+            ? `<text class="seat-bg-icon is-empty-house" x="0" y="${Math.round(nodeR * 0.36)}" text-anchor="middle" font-size="${Math.round(nodeR * 1.24)}" opacity="0.18" style="pointer-events: none;">🏚️</text>`
             : '';
 
       const nameSize = count <= 8 ? 11.5 : 10;
@@ -982,7 +1022,7 @@ export function renderCircleSvg(
           : isFreshSaved
             ? '#065f46'
             : isDead
-              ? '#090b10'
+              ? '#04060a'
               : '#0f172a';
       const innerFill = isAuraReveal
         ? auraReveal!.innerFill
@@ -991,7 +1031,7 @@ export function renderCircleSvg(
           : isFreshSaved
             ? '#15803d'
             : isDead
-              ? '#14161d'
+              ? '#080b12'
               : isHouseEmpty || isEmptyGeometrySeat
                 ? '#0b1222'
                 : '#1e293b';
@@ -1002,7 +1042,7 @@ export function renderCircleSvg(
           : isFreshSaved
             ? '0.92'
             : isDead
-              ? '0.68'
+              ? '0.94'
               : isHouseEmpty
                 ? '0.78'
                 : '0.94';
@@ -1011,13 +1051,13 @@ export function renderCircleSvg(
         : isFreshDeath
           ? '#fee2e2'
           : isDead
-            ? '#71717a'
+            ? '#64748b'
             : '#cbd5e1';
       const mainFill =
         isAuraReveal || isFreshDeath
           ? '#ffffff'
           : isDead
-            ? '#71717a'
+            ? '#64748b'
             : isHouseEmpty
               ? '#94a3b8'
               : '#f8fafc';
@@ -1025,13 +1065,15 @@ export function renderCircleSvg(
         ? '✓ Tippen'
         : isFreshDeath
           ? `💀 ${freshDeaths!.join(', ')}`
-          : roleText;
+          : hasLargeRoleIcon
+            ? ''
+            : roleText;
       const bottomFill = isAuraReveal
         ? '#e2e8f0'
         : isFreshDeath
           ? '#fef2f2'
           : isDead
-            ? '#52525b'
+            ? '#475569'
             : '#94a3b8';
       const seatTooltipParts: string[] = [];
       if (isAuraReveal) {
@@ -1072,11 +1114,13 @@ export function renderCircleSvg(
             isAuraReveal
               ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}${hasName ? ` ${escapeXml(trimmedName.slice(0, 8))}` : ''}</text>
                  <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize - 0.5}" font-weight="700">${escapeXml(auraMainLabel)}</text>`
-              : hasName
-                ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}${roleIcons ? ` ${escapeXml(roleIcons)}` : ''}</text>
-                   <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
-                : `${roleIcons ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="10">${escapeXml(roleIcons)}</text>` : ''}
-                   <text x="0" y="4" text-anchor="middle" fill="${mainFill}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
+              : hasLargeRoleIcon
+                ? `<text x="0" y="${Math.round(-nodeR * 0.44)}" text-anchor="middle" fill="${topFill}" font-size="${count <= 10 ? 9.5 : 8.5}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>#${idx + 1}${hasName ? ` ${escapeXml(trimmedName.slice(0, 7))}` : ''}</text>
+                   <text class="seat-role-icon" x="0" y="${Math.round(nodeR * (isFreshDeath ? 0.16 : 0.24))}" text-anchor="middle" font-size="${roleIconSize}" opacity="${isDead && !isFreshDeath ? '0.46' : '1'}" style="pointer-events: none;">${escapeXml(roleIcons)}</text>`
+                : hasName
+                  ? `<text x="0" y="${-nodeR * 0.34}" text-anchor="middle" fill="${topFill}" font-size="9.5" font-weight="600">#${idx + 1}</text>
+                     <text x="0" y="3" text-anchor="middle" fill="${mainFill}" font-size="${nameSize}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>${escapeXml(trimmedName.slice(0, 10))}</text>`
+                  : `<text x="0" y="4" text-anchor="middle" fill="${mainFill}" font-size="${nameSize + 1.5}" font-weight="700" ${isDead && !isFreshDeath ? 'text-decoration="line-through"' : ''}>#${idx + 1}</text>`
           }
           ${bottomText ? `<text x="0" y="${nodeR * 0.48}" text-anchor="middle" fill="${bottomFill}" font-size="${roleSize}" font-weight="${isAuraReveal || isFreshDeath ? '600' : '500'}">${escapeXml(bottomText.slice(0, 13))}</text>` : ''}
           ${
@@ -1127,10 +1171,19 @@ export function renderCircleSvg(
               </g>`
            : ''
        }`
-    : `<g class="room-hud" id="seat-drag-hud" transform="translate(20, 20)" style="pointer-events: none; display: none;">
-         <rect x="0" y="0" width="168" height="26" rx="8" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1" />
-         <text x="10" y="16.5" id="room-hud-sub" fill="#e0f2fe" font-size="10.5" font-weight="600"></text>
-       </g>`;
+    : swapMode
+      ? `<g class="room-hud" id="seat-drag-hud" transform="translate(20, 20)" style="pointer-events: none;">
+           <rect x="0" y="0" width="210" height="26" rx="8" fill="#0f172a" fill-opacity="0.94" stroke="#f59e0b" stroke-width="1.2" />
+           <text x="10" y="16.5" id="room-hud-sub" fill="#fef3c7" font-size="10.5" font-weight="600">${escapeXml(
+             swapFirstId
+               ? `⇄ ${getPlayerDisplayName(players, swapFirstId)} → 2. Platz wählen`
+               : '⇄ 1. Platz zum Tauschen wählen',
+           )}</text>
+         </g>`
+      : `<g class="room-hud" id="seat-drag-hud" transform="translate(20, 20)" style="pointer-events: none; display: none;">
+           <rect x="0" y="0" width="168" height="26" rx="8" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1" />
+           <text x="10" y="16.5" id="room-hud-sub" fill="#e0f2fe" font-size="10.5" font-weight="600"></text>
+         </g>`;
   const backdropMarkup = `
     <rect x="10" y="10" width="520" height="520" rx="18" fill="rgba(15, 23, 42, 0.35)" stroke="${isTimeTravel ? '#38bdf8' : '#334155'}" stroke-width="${isTimeTravel ? '1.8' : '1.1'}" stroke-dasharray="5 5" />
     ${
@@ -1177,8 +1230,12 @@ export function renderCircleSvg(
   })();
 
   const fullscreenRevealHtml = (() => {
-    if (!auraReveal || auraReveal.signal !== 'reveal') return '';
+    if (!auraReveal) return '';
 
+    const actorRoleDef = activePrompt ? state.ir.roles[activePrompt.roleId] : undefined;
+    const actorTitle = actorRoleDef
+      ? `${actorRoleDef.icon} Für ${actorRoleDef.name}`
+      : '🔮 Prüfung';
     const cancelLabel = auraReveal.isHouseMode ? '✕ Anderes Haus' : '✕ Andere Person';
     const metaBadge =
       auraReveal.isHouseMode && auraReveal.revealCards && auraReveal.revealCards.length > 1
@@ -1212,18 +1269,24 @@ export function renderCircleSvg(
         <p class="muted small">Ohne Zuordnung — alle Rollen im Haus (andere Plätze verdeckt).</p>
       `;
     } else {
+      const subText =
+        auraReveal.signal === 'reveal'
+          ? 'Alle anderen Spieler-Rollen sind verdeckt.'
+          : auraReveal.isHouseMode
+            ? 'Gesamt-Aura des Hauses (andere Plätze verdeckt).'
+            : 'Tippen zum Schließen & Weiter.';
       bodyHtml = `
         <div class="fullscreen-reveal-icon">${escapeXml(auraReveal.icon)}</div>
         <div class="fullscreen-reveal-role">${escapeXml(auraReveal.label)}</div>
-        <p class="muted small">Alle anderen Spieler-Rollen sind verdeckt.</p>
+        <p class="muted small">${subText}</p>
       `;
     }
 
     return `
-      <div class="fullscreen-reveal-overlay" id="fullscreen-reveal-overlay" role="dialog" aria-modal="true" aria-label="Rollen-Enthüllung">
+      <div class="fullscreen-reveal-overlay" id="fullscreen-reveal-overlay" role="dialog" aria-modal="true" aria-label="Prüf-Ergebnis">
         <div class="fullscreen-reveal-card" style="--reveal-color:${escapeXml(auraReveal.accentColor)}">
           <div class="fullscreen-reveal-meta">
-            <span>🔮 Für die Seherin</span>
+            <span>${escapeXml(actorTitle)}</span>
             <span class="badge">${escapeXml(metaBadge)}</span>
           </div>
           ${bodyHtml}
@@ -1234,6 +1297,32 @@ export function renderCircleSvg(
         </div>
       </div>`;
   })();
+
+  const wakeOverlay = !auraReveal ? (displayOpts?.wakeOverlay ?? null) : null;
+  const fullscreenWakeHtml = wakeOverlay
+    ? `
+      <div class="fullscreen-reveal-overlay is-wake-overlay" id="fullscreen-wake-overlay" role="dialog" aria-modal="true" aria-label="Rolle erwacht">
+        <div class="fullscreen-reveal-card" style="--reveal-color:${escapeXml(wakeOverlay.accentColor)}">
+          <div class="fullscreen-reveal-meta">
+            <span>${escapeXml(wakeOverlay.phaseLabel)}</span>
+            ${wakeOverlay.badgeText ? `<span class="badge">${escapeXml(wakeOverlay.badgeText)}</span>` : ''}
+          </div>
+          <div class="fullscreen-reveal-icon">${escapeXml(wakeOverlay.icons)}</div>
+          <div class="fullscreen-reveal-role">${escapeXml(wakeOverlay.roleTitle)}</div>
+          <p class="muted small">${escapeXml(wakeOverlay.promptLabel)}</p>
+          <div class="fullscreen-reveal-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="fullscreen-wake-confirm">
+              ${wakeOverlay.isDeadBluff ? '✓ Weiter (tot)' : '✓ Tippen zum Fortfahren'}
+            </button>
+            ${
+              wakeOverlay.isDeadBluff
+                ? '<button type="button" class="btn btn-ghost btn-sm" id="fullscreen-wake-peek">👁️ Karte ansehen</button>'
+                : ''
+            }
+          </div>
+        </div>
+      </div>`
+    : '';
 
   const showLegend = !isSeatEdit && (edgesMarkup.trim().length > 0 || packAttackByTarget.size > 0);
   container.innerHTML = `
@@ -1251,7 +1340,7 @@ export function renderCircleSvg(
         ${guestBubblesMarkup}
         ${packAttackMarkup}
         ${svgOverlayActionsMarkup}
-        <g id="drop-preview-layer" style="pointer-events: none;"></g>
+        <g id="drop-preview-layer" transform="rotate(${effectiveRotation} 270 270)" style="pointer-events: none;"></g>
       </svg>
       ${
         showLegend
@@ -1267,19 +1356,25 @@ export function renderCircleSvg(
       }
     </div>
     ${fullscreenRevealHtml}
+    ${fullscreenWakeHtml}
   `;
 
-  container.querySelector('#fullscreen-reveal-confirm')?.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    cb.onCommitPrompt?.();
-  });
   container.querySelector('#fullscreen-reveal-cancel')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     cb.onCancelInspectSelection?.();
   });
-  container.querySelector('#fullscreen-reveal-overlay')?.addEventListener('click', (ev) => {
-    if (ev.target === ev.currentTarget) {
-      cb.onCancelInspectSelection?.();
+  container.querySelector('#fullscreen-reveal-overlay')?.addEventListener('click', () => {
+    cb.onCommitPrompt?.();
+  });
+  container.querySelector('#fullscreen-wake-peek')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    displayOpts?.onDismissWakeOverlay?.();
+  });
+  container.querySelector('#fullscreen-wake-overlay')?.addEventListener('click', () => {
+    if (wakeOverlay?.isDeadBluff) {
+      cb.onCommitPrompt?.();
+    } else {
+      displayOpts?.onDismissWakeOverlay?.();
     }
   });
 
@@ -1362,11 +1457,17 @@ export function renderCircleSvg(
         let curRot = origRot;
 
         const onMove = (moveEv: PointerEvent): void => {
-          const curSvg = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
+          const curScreen = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
+          const curSvg = rotatePointAroundCenter(curScreen.x, curScreen.y, -effectiveRotation);
           const rawDeg = (Math.atan2(curSvg.y - origY, curSvg.x - origX) * 180) / Math.PI + 90;
           curRot = (Math.round((((rawDeg % 360) + 360) % 360) / 5) * 5) % 360;
 
-          groupEl.setAttribute('transform', `translate(${origX}, ${origY}) rotate(${curRot})`);
+          const displayGroupPos = rotatePointAroundCenter(origX, origY, effectiveRotation);
+          const displayRot = ((Math.round(curRot + effectiveRotation) % 360) + 360) % 360;
+          groupEl.setAttribute(
+            'transform',
+            `translate(${displayGroupPos.x}, ${displayGroupPos.y}) rotate(${displayRot})`,
+          );
           const rad = (curRot * Math.PI) / 180;
           const cos = Math.cos(rad);
           const sin = Math.sin(rad);
@@ -1374,7 +1475,8 @@ export function renderCircleSvg(
             const localX = (m.idx - (n - 1) / 2) * step;
             const wx = Math.round(origX + localX * cos);
             const wy = Math.round(origY + localX * sin);
-            m.el.setAttribute('transform', `translate(${wx}, ${wy})`);
+            const dPt = rotatePointAroundCenter(wx, wy, effectiveRotation);
+            m.el.setAttribute('transform', `translate(${dPt.x}, ${dPt.y})`);
           }
           showSeatHud(`↻ ${curRot}°`);
         };
@@ -1393,7 +1495,12 @@ export function renderCircleSvg(
 
         const onCancel = (): void => {
           cleanup();
-          groupEl.setAttribute('transform', `translate(${origX}, ${origY}) rotate(${origRot})`);
+          const displayGroupPos = rotatePointAroundCenter(origX, origY, effectiveRotation);
+          const displayRot = ((Math.round(origRot + effectiveRotation) % 360) + 360) % 360;
+          groupEl.setAttribute(
+            'transform',
+            `translate(${displayGroupPos.x}, ${displayGroupPos.y}) rotate(${displayRot})`,
+          );
           for (const m of memberEls) {
             m.el.setAttribute('transform', `translate(${m.origPt.x}, ${m.origPt.y})`);
           }
@@ -1418,10 +1525,12 @@ export function renderCircleSvg(
         ev.stopPropagation();
 
         const startClient: Point = { x: ev.clientX, y: ev.clientY };
-        const startSvg = clientToSvg(svg, ev.clientX, ev.clientY);
+        const startScreen = clientToSvg(svg, ev.clientX, ev.clientY);
+        const startSvg = rotatePointAroundCenter(startScreen.x, startScreen.y, -effectiveRotation);
         const origX = groupObj.x;
         const origY = groupObj.y;
         const rot = groupObj.rotation;
+        const displayRot = ((Math.round(rot + effectiveRotation) % 360) + 360) % 360;
         const memberEls = groupObj.seatIds
           .map((sId) => ({
             el: svg.querySelector<SVGGElement>(`.seat-node[data-player-id="${sId.replace(/["\\]/g, '\\$&')}"]`),
@@ -1437,14 +1546,19 @@ export function renderCircleSvg(
           if (Math.hypot(moveEv.clientX - startClient.x, moveEv.clientY - startClient.y) > 6) {
             moved = true;
           }
-          const curSvg = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
+          const curScreen = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
+          const curSvg = rotatePointAroundCenter(curScreen.x, curScreen.y, -effectiveRotation);
           const dx = Math.round(Math.max(44, Math.min(496, origX + (curSvg.x - startSvg.x)))) - origX;
           const dy = Math.round(Math.max(44, Math.min(496, origY + (curSvg.y - startSvg.y)))) - origY;
           curX = origX + dx;
           curY = origY + dy;
-          groupEl.setAttribute('transform', `translate(${curX}, ${curY}) rotate(${rot})`);
+          const dispPt = rotatePointAroundCenter(curX, curY, effectiveRotation);
+          groupEl.setAttribute('transform', `translate(${dispPt.x}, ${dispPt.y}) rotate(${displayRot})`);
+          const rad = (effectiveRotation * Math.PI) / 180;
+          const rdx = Math.round(dx * Math.cos(rad) - dy * Math.sin(rad));
+          const rdy = Math.round(dx * Math.sin(rad) + dy * Math.cos(rad));
           for (const m of memberEls) {
-            m.el.setAttribute('transform', `translate(${m.origPt.x + dx}, ${m.origPt.y + dy})`);
+            m.el.setAttribute('transform', `translate(${m.origPt.x + rdx}, ${m.origPt.y + rdy})`);
           }
         };
 
@@ -1465,7 +1579,8 @@ export function renderCircleSvg(
 
         const onCancel = (): void => {
           cleanup();
-          groupEl.setAttribute('transform', `translate(${origX}, ${origY}) rotate(${rot})`);
+          const dispPt = rotatePointAroundCenter(origX, origY, effectiveRotation);
+          groupEl.setAttribute('transform', `translate(${dispPt.x}, ${dispPt.y}) rotate(${displayRot})`);
           for (const m of memberEls) {
             m.el.setAttribute('transform', `translate(${m.origPt.x}, ${m.origPt.y})`);
           }
@@ -1558,9 +1673,10 @@ export function renderCircleSvg(
       const startSvg = clientToSvg(svg, ev.clientX, ev.clientY);
       const origX = Number(node.dataset.origX ?? '270');
       const origY = Number(node.dataset.origY ?? '270');
+      const origUnrot = rotatePointAroundCenter(origX, origY, -effectiveRotation);
       const sourceGroup = state.roomLayout.groups.find((g) => g.seatIds.includes(playerId));
-      let freeX = origX;
-      let freeY = origY;
+      let freeX = origUnrot.x;
+      let freeY = origUnrot.y;
       let movedEnough = false;
       let longPressTriggered = false;
       let longPressTimer: number | null = !isSeatEdit
@@ -1625,9 +1741,12 @@ export function renderCircleSvg(
           if (!movedEnough) return;
           node.classList.add('is-dragging-seat');
           const curSvg = clientToSvg(svg, moveEv.clientX, moveEv.clientY);
-          freeX = Math.round(Math.max(36, Math.min(504, origX + (curSvg.x - startSvg.x))));
-          freeY = Math.round(Math.max(36, Math.min(504, origY + (curSvg.y - startSvg.y))));
-          node.setAttribute('transform', `translate(${freeX}, ${freeY})`);
+          const dispX = Math.round(Math.max(36, Math.min(504, origX + (curSvg.x - startSvg.x))));
+          const dispY = Math.round(Math.max(36, Math.min(504, origY + (curSvg.y - startSvg.y))));
+          const unrot = rotatePointAroundCenter(dispX, dispY, -effectiveRotation);
+          freeX = Math.round(Math.max(36, Math.min(504, unrot.x)));
+          freeY = Math.round(Math.max(36, Math.min(504, unrot.y)));
+          node.setAttribute('transform', `translate(${dispX}, ${dispY})`);
           activeCandidate = findDropCandidate(playerId, freeX, freeY);
           renderPreview(activeCandidate);
           return;

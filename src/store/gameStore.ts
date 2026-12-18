@@ -9,11 +9,35 @@ import type { PersistedConfig } from '../storage/idb.ts';
 import {
   detectCausalConflicts,
   getTimeTravelContext,
+  roleOwnsPromptOrDrug,
 } from './timeline.ts';
 
 export type AppTab = 'circle' | 'log' | 'dsl';
 export type SetupStep = 'deck' | 'seats';
 export type DmView = 'deck' | 'seats' | 'play';
+
+export type AuditEntryKind =
+  | 'undo'
+  | 'rebase'
+  | 'fork'
+  | 'delete'
+  | 'edit_completed'
+  | 'seat_swap'
+  | 'new_round';
+
+export type AuditEntry = {
+  readonly id: string;
+  readonly ts: number;
+  readonly kind: AuditEntryKind;
+  readonly summary: string;
+  readonly before?: unknown;
+  readonly after?: unknown;
+};
+
+export type DeckCheckState = {
+  readonly active: boolean;
+  readonly checkedCounts: Readonly<Record<string, number>>;
+};
 
 export type SeatGroup = {
   readonly id: string;
@@ -26,6 +50,7 @@ export type SeatGroup = {
 export type RoomLayout = {
   readonly groups: readonly SeatGroup[];
   readonly customPositioned?: boolean;
+  readonly roomRotation?: number;
 };
 
 export type DeckSlot = {
@@ -36,10 +61,13 @@ export type DeckSlot = {
 
 export type StoreState = {
   readonly log: readonly GroundFact[];
+  readonly auditLog: readonly AuditEntry[];
   readonly customHouseRules: string;
   readonly setupDeck: readonly DeckSlot[];
+  readonly deckCheck: DeckCheckState;
   readonly wakeOrder: readonly string[];
   readonly callDeadRoles: boolean;
+  readonly wakeOverlayEnabled: boolean;
   readonly sinkInactiveRoles: boolean;
   readonly seerMode: SeerMode;
   readonly setupStep: SetupStep;
@@ -63,6 +91,72 @@ export type StoreState = {
   readonly activeTab: AppTab;
   readonly lastNotice: string | null;
 };
+
+const EMPTY_DECK_CHECK: DeckCheckState = { active: false, checkedCounts: {} };
+
+function nowTs(): number {
+  return Date.now();
+}
+
+function normalizeDeg(degrees: number): number {
+  return ((Math.round(degrees) % 360) + 360) % 360;
+}
+
+export function rotatePointAroundCenter(
+  x: number,
+  y: number,
+  degrees: number,
+  cx = 270,
+  cy = 270,
+): { readonly x: number; readonly y: number } {
+  const norm = normalizeDeg(degrees);
+  if (norm === 0) return { x, y };
+  const rad = (norm * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = x - cx;
+  const dy = y - cy;
+  return {
+    x: Math.round(cx + dx * cos - dy * sin),
+    y: Math.round(cy + dx * sin + dy * cos),
+  };
+}
+
+function makeAuditEntry(
+  kind: AuditEntryKind,
+  summary: string,
+  before?: unknown,
+  after?: unknown,
+): AuditEntry {
+  const ts = nowTs();
+  return {
+    id: `aud_${ts.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    ts,
+    kind,
+    summary,
+    ...(before !== undefined ? { before } : {}),
+    ...(after !== undefined ? { after } : {}),
+  };
+}
+
+function appendAudit(
+  auditLog: readonly AuditEntry[],
+  kind: AuditEntryKind,
+  summary: string,
+  before?: unknown,
+  after?: unknown,
+): readonly AuditEntry[] {
+  return [...auditLog, makeAuditEntry(kind, summary, before, after)];
+}
+
+export function computeGameDurationMs(log: readonly GroundFact[]): number | null {
+  const timestamped = log.filter((f): f is GroundFact & { readonly ts: number } => typeof f.ts === 'number');
+  if (timestamped.length < 2) return null;
+  const firstPhase = timestamped.find((f) => f.kind === 'PhaseReached');
+  const startTs = firstPhase ? firstPhase.ts : timestamped[0]!.ts;
+  const endTs = timestamped[timestamped.length - 1]!.ts;
+  return Math.max(0, endTs - startTs);
+}
 
 export function computeCircleSeatPos(
   index: number,
@@ -100,6 +194,7 @@ export function getGroupBoxDimensions(
 export function computeGroupSeatWorldPositions(
   groups: readonly SeatGroup[],
   playerCount: number,
+  roomRotationDeg = 0,
 ): Readonly<
   Record<
     string,
@@ -113,6 +208,7 @@ export function computeGroupSeatWorldPositions(
 > {
   const nodeR = getSeatNodeRadius(playerCount);
   const step = getSeatStep(nodeR);
+  const normRoomRot = normalizeDeg(roomRotationDeg);
   const result: Record<
     string,
     {
@@ -130,9 +226,15 @@ export function computeGroupSeatWorldPositions(
     const sin = Math.sin(rad);
     g.seatIds.forEach((seatId, idx) => {
       const localX = (idx - (n - 1) / 2) * step;
+      const baseX = Math.round(g.x + localX * cos);
+      const baseY = Math.round(g.y + localX * sin);
+      const finalPt =
+        normRoomRot === 0
+          ? { x: baseX, y: baseY }
+          : rotatePointAroundCenter(baseX, baseY, normRoomRot);
       result[seatId] = {
-        x: Math.round(g.x + localX * cos),
-        y: Math.round(g.y + localX * sin),
+        x: finalPt.x,
+        y: finalPt.y,
         groupId: g.id,
         indexInGroup: idx,
       };
@@ -170,6 +272,8 @@ export function syncRoomLayout(
     }
   }
 
+  const roomRot = layout.roomRotation ? { roomRotation: normalizeDeg(layout.roomRotation) } : {};
+
   if (!layout.customPositioned && cleanedGroups.every((g) => g.seatIds.length === 1)) {
     return {
       groups: players.map((p, idx) => ({
@@ -179,14 +283,17 @@ export function syncRoomLayout(
         rotation: 0,
       })),
       customPositioned: false,
+      ...roomRot,
     };
   }
 
   const missing = players.filter((p) => !seen.has(p.playerId));
   if (missing.length === 0) {
-    return cleanedGroups.length === layout.groups.length
-      ? { groups: cleanedGroups, customPositioned: layout.customPositioned }
-      : { groups: cleanedGroups, customPositioned: layout.customPositioned };
+    return {
+      groups: cleanedGroups,
+      customPositioned: layout.customPositioned,
+      ...roomRot,
+    };
   }
 
   const added: SeatGroup[] = missing.map((p) => {
@@ -204,6 +311,7 @@ export function syncRoomLayout(
   return {
     groups: [...cleanedGroups, ...added],
     customPositioned: layout.customPositioned,
+    ...roomRot,
   };
 }
 
@@ -363,6 +471,9 @@ function migratePersistedRoomLayout(raw: unknown): RoomLayout {
     return {
       groups: r.groups,
       customPositioned: Boolean(r.customPositioned),
+      ...(typeof r.roomRotation === 'number' && Number.isFinite(r.roomRotation)
+        ? { roomRotation: normalizeDeg(r.roomRotation) }
+        : {}),
     };
   }
   return { groups: [], customPositioned: false };
@@ -394,6 +505,7 @@ export function createInitialStore(
   initialLog: readonly GroundFact[] = [],
   customHouseRules = '',
   configOrDeck?: readonly DeckSlot[] | PersistedConfig,
+  initialAuditLog: readonly AuditEntry[] = [],
 ): StoreState {
   const normalizedLog = normalizeLegacyLog(initialLog);
   const config: PersistedConfig = Array.isArray(configOrDeck)
@@ -423,10 +535,13 @@ export function createInitialStore(
 
   const base: StoreState = {
     log: normalizedLog,
+    auditLog: [...initialAuditLog],
     customHouseRules,
     setupDeck: fullDeck,
+    deckCheck: EMPTY_DECK_CHECK,
     wakeOrder,
     callDeadRoles: config.callDeadRoles ?? true,
+    wakeOverlayEnabled: config.wakeOverlayEnabled ?? false,
     sinkInactiveRoles: config.sinkInactiveRoles ?? false,
     seerMode,
     setupStep: restoredView === 'deck' ? 'deck' : 'seats',
@@ -701,6 +816,84 @@ export function toggleCallDeadRoles(state: StoreState): StoreState {
   });
 }
 
+export function toggleWakeOverlay(state: StoreState): StoreState {
+  const next = !state.wakeOverlayEnabled;
+  return {
+    ...state,
+    wakeOverlayEnabled: next,
+    lastNotice: next
+      ? 'Aufwach-Overlay aktiviert (zeigt jede wachende Rolle groß).'
+      : 'Aufwach-Overlay deaktiviert.',
+  };
+}
+
+export function enterDeckCheckMode(state: StoreState): StoreState {
+  if (state.evaluation.currentPhase.day > 0) return state;
+  return {
+    ...state,
+    deckCheck: { active: true, checkedCounts: {} },
+    lastNotice: 'Karten-Check aktiv — jede Handkarte einmal antippen.',
+  };
+}
+
+export function cancelDeckCheckMode(state: StoreState): StoreState {
+  if (!state.deckCheck.active) return state;
+  return {
+    ...state,
+    deckCheck: EMPTY_DECK_CHECK,
+    lastNotice: 'Karten-Check abgebrochen.',
+  };
+}
+
+export function adjustDeckCheckCount(
+  state: StoreState,
+  slotId: string,
+  delta: 1 | -1,
+): StoreState {
+  if (!state.deckCheck.active) return state;
+  const cur = state.deckCheck.checkedCounts[slotId] ?? 0;
+  const nextVal = Math.max(0, cur + delta);
+  if (nextVal === cur) return state;
+  return {
+    ...state,
+    deckCheck: {
+      active: true,
+      checkedCounts: {
+        ...state.deckCheck.checkedCounts,
+        [slotId]: nextVal,
+      },
+    },
+  };
+}
+
+export function applyDeckCheckCounts(state: StoreState): StoreState {
+  if (!state.deckCheck.active) return state;
+  const nextDeck = state.setupDeck
+    .map((s) => ({ ...s, count: Math.max(0, state.deckCheck.checkedCounts[s.id] ?? 0) }))
+    .filter((s) => s.roles.length === 1 || s.count > 0);
+  const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
+  return recomputeStore({
+    ...state,
+    setupDeck: nextDeck,
+    wakeOrder,
+    deckCheck: EMPTY_DECK_CHECK,
+    lastNotice: 'Karten-Check übernommen.',
+  });
+}
+
+export function startGameFromDeck(state: StoreState): StoreState {
+  if (state.evaluation.currentPhase.day > 0) {
+    return setDmView(state, 'play');
+  }
+  if (state.deckCheck.active) {
+    const totalChecked = Object.values(state.deckCheck.checkedCounts).reduce((a, b) => a + b, 0);
+    if (totalChecked === 0) return state;
+    const applied = applyDeckCheckCounts(state);
+    return startGame(applied);
+  }
+  return startGame(state);
+}
+
 export function toggleSinkInactive(state: StoreState): StoreState {
   return {
     ...state,
@@ -716,6 +909,7 @@ export function clearDeck(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     setupDeck: cleared,
+    deckCheck: EMPTY_DECK_CHECK,
     wakeOrder: [],
     lastNotice: 'Kartendeck geleert (alle Rollen auf 0×).',
   });
@@ -740,6 +934,7 @@ export function loadFreiburgDeckPreset(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     setupDeck: fullDeck,
+    deckCheck: EMPTY_DECK_CHECK,
     wakeOrder,
     lastNotice: 'Freiburg-Kartendeck geladen (inkl. Gerber+Amor Kombi).',
   });
@@ -791,6 +986,7 @@ export function addPlayer(state: StoreState, rawName: string): StoreState {
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'PlayerAdded',
     playerId,
     name,
@@ -856,6 +1052,7 @@ export function addSeat(state: StoreState): StoreState {
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'PlayerAdded',
     playerId,
     name: '',
@@ -907,7 +1104,7 @@ export function renamePlayer(state: StoreState, playerId: string, rawName: strin
   const last = state.log[state.log.length - 1];
   let nextLog: GroundFact[];
   if (last && last.kind === 'PlayerRenamed' && last.playerId === playerId) {
-    nextLog = [...state.log.slice(0, -1), { ...last, name }];
+    nextLog = [...state.log.slice(0, -1), { ...last, ts: nowTs(), name }];
   } else {
     const seq = nextSeq(state.log);
     nextLog = [
@@ -915,6 +1112,7 @@ export function renamePlayer(state: StoreState, playerId: string, rawName: strin
       {
         id: makeFactId(seq),
         seq,
+        ts: nowTs(),
         kind: 'PlayerRenamed',
         playerId,
         name,
@@ -1004,6 +1202,7 @@ export function joinSeatGroup(
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
     roomLayout: {
+      ...state.roomLayout,
       groups: nextGroups,
       customPositioned: true,
     },
@@ -1033,7 +1232,7 @@ export function moveSeatToFreeSpace(
     return {
       ...state,
       layoutUndoStack: pushLayoutHistory(state),
-      roomLayout: { groups: nextGroups, customPositioned: true },
+      roomLayout: { ...state.roomLayout, groups: nextGroups, customPositioned: true },
       selectedGroupId: null,
       selectedSetupPlayerId: playerId,
     };
@@ -1075,7 +1274,7 @@ export function moveSeatToFreeSpace(
   return {
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
-    roomLayout: { groups: nextGroups, customPositioned: true },
+    roomLayout: { ...state.roomLayout, groups: nextGroups, customPositioned: true },
     selectedGroupId: selStillMulti ? state.selectedGroupId : null,
     selectedSetupPlayerId: playerId,
     lastNotice: `${pLabel} vom Sofa gelöst (Stuhl).`,
@@ -1094,6 +1293,7 @@ export function moveSeatGroup(
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
     roomLayout: {
+      ...state.roomLayout,
       groups: state.roomLayout.groups.map((g) =>
         g.id === groupId ? { ...g, x: cx, y: cy } : g,
       ),
@@ -1112,6 +1312,7 @@ export function setSeatGroupRotation(
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
     roomLayout: {
+      ...state.roomLayout,
       groups: state.roomLayout.groups.map((g) =>
         g.id === groupId ? { ...g, rotation: norm } : g,
       ),
@@ -1157,7 +1358,7 @@ export function ungroupSeatGroup(state: StoreState, groupId: string): StoreState
   return {
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
-    roomLayout: { groups: nextGroups, customPositioned: true },
+    roomLayout: { ...state.roomLayout, groups: nextGroups, customPositioned: true },
     selectedGroupId: null,
     lastNotice: 'Sofa in einzelne Stühle aufgelöst.',
   };
@@ -1171,6 +1372,23 @@ export function selectSeatGroup(state: StoreState, groupId: string | null): Stor
   };
 }
 
+export function setRoomRotation(state: StoreState, degrees: number): StoreState {
+  const norm = normalizeDeg(degrees);
+  if ((state.roomLayout.roomRotation ?? 0) === norm) return state;
+  return {
+    ...state,
+    layoutUndoStack: pushLayoutHistory(state),
+    roomLayout: {
+      ...state.roomLayout,
+      roomRotation: norm,
+    },
+  };
+}
+
+export function rotateRoom(state: StoreState, deltaDeg: number): StoreState {
+  return setRoomRotation(state, (state.roomLayout.roomRotation ?? 0) + deltaDeg);
+}
+
 export function resetSeatsToCircle(state: StoreState): StoreState {
   const players = state.evaluation.players;
   const groups: SeatGroup[] = players.map((p, idx) => ({
@@ -1182,7 +1400,7 @@ export function resetSeatsToCircle(state: StoreState): StoreState {
   return {
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
-    roomLayout: { groups, customPositioned: false },
+    roomLayout: { groups, customPositioned: false, roomRotation: 0 },
     selectedGroupId: null,
     lastNotice: 'Plätze wieder als Kreis angeordnet.',
   };
@@ -1193,6 +1411,7 @@ export function reorderSeats(state: StoreState, orderedIds: readonly string[]): 
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'SeatsReordered',
     order: [...orderedIds],
   };
@@ -1200,6 +1419,57 @@ export function reorderSeats(state: StoreState, orderedIds: readonly string[]): 
     ...state,
     log: [...state.log, fact],
     lastNotice: 'Sitzordnung aktualisiert.',
+  });
+}
+
+export function swapSeatsHot(state: StoreState, idA: string, idB: string): StoreState {
+  if (idA === idB) return state;
+  const players = state.evaluation.players;
+  const current = players.map((p) => p.playerId);
+  const idxA = current.indexOf(idA);
+  const idxB = current.indexOf(idB);
+  if (idxA < 0 || idxB < 0) return state;
+
+  const swappedGroups: SeatGroup[] = state.roomLayout.groups.map((g) => {
+    const hasA = g.seatIds.includes(idA);
+    const hasB = g.seatIds.includes(idB);
+    if (!hasA && !hasB) return g;
+    return {
+      ...g,
+      seatIds: g.seatIds.map((sid) => (sid === idA ? idB : sid === idB ? idA : sid)),
+    };
+  });
+
+  const nextOrder = [...current];
+  nextOrder[idxA] = idB;
+  nextOrder[idxB] = idA;
+  const seq = nextSeq(state.log);
+  const fact: GroundFact = {
+    id: makeFactId(seq),
+    seq,
+    ts: nowTs(),
+    kind: 'SeatsReordered',
+    order: nextOrder,
+  };
+  const labelA = getPlayerDisplayName(players, idA);
+  const labelB = getPlayerDisplayName(players, idB);
+
+  return recomputeStore({
+    ...state,
+    layoutUndoStack: pushLayoutHistory(state),
+    roomLayout: {
+      ...state.roomLayout,
+      groups: swappedGroups,
+    },
+    log: [...state.log, fact],
+    auditLog: appendAudit(
+      state.auditLog,
+      'seat_swap',
+      `Plätze getauscht: ${labelA} ⇄ ${labelB}`,
+      { a: idA, b: idB, orderBefore: current },
+      { a: idB, b: idA, orderAfter: nextOrder },
+    ),
+    lastNotice: `Plätze getauscht: ${labelA} ⇄ ${labelB}`,
   });
 }
 
@@ -1264,6 +1534,7 @@ export function assignRole(state: StoreState, playerId: string, roleId: string):
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'RoleAssigned',
     playerId,
     roleId,
@@ -1291,6 +1562,7 @@ export function assignSlotToPlayer(
       newFacts.push({
         id: makeFactId(seq),
         seq: seq++,
+        ts: nowTs(),
         kind: 'RoleAssigned',
         playerId,
         roleId: rId,
@@ -1311,6 +1583,7 @@ export function removeRole(state: StoreState, playerId: string, roleId: string):
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'RoleRemoved',
     playerId,
     roleId,
@@ -1382,18 +1655,30 @@ export function loadFreiburgExamplePreset(state: StoreState): StoreState {
 }
 
 export function startNewRoundKeepTable(state: StoreState): StoreState {
+  const ts = nowTs();
   const seatFacts: GroundFact[] = state.evaluation.players.map((p, idx) => ({
     id: `f_${idx + 1}`,
     seq: idx + 1,
+    ts,
     kind: 'PlayerAdded',
     playerId: p.playerId,
     name: p.name,
     seatIndex: idx,
   }));
 
+  const prevDuration = computeGameDurationMs(state.log);
   return recomputeStore({
     ...state,
     log: seatFacts,
+    auditLog:
+      state.evaluation.currentPhase.day > 0
+        ? appendAudit(
+            state.auditLog,
+            'new_round',
+            `Neue Runde gestartet (bisherige Runde: ${state.evaluation.currentPhase.day} Tag(e)${prevDuration !== null ? `, ${Math.round(prevDuration / 60000)}m` : ''})`,
+          )
+        : state.auditLog,
+    deckCheck: EMPTY_DECK_CHECK,
     setupStep: 'deck',
     activeView: 'deck',
     selectedGroupId: null,
@@ -1414,9 +1699,11 @@ export function resetGame(state: StoreState): StoreState {
   return recomputeStore({
     ...state,
     log: [],
+    auditLog: [],
+    deckCheck: EMPTY_DECK_CHECK,
     setupStep: 'seats',
     activeView: 'seats',
-    roomLayout: { groups: [], customPositioned: false },
+    roomLayout: { groups: [], customPositioned: false, roomRotation: 0 },
     layoutUndoStack: [],
     selectedGroupId: null,
     selectedTargetIds: [],
@@ -1441,12 +1728,14 @@ export function startGame(state: StoreState): StoreState {
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'PhaseReached',
     at: { day: 1, stage: 'Night' },
   };
   return recomputeStore({
     ...state,
     log: [...state.log, fact],
+    deckCheck: EMPTY_DECK_CHECK,
     activeView: 'play',
     selectedGroupId: null,
     selectedTargetIds: [],
@@ -1477,15 +1766,18 @@ export function advancePhase(
   const current = state.evaluation.currentPhase;
   if (current.stage === 'Dawn' && options?.skipToVote) {
     const seq1 = nextSeq(state.log);
+    const ts = nowTs();
     const dayFact: GroundFact = {
       id: makeFactId(seq1),
       seq: seq1,
+      ts,
       kind: 'PhaseReached',
       at: { day: current.day, stage: 'Day' },
     };
     const voteFact: GroundFact = {
       id: makeFactId(seq1 + 1),
       seq: seq1 + 1,
+      ts,
       kind: 'PhaseReached',
       at: { day: current.day, stage: 'Vote' },
     };
@@ -1507,6 +1799,7 @@ export function advancePhase(
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'PhaseReached',
     at: next,
   };
@@ -1607,6 +1900,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
           newFacts.push({
             id: makeFactId(seq),
             seq: seq++,
+            ts: nowTs(),
             kind: 'RoleAssigned',
             playerId,
             roleId,
@@ -1618,6 +1912,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     newFacts.push({
       id: makeFactId(seq),
       seq: seq++,
+      ts: nowTs(),
       kind: 'ActionLogged',
       at: state.evaluation.currentPhase,
       promptId: prompt.promptId,
@@ -1657,9 +1952,20 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
 
     const slotLabel = prompt.assignRoles.join(' + ');
     const targetLabels = targets.map((id) => getPlayerDisplayName(state.evaluation.players, id));
+    const nextAudit =
+      existingAssignIdx >= 0
+        ? appendAudit(
+            state.auditLog,
+            'edit_completed',
+            `Zuweisung ${slotLabel} korrigiert → ${targetLabels.join(', ')}`,
+            (state.log[existingAssignIdx] as GroundFact & { kind: 'ActionLogged' }).targetIds,
+            targets,
+          )
+        : state.auditLog;
     const nextState = recomputeStore({
       ...state,
       log: nextLog,
+      auditLog: nextAudit,
       selectedTargetIds: [],
       undoPreApplyPromptKey: null,
       infoRoleId: null,
@@ -1703,6 +2009,7 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'ActionLogged',
     at: state.evaluation.currentPhase,
     promptId: prompt.promptId,
@@ -1717,10 +2024,21 @@ export function commitCurrentPrompt(state: StoreState): StoreState {
     existingActionIdx >= 0
       ? [...state.log.slice(0, existingActionIdx), fact, ...state.log.slice(existingActionIdx + 1)]
       : [...state.log, fact];
+  const nextAudit =
+    existingActionIdx >= 0
+      ? appendAudit(
+          state.auditLog,
+          'edit_completed',
+          `${effectLabel} korrigiert (${state.evaluation.currentPhase.stage} ${state.evaluation.currentPhase.day})`,
+          (state.log[existingActionIdx] as GroundFact & { kind: 'ActionLogged' }).targetIds,
+          targets,
+        )
+      : state.auditLog;
 
   const nextState = recomputeStore({
     ...state,
     log: nextLog,
+    auditLog: nextAudit,
     selectedTargetIds: [],
     undoPreApplyPromptKey: null,
     infoRoleId: null,
@@ -1768,6 +2086,7 @@ function autoAssignRemainingPassiveRole(state: StoreState): StoreState {
       newFacts.push({
         id: makeFactId(seq),
         seq: seq++,
+        ts: nowTs(),
         kind: 'RoleAssigned',
         playerId: p.playerId,
         roleId: rId,
@@ -1777,6 +2096,7 @@ function autoAssignRemainingPassiveRole(state: StoreState): StoreState {
   newFacts.push({
     id: makeFactId(seq),
     seq: seq++,
+    ts: nowTs(),
     kind: 'ActionLogged',
     at: state.evaluation.currentPhase,
     promptId: `auto_assign:${passiveSlot.id}`,
@@ -1809,6 +2129,7 @@ function applyPassiveAssignAndAutoAdvance(state: StoreState, isEdit: boolean): S
     const dawnFact: GroundFact = {
       id: makeFactId(seq),
       seq,
+      ts: nowTs(),
       kind: 'PhaseReached',
       at: { day, stage: 'Dawn' },
     };
@@ -1891,6 +2212,7 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'ActionLogged',
     at: state.evaluation.currentPhase,
     promptId: prompt.promptId,
@@ -1977,6 +2299,7 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
     factsToAdd.push({
       id: makeFactId(seq),
       seq: seq++,
+      ts: nowTs(),
       kind: 'Lynched',
       at,
       targetId: tId,
@@ -2018,6 +2341,7 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
     const phaseFact: GroundFact = {
       id: makeFactId(phaseSeq),
       seq: phaseSeq,
+      ts: nowTs(),
       kind: 'PhaseReached',
       at: { day: at.day, stage: 'Nightfall' },
     };
@@ -2064,6 +2388,7 @@ export function commitLynchVotes(state: StoreState, explicitTargets?: readonly s
       const nextNightFact: GroundFact = {
         id: makeFactId(nextNightSeq),
         seq: nextNightSeq,
+        ts: nowTs(),
         kind: 'PhaseReached',
         at: { day: at.day + 1, stage: 'Night' },
       };
@@ -2102,6 +2427,7 @@ export function applyDMOverride(
   const fact: GroundFact = {
     id: makeFactId(seq),
     seq,
+    ts: nowTs(),
     kind: 'DMOverride',
     at: state.evaluation.currentPhase,
     action,
@@ -2213,23 +2539,46 @@ export function rebaseTimeTravelFact(state: StoreState): StoreState {
   if (!tt || !tt.editable) return state;
 
   let nextLog: GroundFact[];
+  let migratedCount = 0;
+  let auditSummary = '';
+  let auditBefore: unknown;
+  let auditAfter: unknown;
+
   if (tt.fact.kind === 'Lynched') {
     if (state.selectedLynchIds.length !== 1) return state;
-    const replacement: GroundFact = { ...tt.fact, targetId: state.selectedLynchIds[0]! };
+    const replacement: GroundFact = {
+      ...tt.fact,
+      ts: nowTs(),
+      targetId: state.selectedLynchIds[0]!,
+    };
     nextLog = [
       ...state.log.slice(0, tt.factIndex),
       replacement,
       ...state.log.slice(tt.factIndex + 1),
     ];
+    auditSummary = `Rebase Abstimmung Tag ${tt.fact.at.day}: ${getPlayerDisplayName(state.evaluation.players, tt.fact.targetId)} → ${getPlayerDisplayName(state.evaluation.players, replacement.targetId)}`;
+    auditBefore = { targetId: tt.fact.targetId };
+    auditAfter = { targetId: replacement.targetId };
   } else if (tt.fact.kind === 'ActionLogged' && tt.fact.actorId === '__assign__' && tt.assignRoles) {
     if (state.selectedTargetIds.length < tt.minTargets) return state;
+    const oldTargets = tt.fact.targetIds;
+    const newTargets = state.selectedTargetIds;
+    const removed = oldTargets.filter((id) => !newTargets.includes(id));
+    const added = newTargets.filter((id) => !oldTargets.includes(id));
+    const migratePair =
+      removed.length === 1 && added.length === 1
+        ? { fromId: removed[0]!, toId: added[0]! }
+        : null;
+
+    const ts = nowTs();
     let seq = nextSeq(state.log);
     const newFacts: GroundFact[] = [];
-    for (const pId of state.selectedTargetIds) {
+    for (const pId of newTargets) {
       for (const rId of tt.assignRoles) {
         newFacts.push({
           id: makeFactId(seq),
           seq: seq++,
+          ts,
           kind: 'RoleAssigned',
           playerId: pId,
           roleId: rId,
@@ -2239,24 +2588,45 @@ export function rebaseTimeTravelFact(state: StoreState): StoreState {
     newFacts.push({
       id: makeFactId(seq),
       seq: seq++,
+      ts,
       kind: 'ActionLogged',
       at: tt.fact.at,
       promptId: tt.fact.promptId,
       actorId: '__assign__',
       emits: [],
       effectType: 'RoleAssign',
-      targetIds: [...state.selectedTargetIds],
+      targetIds: [...newTargets],
       skipped: false,
     });
-    nextLog = [
-      ...state.log.slice(0, tt.blockStartIndex),
-      ...newFacts,
-      ...state.log.slice(tt.factIndex + 1),
-    ];
+
+    const tail = state.log.slice(tt.factIndex + 1).map((f) => {
+      if (
+        migratePair &&
+        f.kind === 'ActionLogged' &&
+        f.actorId === migratePair.fromId &&
+        tt.assignRoles!.some((r) => roleOwnsPromptOrDrug(r, f.promptId, state.ir))
+      ) {
+        migratedCount += 1;
+        return { ...f, actorId: migratePair.toId };
+      }
+      return f;
+    });
+
+    nextLog = [...state.log.slice(0, tt.blockStartIndex), ...newFacts, ...tail];
+    const roleLabel = tt.assignRoles.join(' + ');
+    const oldNames = oldTargets.map((id) => getPlayerDisplayName(state.evaluation.players, id)).join(', ');
+    const newNames = newTargets.map((id) => getPlayerDisplayName(state.evaluation.players, id)).join(', ');
+    auditSummary =
+      migratedCount > 0
+        ? `Rebase Zuweisung ${roleLabel}: ${oldNames} → ${newNames} (${migratedCount} Folge-Aktion(en) mitverschoben)`
+        : `Rebase Zuweisung ${roleLabel}: ${oldNames} → ${newNames}`;
+    auditBefore = { targets: oldTargets };
+    auditAfter = { targets: newTargets, migratedCount };
   } else if (tt.fact.kind === 'ActionLogged') {
     if (state.selectedTargetIds.length < tt.minTargets) return state;
     const replacement: GroundFact = {
       ...tt.fact,
+      ts: nowTs(),
       targetIds: [...state.selectedTargetIds],
       skipped: false,
     };
@@ -2265,6 +2635,15 @@ export function rebaseTimeTravelFact(state: StoreState): StoreState {
       replacement,
       ...state.log.slice(tt.factIndex + 1),
     ];
+    const oldNames = tt.fact.targetIds
+      .map((id) => getPlayerDisplayName(state.evaluation.players, id))
+      .join(', ');
+    const newNames = replacement.targetIds
+      .map((id) => getPlayerDisplayName(state.evaluation.players, id))
+      .join(', ');
+    auditSummary = `Rebase ${tt.title}: ${oldNames || '⏭'} → ${newNames}`;
+    auditBefore = { targetIds: tt.fact.targetIds };
+    auditAfter = { targetIds: replacement.targetIds };
   } else {
     return state;
   }
@@ -2272,6 +2651,7 @@ export function rebaseTimeTravelFact(state: StoreState): StoreState {
   const rebased = recomputeStore({
     ...state,
     log: nextLog,
+    auditLog: appendAudit(state.auditLog, 'rebase', auditSummary, auditBefore, auditAfter),
     timeTravelFactId: null,
     selectedTargetIds: [],
     selectedLynchIds: [],
@@ -2283,8 +2663,56 @@ export function rebaseTimeTravelFact(state: StoreState): StoreState {
     ...rebased,
     lastNotice:
       conflicts.size > 0
-        ? `Rebase angewendet — ${conflicts.size} Folge-Konflikt(e) markiert.`
-        : 'Änderung rückwirkend angewendet (Rebase).',
+        ? migratedCount > 0
+          ? `Rebase (+${migratedCount} Aktion(en) verschoben) — ${conflicts.size} Konflikt(e).`
+          : `Rebase angewendet — ${conflicts.size} Folge-Konflikt(e) markiert.`
+        : migratedCount > 0
+          ? `Rebase angewendet (${migratedCount} Folge-Aktion(en) mitverschoben).`
+          : 'Änderung rückwirkend angewendet (Rebase).',
+  };
+}
+
+export function rebaseTimeTravelActor(state: StoreState, newActorId: string): StoreState {
+  const tt = getTimeTravelContext(state);
+  if (!tt || tt.fact.kind !== 'ActionLogged' || tt.fact.actorId.startsWith('__')) return state;
+  if (tt.fact.actorId === newActorId) return exitTimeTravel(state);
+  if (!state.evaluation.players.some((p) => p.playerId === newActorId)) return state;
+
+  const replacement: GroundFact = {
+    ...tt.fact,
+    ts: nowTs(),
+    actorId: newActorId,
+  };
+  const nextLog = [
+    ...state.log.slice(0, tt.factIndex),
+    replacement,
+    ...state.log.slice(tt.factIndex + 1),
+  ];
+  const oldName = getPlayerDisplayName(state.evaluation.players, tt.fact.actorId);
+  const newName = getPlayerDisplayName(state.evaluation.players, newActorId);
+  const rebased = recomputeStore({
+    ...state,
+    log: nextLog,
+    auditLog: appendAudit(
+      state.auditLog,
+      'rebase',
+      `Rebase Akteur (${tt.title}): ${oldName} → ${newName}`,
+      { actorId: tt.fact.actorId },
+      { actorId: newActorId },
+    ),
+    timeTravelFactId: null,
+    selectedTargetIds: [],
+    selectedLynchIds: [],
+    undoPreApplyPromptKey: null,
+    infoRoleId: null,
+  });
+  const conflicts = detectCausalConflicts(rebased.log, rebased.ir, rebased.cache);
+  return {
+    ...rebased,
+    lastNotice:
+      conflicts.size > 0
+        ? `Akteur geändert (${oldName} → ${newName}) — ${conflicts.size} Konflikt(e).`
+        : `Akteur geändert: ${oldName} → ${newName}`,
   };
 }
 
@@ -2294,9 +2722,16 @@ export function forkFromTimeTravel(state: StoreState): StoreState {
   const keepNight1Start =
     tt.fact.kind === 'PhaseReached' && tt.fact.at.day === 1 && tt.fact.at.stage === 'Night';
   const cutEnd = keepNight1Start ? tt.factIndex + 1 : tt.blockStartIndex;
+  const truncated = state.log.slice(cutEnd);
   return recomputeStore({
     ...state,
     log: state.log.slice(0, cutEnd),
+    auditLog: appendAudit(
+      state.auditLog,
+      'fork',
+      `Timeline ab „${tt.title}“ neu gestartet (${truncated.length} Einträge verworfen)`,
+      { truncatedCount: truncated.length, fromFactId: tt.fact.id },
+    ),
     timeTravelFactId: null,
     activePromptKey: null,
     selectedTargetIds: [],
@@ -2354,9 +2789,18 @@ export function undoLastFact(state: StoreState): StoreState {
     restoredTargets = [...last.targetIds];
   }
 
+  const removed = state.log.slice(cutIdx);
+  const undoLabel =
+    last.kind === 'ActionLogged'
+      ? `Undo: ${last.effectType}`
+      : last.kind === 'PhaseReached'
+        ? `Undo: Phase ${last.at.stage} ${last.at.day}`
+        : `Undo: ${last.kind}`;
+
   const next = recomputeStore({
     ...state,
     log: state.log.slice(0, cutIdx),
+    auditLog: appendAudit(state.auditLog, 'undo', undoLabel, removed),
     activePromptKey: preApplyKey,
     selectedTargetIds: restoredTargets,
     selectedLynchIds: [],
@@ -2416,9 +2860,16 @@ export function deleteFactById(state: StoreState, factId: string): StoreState {
     }
   }
 
+  const deletedFacts = state.log.filter((_, i) => removeIndices.has(i));
   return recomputeStore({
     ...state,
     log: state.log.filter((_, i) => !removeIndices.has(i)),
+    auditLog: appendAudit(
+      state.auditLog,
+      'delete',
+      `Log-Eintrag gelöscht: ${target.kind}${target.kind === 'ActionLogged' ? ` (${target.effectType})` : ''}`,
+      deletedFacts,
+    ),
     activePromptKey: null,
     selectedTargetIds: [],
     selectedLynchIds: [],

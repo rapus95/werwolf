@@ -7,10 +7,28 @@ import {
   type ParsedImportPayload,
 } from '../store/debugReport.ts';
 import {
+  computeGameDurationMs,
   getPlayerDisplayName,
   isFactDeletableInLog,
   type StoreState,
 } from '../store/gameStore.ts';
+
+function formatClockTime(ts?: number): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
 
 export type LogViewCallbacks = {
   readonly onDeleteFact: (factId: string) => void;
@@ -72,6 +90,8 @@ export function renderLogView(
   const appVersion = getAppVersion();
   const phase = state.evaluation.currentPhase;
   const phaseSummary = phase.day > 0 ? `${phase.stage} ${phase.day}` : 'Setup';
+  const durationMs = computeGameDurationMs(state.log);
+  const durationText = durationMs !== null ? formatDuration(durationMs) : null;
 
   let canShareFile = false;
   try {
@@ -93,7 +113,7 @@ export function renderLogView(
         <div class="card-head">
           <div class="btn-row-compact">
             <button type="button" class="btn btn-ghost btn-sm" id="close-log-btn">← Zurück</button>
-            <h2>Log (${state.log.length})</h2>
+            <h2>Log (${state.log.length})${durationText ? ` · ⏱️ ${esc(durationText)}` : ''}</h2>
           </div>
           <div class="btn-row-compact">
             <button type="button" class="btn btn-secondary btn-sm ${openBugReport ? 'is-active' : ''}" id="toggle-bugreport-btn">🐞 Bugreport</button>
@@ -107,7 +127,7 @@ export function renderLogView(
           <div class="debug-report-body">
             <label class="bugreport-label" for="bugreport-feedback">Was ist falsch?</label>
             <textarea id="bugreport-feedback" class="bugreport-textarea" rows="3" placeholder="Kurz beschreiben, was passiert ist und was du erwartet hast…"></textarea>
-            <div class="bugreport-meta muted small">v${esc(appVersion)} · ${state.log.length} Log-Einträge · ${esc(phaseSummary)}</div>
+            <div class="bugreport-meta muted small">v${esc(appVersion)} · ${state.log.length} Log-Einträge · ${state.auditLog.length} Änderungen · ${esc(phaseSummary)}${durationText ? ` · ⏱️ ${esc(durationText)}` : ''}</div>
             <div class="btn-row-compact">
               <button type="button" class="btn btn-primary btn-sm" id="download-bugreport-btn">⬇ Bugreport (.json)</button>
               <button type="button" class="btn btn-secondary btn-sm" id="copy-bugreport-btn">📋 Kopieren</button>
@@ -120,6 +140,26 @@ export function renderLogView(
             <span class="bugreport-status muted small" id="bugreport-status" role="status"></span>
           </div>
         </details>
+        <details class="audit-log-box" ${state.auditLog.length > 0 ? '' : ''}>
+          <summary class="audit-log-summary">📝 Änderungs- &amp; Rebase-Protokoll (${state.auditLog.length})</summary>
+          ${
+            state.auditLog.length === 0
+              ? '<p class="muted small">Noch keine Undos, Rebases oder Platztausche.</p>'
+              : `<ul class="fact-list audit-list">
+                  ${[...state.auditLog]
+                    .reverse()
+                    .map(
+                      (a) => `
+                    <li class="fact-row audit-row">
+                      <span class="fact-time">${esc(formatClockTime(a.ts))}</span>
+                      <span class="fact-kind audit-kind-${esc(a.kind)}">${esc(a.kind)}</span>
+                      <span class="fact-text">${esc(a.summary)}</span>
+                    </li>`,
+                    )
+                    .join('')}
+                </ul>`
+          }
+        </details>
         ${
           state.log.length === 0
             ? '<p class="muted">Leer.</p>'
@@ -128,9 +168,11 @@ export function renderLogView(
                   .reverse()
                   .map((f) => {
                     const deletable = isFactDeletableInLog(f);
+                    const timeStr = formatClockTime(f.ts);
                     return `
                   <li class="fact-row">
                     <span class="fact-seq">#${f.seq}</span>
+                    ${timeStr ? `<span class="fact-time">${esc(timeStr)}</span>` : ''}
                     <span class="fact-kind">${esc(f.kind)}</span>
                     <span class="fact-text">${esc(formatFact(f, players))}</span>
                     ${

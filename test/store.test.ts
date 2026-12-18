@@ -3,19 +3,24 @@ import {
   addPlayer,
   addRoleFromCatalog,
   addSeat,
+  adjustDeckCheckCount,
   advancePhase,
+  applyDeckCheckCounts,
   assignRole,
   assignSlotToPlayer,
+  cancelDeckCheckMode,
   canRemoveSeatInGame,
   clearCompletedPrompt,
   clearSeats,
   commitCurrentPrompt,
   commitLynchVotes,
   commitSpatialDrop,
+  computeGameDurationMs,
   computeGroupSeatWorldPositions,
   createInitialStore,
   decrementDeckSlot,
   deleteFactById,
+  enterDeckCheckMode,
   enterTimeTravel,
   exitTimeTravel,
   fillRemainingSeatsWithPassiveRole,
@@ -32,6 +37,7 @@ import {
   mergeDeckSlots,
   moveSeatGroup,
   moveSeatToFreeSpace,
+  rebaseTimeTravelActor,
   rebaseTimeTravelFact,
   removeLastSeat,
   removePlayer,
@@ -39,19 +45,24 @@ import {
   reorderDeckSlot,
   reorderSeatPosition,
   resetSeatsToCircle,
+  rotateRoom,
   rotateSeatGroup,
   selectOrAutoCommitTarget,
   selectPrompt,
   setDmView,
+  setRoomRotation,
   setSeatGroupRotation,
   setSeerMode,
   skipCurrentPrompt,
   startGame,
+  startGameFromDeck,
   startNewRoundKeepTable,
+  swapSeatsHot,
   toggleCallDeadRoles,
   toggleLynchTarget,
   toggleSinkInactive,
   toggleTargetSelection,
+  toggleWakeOverlay,
   undoLastFact,
   undoLayoutChange,
   ungroupSeatGroup,
@@ -1312,5 +1323,166 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
       toTargetIds: ['HostE'],
       category: 'visit',
     });
+  });
+
+  it('stamps fact timestamps, computes duration, logs edits/rebases/swaps/undos into auditLog, and preserves them in DebugReport', () => {
+    let s = createInitialStore();
+    for (let i = 0; i < 4; i += 1) s = addSeat(s);
+    expect(s.log.every((f) => typeof f.ts === 'number')).toBe(true);
+
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Hexe');
+    s = startGame(s);
+    expect(typeof computeGameDurationMs(s.log)).toBe('number');
+
+    s = selectOrAutoCommitTarget(s, 'seat_1'); // assign Werwolf -> seat_1
+    s = selectOrAutoCommitTarget(s, 'seat_2'); // pack_hunt -> seat_2
+    s = undoLastFact(s); // audit: undo
+    expect(s.auditLog.some((a) => a.kind === 'undo')).toBe(true);
+
+    s = selectOrAutoCommitTarget(s, 'seat_3'); // re-commit pack_hunt -> seat_3? wait undo keeps seat_2 selected (pre-apply!)
+    const huntFact = s.log.find((f) => f.kind === 'ActionLogged' && f.promptId === 'pack_hunt')!;
+    s = enterTimeTravel(s, huntFact.id);
+    s = toggleTargetSelection(s, 'seat_4', 1);
+    s = rebaseTimeTravelFact(s); // audit: rebase
+    expect(s.auditLog.some((a) => a.kind === 'rebase')).toBe(true);
+
+    const report = buildDebugReport(s, 'Audit check', { appVersion: '0.9.9' });
+    expect(report.auditLog?.length).toBe(s.auditLog.length);
+    expect(typeof report.durationMs).toBe('number');
+    const parsed = parseImportedLogOrReport(JSON.parse(JSON.stringify(report)));
+    expect(parsed?.auditLog?.length).toBe(s.auditLog.length);
+
+    const dur = computeGameDurationMs([
+      { id: 'a', seq: 1, ts: 1000, kind: 'PlayerAdded', playerId: 'p1', name: '', seatIndex: 0 },
+      { id: 'b', seq: 2, ts: 5000, kind: 'PhaseReached', at: { day: 1, stage: 'Night' } },
+      { id: 'c', seq: 3, ts: 125000, kind: 'PhaseReached', at: { day: 1, stage: 'Dawn' } },
+    ]);
+    expect(dur).toBe(120000);
+    expect(computeGameDurationMs([])).toBeNull();
+  });
+
+  it('supports whole-room rotation (with layout undo) and preserves upright coordinates', () => {
+    let s = createInitialStore();
+    for (let i = 0; i < 4; i += 1) s = addSeat(s);
+    const before = computeGroupSeatWorldPositions(s.roomLayout.groups, 4, 0);
+    expect(before['seat_1']).toMatchObject({ x: 270, y: 70 });
+
+    s = setRoomRotation(s, 90);
+    expect(s.roomLayout.roomRotation).toBe(90);
+    const rot90 = computeGroupSeatWorldPositions(s.roomLayout.groups, 4, s.roomLayout.roomRotation);
+    expect(rot90['seat_1']).toMatchObject({ x: 470, y: 270 });
+
+    s = rotateRoom(s, 45);
+    expect(s.roomLayout.roomRotation).toBe(135);
+    s = undoLayoutChange(s);
+    expect(s.roomLayout.roomRotation).toBe(90);
+    s = resetSeatsToCircle(s);
+    expect(s.roomLayout.roomRotation).toBe(0);
+  });
+
+  it('migrates role activity automatically on assign rebase and supports seat hot-swapping with zero conflicts', () => {
+    // 1. Reproduce Aaron's real-game case: assign Dorfmatratze to #12, visit #1, then rebase assign to #11!
+    let s = createInitialStore();
+    for (let i = 0; i < 4; i += 1) s = addSeat(s);
+    s = addRoleFromCatalog(s, 'Dorfmatratze');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = startGame(s);
+    s = selectOrAutoCommitTarget(s, 'seat_2'); // assign Dorfmatratze -> seat_2
+    s = selectOrAutoCommitTarget(s, 'seat_1'); // visit_house -> seat_1 (actorId = seat_2)
+
+    const assignFact = s.log.find(
+      (f) => f.kind === 'ActionLogged' && f.promptId === 'assign:slot_Dorfmatratze',
+    )!;
+    s = enterTimeTravel(s, assignFact.id);
+    const ttAssign = getTimeTravelContext(s)!;
+    expect(ttAssign.editHint).toContain('Rollen-Zuweisung ändern');
+    s = toggleTargetSelection(s, 'seat_2', 1);
+    s = toggleTargetSelection(s, 'seat_3', 1);
+    s = rebaseTimeTravelFact(s);
+
+    // Dorfmatratze role & visit_house actor both migrated cleanly from seat_2 -> seat_3!
+    const visitAfter = s.log.find((f) => f.kind === 'ActionLogged' && f.promptId === 'visit_house')!;
+    expect(visitAfter.kind === 'ActionLogged' && visitAfter.actorId).toBe('seat_3');
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_3')?.roles).toContain('Dorfmatratze');
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_2')?.roles).not.toContain('Dorfmatratze');
+    expect(s.lastNotice).toContain('1 Folge-Aktion(en) mitverschoben');
+
+    // Also verify rebaseTimeTravelActor repairs actor mismatch directly
+    const badLog = s.log.map((f) =>
+      f.id === visitAfter.id && f.kind === 'ActionLogged' ? { ...f, actorId: 'seat_2' } : f,
+    );
+    let broken = enterTimeTravel({ ...s, log: badLog }, visitAfter.id);
+    const ttBad = getTimeTravelContext(broken)!;
+    expect(ttBad.hasConflict).toBe(true);
+    expect(ttBad.suggestedActorId).toBe('seat_3');
+    const repaired = rebaseTimeTravelActor(broken, 'seat_3');
+    expect(
+      repaired.log.find((f) => f.id === visitAfter.id && f.kind === 'ActionLogged' && f.actorId === 'seat_3'),
+    ).toBeDefined();
+
+    // 2. Seat hot-swapping preserves roles, sofa layout & history with 0 conflicts
+    let swap = createInitialStore();
+    for (let i = 0; i < 4; i += 1) swap = addSeat(swap);
+    swap = joinSeatGroup(swap, 'seat_2', 'grp_seat_1', 1); // Sofa [seat_1, seat_2]
+    swap = assignRole(swap, 'seat_1', 'Werwolf');
+    swap = swapSeatsHot(swap, 'seat_1', 'seat_3');
+    expect(swap.roomLayout.groups.find((g) => g.seatIds.length === 2)?.seatIds).toEqual([
+      'seat_3',
+      'seat_2',
+    ]);
+    expect(swap.evaluation.players[0]?.playerId).toBe('seat_3');
+    expect(swap.evaluation.players[2]?.playerId).toBe('seat_1');
+    expect(swap.evaluation.players.find((p) => p.playerId === 'seat_1')?.roles).toContain('Werwolf');
+    expect(swap.auditLog.some((a) => a.kind === 'seat_swap')).toBe(true);
+  });
+
+  it('supports Deck Builder Check Mode (x/y, cancel, apply, startGameFromDeck) and wakeOverlayEnabled persistence', () => {
+    let s = createInitialStore();
+    for (let i = 0; i < 3; i += 1) s = addSeat(s);
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = addRoleFromCatalog(s, 'Hexe');
+    s = addRoleFromCatalog(s, 'Seher');
+
+    // Toggle wake overlay & check DebugReport round-trip
+    expect(s.wakeOverlayEnabled).toBe(false);
+    s = toggleWakeOverlay(s);
+    expect(s.wakeOverlayEnabled).toBe(true);
+    const rep = buildDebugReport(s, 'wake test');
+    expect(rep.config.wakeOverlayEnabled).toBe(true);
+    expect(parseImportedLogOrReport(JSON.parse(JSON.stringify(rep)))?.config?.wakeOverlayEnabled).toBe(
+      true,
+    );
+
+    // Enter check mode -> cancel leaves original counts untouched
+    s = enterDeckCheckMode(s);
+    expect(s.deckCheck.active).toBe(true);
+    s = adjustDeckCheckCount(s, 'slot_Werwolf', 1);
+    s = cancelDeckCheckMode(s);
+    expect(s.deckCheck.active).toBe(false);
+    expect(s.setupDeck.find((sl) => sl.id === 'slot_Werwolf')?.count).toBe(1);
+
+    // Enter check mode -> count different deck -> startGameFromDeck applies & starts Night 1
+    s = enterDeckCheckMode(s);
+    s = adjustDeckCheckCount(s, 'slot_Werwolf', 1);
+    s = adjustDeckCheckCount(s, 'slot_Werwolf', 1);
+    s = adjustDeckCheckCount(s, 'slot_Werwolf', -1); // 1
+    s = adjustDeckCheckCount(s, 'slot_Hexe', 1); // 1
+    s = adjustDeckCheckCount(s, 'slot_Guard', 1); // 1 (replaced Seher!)
+    s = startGameFromDeck(s);
+    expect(s.deckCheck.active).toBe(false);
+    expect(s.setupDeck.find((sl) => sl.id === 'slot_Guard')?.count).toBe(1);
+    expect(s.setupDeck.find((sl) => sl.id === 'slot_Seher')?.count).toBe(0);
+    expect(s.evaluation.currentPhase).toEqual({ day: 1, stage: 'Night' });
+
+    // Standalone applyDeckCheckCounts before start
+    let a = createInitialStore();
+    a = addRoleFromCatalog(a, 'Werwolf');
+    a = enterDeckCheckMode(a);
+    a = adjustDeckCheckCount(a, 'slot_Vampir', 1);
+    a = applyDeckCheckCounts(a);
+    expect(a.deckCheck.active).toBe(false);
+    expect(a.setupDeck.find((sl) => sl.id === 'slot_Vampir')?.count).toBe(1);
+    expect(a.setupDeck.find((sl) => sl.id === 'slot_Werwolf')?.count).toBe(0);
   });
 });

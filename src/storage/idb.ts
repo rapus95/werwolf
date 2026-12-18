@@ -1,10 +1,11 @@
 import type { SeerMode } from '../dsl/ir.ts';
 import type { GroundFact } from '../engine/types.ts';
-import type { DeckSlot, DmView, RoomLayout, SetupStep } from '../store/gameStore.ts';
+import type { AuditEntry, DeckSlot, DmView, RoomLayout, SetupStep } from '../store/gameStore.ts';
 
 export type PersistedConfig = {
   readonly setupDeck?: readonly DeckSlot[];
   readonly callDeadRoles?: boolean;
+  readonly wakeOverlayEnabled?: boolean;
   readonly sinkInactiveRoles?: boolean;
   readonly seerMode?: SeerMode;
   readonly setupStep?: SetupStep;
@@ -21,6 +22,7 @@ const STORE_NAME = 'kv';
 const KEY_LOG = 'current-log';
 const KEY_HOUSERULES = 'custom-houserules';
 const KEY_CONFIG = 'setup-config';
+const KEY_AUDIT = 'audit-log';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -83,13 +85,15 @@ export async function loadPersistedState(): Promise<{
   readonly log: readonly GroundFact[] | null;
   readonly houseRules: string | null;
   readonly config: PersistedConfig | null;
+  readonly auditLog: readonly AuditEntry[] | null;
 }> {
-  const [log, houseRules, config] = await Promise.all([
+  const [log, houseRules, config, auditLog] = await Promise.all([
     idbGet<readonly GroundFact[]>(KEY_LOG),
     idbGet<string>(KEY_HOUSERULES),
     idbGet<PersistedConfig>(KEY_CONFIG),
+    idbGet<readonly AuditEntry[]>(KEY_AUDIT),
   ]);
-  return { log, houseRules, config };
+  return { log, houseRules, config, auditLog };
 }
 
 export async function persistLog(log: readonly GroundFact[]): Promise<void> {
@@ -102,4 +106,8 @@ export async function persistHouseRules(source: string): Promise<void> {
 
 export async function persistConfig(config: PersistedConfig): Promise<void> {
   await idbSet(KEY_CONFIG, config);
+}
+
+export async function persistAuditLog(auditLog: readonly AuditEntry[]): Promise<void> {
+  await idbSet(KEY_AUDIT, auditLog);
 }

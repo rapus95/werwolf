@@ -6,7 +6,14 @@ import type {
   ScheduledPrompt,
 } from '../engine/types.ts';
 import type { PersistedConfig } from '../storage/idb.ts';
-import type { DeckSlot, DmView, RoomLayout, StoreState } from './gameStore.ts';
+import {
+  computeGameDurationMs,
+  type AuditEntry,
+  type DeckSlot,
+  type DmView,
+  type RoomLayout,
+  type StoreState,
+} from './gameStore.ts';
 
 export type DebugEnvironment = {
   readonly userAgent?: string;
@@ -39,13 +46,16 @@ export type DebugReport = {
     readonly setupDeck: readonly DeckSlot[];
     readonly wakeOrder: readonly string[];
     readonly callDeadRoles: boolean;
+    readonly wakeOverlayEnabled?: boolean;
     readonly sinkInactiveRoles: boolean;
     readonly seerMode: SeerMode;
     readonly activeView: DmView;
     readonly roomLayout: RoomLayout;
     readonly customHouseRules: string;
   };
+  readonly durationMs?: number | null;
   readonly log: readonly GroundFact[];
+  readonly auditLog?: readonly AuditEntry[];
   readonly snapshot: {
     readonly currentPhase: PhaseTime;
     readonly gameOutcome: GameOutcome | null;
@@ -65,6 +75,7 @@ export type ParsedImportPayload = {
   readonly facts: readonly GroundFact[];
   readonly customHouseRules?: string;
   readonly config?: PersistedConfig;
+  readonly auditLog?: readonly AuditEntry[];
 };
 
 export function getAppVersion(): string {
@@ -105,13 +116,16 @@ export function buildDebugReport(
       setupDeck: state.setupDeck.map((sl) => ({ ...sl, roles: [...sl.roles] })),
       wakeOrder: [...state.wakeOrder],
       callDeadRoles: state.callDeadRoles,
+      wakeOverlayEnabled: state.wakeOverlayEnabled,
       sinkInactiveRoles: state.sinkInactiveRoles,
       seerMode: state.seerMode,
       activeView: state.activeView,
       roomLayout: state.roomLayout,
       customHouseRules: state.customHouseRules,
     },
+    durationMs: computeGameDurationMs(state.log),
     log: [...state.log],
+    auditLog: [...state.auditLog],
     snapshot: {
       currentPhase: state.evaluation.currentPhase,
       gameOutcome: detectGameOutcome(state.ir, state.evaluation),
@@ -178,6 +192,9 @@ export function parseImportedLogOrReport(raw: unknown): ParsedImportPayload | nu
         ...(typeof rawCfg.callDeadRoles === 'boolean'
           ? { callDeadRoles: rawCfg.callDeadRoles }
           : {}),
+        ...(typeof rawCfg.wakeOverlayEnabled === 'boolean'
+          ? { wakeOverlayEnabled: rawCfg.wakeOverlayEnabled }
+          : {}),
         ...(typeof rawCfg.sinkInactiveRoles === 'boolean'
           ? { sinkInactiveRoles: rawCfg.sinkInactiveRoles }
           : {}),
@@ -197,9 +214,14 @@ export function parseImportedLogOrReport(raw: unknown): ParsedImportPayload | nu
       }
     : undefined;
 
+  const auditLog = Array.isArray(obj.auditLog)
+    ? (obj.auditLog as readonly AuditEntry[])
+    : undefined;
+
   return {
     facts: obj.log,
     ...(customHouseRules !== undefined ? { customHouseRules } : {}),
     ...(config ? { config } : {}),
+    ...(auditLog ? { auditLog } : {}),
   };
 }
