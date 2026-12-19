@@ -1,3 +1,4 @@
+import type { AuditEntry } from '../store/gameStore.ts';
 import type { GroundFact } from '../engine/types.ts';
 import {
   buildDebugReport,
@@ -34,7 +35,11 @@ export type LogViewCallbacks = {
   readonly onDeleteFact: (factId: string) => void;
   readonly onImportPayload: (payload: ParsedImportPayload) => void;
   readonly onCloseLog: () => void;
+  readonly onJumpToFact?: (factId: string) => void;
 };
+
+type LogFilter = 'all' | 'facts' | 'audit';
+let activeLogFilter: LogFilter = 'all';
 
 function esc(str: string): string {
   return str
@@ -107,6 +112,67 @@ export function renderLogView(
     canShareFile = false;
   }
 
+  const firstPhaseIdx = state.log.findIndex((f) => f.kind === 'PhaseReached');
+
+  type UnifiedEntry =
+    | { readonly kind: 'fact'; readonly fact: GroundFact; readonly index: number; readonly sortTs: number }
+    | { readonly kind: 'audit'; readonly audit: AuditEntry; readonly index: number; readonly sortTs: number };
+
+  const factEntries: UnifiedEntry[] = state.log.map((fact, index) => ({
+    kind: 'fact',
+    fact,
+    index,
+    sortTs: typeof fact.ts === 'number' ? fact.ts : index,
+  }));
+  const auditEntries: UnifiedEntry[] = state.auditLog.map((audit, index) => ({
+    kind: 'audit',
+    audit,
+    index: state.log.length + index,
+    sortTs: audit.ts,
+  }));
+
+  const visibleEntries: UnifiedEntry[] =
+    activeLogFilter === 'facts'
+      ? [...factEntries].reverse()
+      : activeLogFilter === 'audit'
+        ? [...auditEntries].reverse()
+        : [...factEntries, ...auditEntries].sort(
+            (a, b) => b.sortTs - a.sortTs || b.index - a.index,
+          );
+
+  const renderRow = (entry: UnifiedEntry): string => {
+    if (entry.kind === 'audit') {
+      const a = entry.audit;
+      return `
+        <li class="fact-row audit-row">
+          <span class="fact-time">${esc(formatClockTime(a.ts))}</span>
+          <span class="fact-kind audit-kind-${esc(a.kind)}">${esc(a.kind)}</span>
+          <span class="fact-text">${esc(a.summary)}</span>
+        </li>`;
+    }
+    const f = entry.fact;
+    const deletable = isFactDeletableInLog(f);
+    const timeStr = formatClockTime(f.ts);
+    const canJump = Boolean(cb.onJumpToFact && firstPhaseIdx >= 0 && entry.index >= firstPhaseIdx);
+    return `
+      <li class="fact-row">
+        <span class="fact-seq">#${f.seq}</span>
+        ${timeStr ? `<span class="fact-time">${esc(timeStr)}</span>` : ''}
+        <span class="fact-kind">${esc(f.kind)}</span>
+        <span class="fact-text">${esc(formatFact(f, players))}</span>
+        ${
+          canJump
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-jump-fact="${esc(f.id)}" title="Spielstand zu diesem Zeitpunkt ansehen">⏪</button>`
+            : ''
+        }
+        ${
+          deletable
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-del-fact="${esc(f.id)}" title="Aktion löschen & neu berechnen">✕</button>`
+            : `<span class="fact-lock" title="Struktur-Fakt (über 1. Sitzplan oder ↩ Undo ändern)">🔒</span>`
+        }
+      </li>`;
+  };
+
   container.innerHTML = `
     <div class="subview-wrap">
       <section class="card">
@@ -140,56 +206,36 @@ export function renderLogView(
             <span class="bugreport-status muted small" id="bugreport-status" role="status"></span>
           </div>
         </details>
-        <details class="audit-log-box" ${state.auditLog.length > 0 ? '' : ''}>
-          <summary class="audit-log-summary">📝 Änderungs- &amp; Rebase-Protokoll (${state.auditLog.length})</summary>
-          ${
-            state.auditLog.length === 0
-              ? '<p class="muted small">Noch keine Undos, Rebases oder Platztausche.</p>'
-              : `<ul class="fact-list audit-list">
-                  ${[...state.auditLog]
-                    .reverse()
-                    .map(
-                      (a) => `
-                    <li class="fact-row audit-row">
-                      <span class="fact-time">${esc(formatClockTime(a.ts))}</span>
-                      <span class="fact-kind audit-kind-${esc(a.kind)}">${esc(a.kind)}</span>
-                      <span class="fact-text">${esc(a.summary)}</span>
-                    </li>`,
-                    )
-                    .join('')}
-                </ul>`
-          }
-        </details>
+        <div class="log-filter-bar" role="tablist" aria-label="Log-Filter">
+          <button type="button" class="btn btn-sm ${activeLogFilter === 'all' ? 'btn-accent' : 'btn-secondary'}" data-log-filter="all">Alle (${state.log.length + state.auditLog.length})</button>
+          <button type="button" class="btn btn-sm ${activeLogFilter === 'facts' ? 'btn-accent' : 'btn-secondary'}" data-log-filter="facts">Datalog (${state.log.length})</button>
+          <button type="button" class="btn btn-sm ${activeLogFilter === 'audit' ? 'btn-accent' : 'btn-secondary'}" data-log-filter="audit">Änderungen &amp; Sitzplan (${state.auditLog.length})</button>
+        </div>
         ${
-          state.log.length === 0
+          visibleEntries.length === 0
             ? '<p class="muted">Leer.</p>'
-            : `<ul class="fact-list">
-                ${[...state.log]
-                  .reverse()
-                  .map((f) => {
-                    const deletable = isFactDeletableInLog(f);
-                    const timeStr = formatClockTime(f.ts);
-                    return `
-                  <li class="fact-row">
-                    <span class="fact-seq">#${f.seq}</span>
-                    ${timeStr ? `<span class="fact-time">${esc(timeStr)}</span>` : ''}
-                    <span class="fact-kind">${esc(f.kind)}</span>
-                    <span class="fact-text">${esc(formatFact(f, players))}</span>
-                    ${
-                      deletable
-                        ? `<button type="button" class="btn btn-ghost btn-sm" data-del-fact="${esc(f.id)}" title="Aktion löschen & neu berechnen">✕</button>`
-                        : `<span class="fact-lock" title="Struktur-Fakt (über 1. Sitzplan oder ↩ Undo ändern)">🔒</span>`
-                    }
-                  </li>`;
-                  })
-                  .join('')}
-              </ul>`
+            : `<ul class="fact-list">${visibleEntries.map(renderRow).join('')}</ul>`
         }
       </section>
     </div>
   `;
 
   container.querySelector('#close-log-btn')?.addEventListener('click', cb.onCloseLog);
+  container.querySelectorAll<HTMLElement>('[data-log-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.logFilter as LogFilter | undefined;
+      if (next) {
+        activeLogFilter = next;
+        renderLogView(container, state, cb, { initialOpenBugReport: bugBox?.open ?? false });
+      }
+    });
+  });
+  container.querySelectorAll<HTMLElement>('[data-jump-fact]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.jumpFact;
+      if (id) cb.onJumpToFact?.(id);
+    });
+  });
   container.querySelectorAll<HTMLElement>('[data-del-fact]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.delFact;

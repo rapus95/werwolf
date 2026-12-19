@@ -1,4 +1,5 @@
 import { sliceProvenanceForPlayer } from '../engine/evaluator.ts';
+import type { EvaluationResult } from '../engine/types.ts';
 import { getPlayerDisplayName, type StoreState } from '../store/gameStore.ts';
 
 export type ProvenanceDrawerCallbacks = {
@@ -27,16 +28,22 @@ export function renderProvenancePanel(
   container: HTMLElement,
   state: StoreState,
   cb: ProvenanceDrawerCallbacks,
+  options?: {
+    readonly evaluationOverride?: EvaluationResult;
+    readonly timeTravelTitle?: string;
+  },
 ): boolean {
   const playerId = state.inspectedPlayerId;
   if (!playerId) return false;
 
-  const player = state.evaluation.players.find((p) => p.playerId === playerId);
+  const evalSource = options?.evaluationOverride ?? state.evaluation;
+  const isHistorical = Boolean(options?.timeTravelTitle);
+  const player = evalSource.players.find((p) => p.playerId === playerId);
   if (!player) return false;
 
-  const chain = sliceProvenanceForPlayer(state.evaluation, playerId);
+  const chain = sliceProvenanceForPlayer(evalSource, playerId);
   const allRoles = Object.values(state.ir.roles);
-  const players = state.evaluation.players;
+  const players = evalSource.players;
   const displayName = getPlayerDisplayName(players, playerId);
   const houseLabel = getPlayerDisplayName(players, player.inHouseId);
   const loversLabel = player.loversWith
@@ -52,11 +59,16 @@ export function renderProvenancePanel(
         <header class="drawer-header">
           <div>
             <h2>${esc(displayName)} ${player.alive ? '🟢 Lebt' : '💀 Tot'}</h2>
+            ${
+              isHistorical
+                ? `<span class="badge is-tt-badge">⏪ ${esc(options!.timeTravelTitle!)}</span>`
+                : ''
+            }
             <p class="muted">
               Rollen: ${esc(player.roles.join(', ') || 'Keine')} ·
               Haus: ${esc(houseLabel)}
               ${loversLabel ? ` · 💘 ${esc(loversLabel)}` : ''}
-              ${player.druggedDay === state.evaluation.currentPhase.day ? ' · 💊 Auf Drogen' : ''}
+              ${player.druggedDay === evalSource.currentPhase.day ? ' · 💊 Auf Drogen' : ''}
               ${player.buffs.length > 0 ? ` · ✨ ${esc(player.buffs.join(', '))}` : ''}
               ${workerLabel ? ` · ⛓️ Designierte: ${esc(workerLabel)}` : ''}
               ${player.bittenPending ? ' · 🩸 Gebissen' : ''}
@@ -65,24 +77,28 @@ export function renderProvenancePanel(
           <button type="button" class="btn btn-secondary btn-sm" id="inspector-close-btn">✕ Schließen</button>
         </header>
 
-        <form class="inline-form" id="inspector-rename-form">
-          <input type="text" id="inspector-rename-input" value="${esc(player.name)}" placeholder="Name" autocomplete="off" />
-          <button type="submit" class="btn btn-secondary btn-sm">✓ Name</button>
-        </form>
         ${
-          players.length >= 2
-            ? `<div class="inline-form inspector-swap-row">
-                 <select id="inspector-swap-select" aria-label="Platz tauschen mit">
-                   ${players
-                     .filter((pl) => pl.playerId !== playerId)
-                     .map(
-                       (pl) =>
-                         `<option value="${esc(pl.playerId)}">${esc(getPlayerDisplayName(players, pl.playerId))}</option>`,
-                     )
-                     .join('')}
-                 </select>
-                 <button type="button" class="btn btn-secondary btn-sm" id="inspector-swap-btn">⇄ Platz tauschen</button>
-               </div>`
+          !isHistorical
+            ? `<form class="inline-form" id="inspector-rename-form">
+                 <input type="text" id="inspector-rename-input" value="${esc(player.name)}" placeholder="Name" autocomplete="off" />
+                 <button type="submit" class="btn btn-secondary btn-sm">✓ Name</button>
+               </form>
+               ${
+                 players.length >= 2
+                   ? `<div class="inline-form inspector-swap-row">
+                        <select id="inspector-swap-select" aria-label="Platz tauschen mit">
+                          ${players
+                            .filter((pl) => pl.playerId !== playerId)
+                            .map(
+                              (pl) =>
+                                `<option value="${esc(pl.playerId)}">${esc(getPlayerDisplayName(players, pl.playerId))}</option>`,
+                            )
+                            .join('')}
+                        </select>
+                        <button type="button" class="btn btn-secondary btn-sm" id="inspector-swap-btn">⇄ Platz tauschen</button>
+                      </div>`
+                   : ''
+               }`
             : ''
         }
 
@@ -119,7 +135,9 @@ export function renderProvenancePanel(
           }
         </div>
 
-        <div class="drawer-section dm-godmode">
+        ${
+          !isHistorical
+            ? `<div class="drawer-section dm-godmode">
           <h3>⚡ Eingriff</h3>
           <input type="text" id="dm-reason-input" placeholder="Grund" />
           <div class="btn-row">
@@ -155,7 +173,9 @@ export function renderProvenancePanel(
                 </div>`
               : ''
           }
-        </div>
+        </div>`
+            : ''
+        }
       </section>
     </div>
   `;

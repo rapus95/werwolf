@@ -8,6 +8,7 @@ import {
   applyDeckCheckCounts,
   assignRole,
   assignSlotToPlayer,
+  cancelAssignConflict,
   cancelDeckCheckMode,
   canRemoveSeatInGame,
   clearCompletedPrompt,
@@ -15,8 +16,10 @@ import {
   commitCurrentPrompt,
   commitLynchVotes,
   commitSpatialDrop,
+  completeRoleReassign,
   computeGameDurationMs,
   computeGroupSeatWorldPositions,
+  confirmAssignConflictKeepBoth,
   createInitialStore,
   decrementDeckSlot,
   deleteFactById,
@@ -33,10 +36,12 @@ import {
   isFactDeletableInLog,
   joinSeatGroup,
   loadFreiburgDeckPreset,
+  clearDeck,
   matchSeatsToDeckCount,
   mergeDeckSlots,
   moveSeatGroup,
   moveSeatToFreeSpace,
+  openAssignConflict,
   rebaseTimeTravelActor,
   rebaseTimeTravelFact,
   removeLastSeat,
@@ -54,6 +59,7 @@ import {
   setSeatGroupRotation,
   setSeerMode,
   skipCurrentPrompt,
+  startAssignConflictReassign,
   startGame,
   startGameFromDeck,
   startNewRoundKeepTable,
@@ -1484,5 +1490,155 @@ describe('Unified Catalog+DeckSlots, 0x-to-0x Merge, Reorder & View Filter', () 
     expect(a.deckCheck.active).toBe(false);
     expect(a.setupDeck.find((sl) => sl.id === 'slot_Vampir')?.count).toBe(1);
     expect(a.setupDeck.find((sl) => sl.id === 'slot_Werwolf')?.count).toBe(0);
+  });
+
+  it('supports Assign-Conflict Shortcut (reassign previous role + migrate activity, preserve multi-card selection, keep-both, and pre-assigned roles)', () => {
+    // 1. Single-role assign conflict during Night 1:
+    // Assign Dorfmatratze -> seat_2, log visit_house (seat_2 -> seat_1), then during assign:slot_Werwolf tap seat_2!
+    let s = createInitialStore();
+    for (let i = 0; i < 5; i += 1) s = addSeat(s);
+    s = addRoleFromCatalog(s, 'Dorfmatratze');
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = startGame(s);
+    s = selectOrAutoCommitTarget(s, 'seat_2'); // assign Dorfmatratze -> seat_2
+    s = selectOrAutoCommitTarget(s, 'seat_1'); // visit_house -> seat_1 (actorId = seat_2)
+
+    expect(getActivePrompt(s)?.promptId).toBe('assign:slot_Werwolf');
+    s = openAssignConflict(s, 'seat_2');
+    expect(s.pendingRoleReassign).toMatchObject({
+      step: 'confirm',
+      seatId: 'seat_2',
+      prevRoles: ['Dorfmatratze'],
+      currentAssignRoles: ['Werwolf'],
+    });
+    expect(s.pendingRoleReassign?.allowedNewHolderIds).toEqual(['seat_1', 'seat_3', 'seat_4', 'seat_5']);
+
+    // Cancel clears pendingRoleReassign cleanly
+    const cancelled = cancelAssignConflict(s);
+    expect(cancelled.pendingRoleReassign).toBeNull();
+
+    // Reassign Dorfmatratze from seat_2 -> seat_3
+    s = startAssignConflictReassign(s);
+    expect(s.pendingRoleReassign?.step).toBe('pick_new_holder');
+    s = completeRoleReassign(s, 'seat_3');
+    expect(s.pendingRoleReassign).toBeNull();
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_3')?.roles).toEqual(['Dorfmatratze']);
+    expect(s.evaluation.players.find((p) => p.playerId === 'seat_2')?.roles).toEqual(['Werwolf']);
+    const visit = s.log.find((f) => f.kind === 'ActionLogged' && f.promptId === 'visit_house')!;
+    expect(visit.kind === 'ActionLogged' && visit.actorId).toBe('seat_3');
+    expect(s.auditLog.some((a) => a.kind === 'rebase' && a.summary.includes('Rolle umgesetzt'))).toBe(true);
+    expect(getActivePrompt(s)?.promptId).toBe('pack_hunt');
+
+    // 2. Multi-card assign (Werwolf 2×) preserves already-selected seat_4 while reassigning seat_2 -> seat_3
+    let m = createInitialStore();
+    for (let i = 0; i < 5; i += 1) m = addSeat(m);
+    m = addRoleFromCatalog(m, 'Dorfmatratze');
+    m = addRoleFromCatalog(m, 'Werwolf');
+    m = addRoleFromCatalog(m, 'Werwolf'); // 2× Werwolf
+    m = startGame(m);
+    m = selectOrAutoCommitTarget(m, 'seat_2'); // assign Dorfmatratze -> seat_2
+    m = selectOrAutoCommitTarget(m, 'seat_1'); // visit_house -> seat_1
+    m = selectOrAutoCommitTarget(m, 'seat_4'); // 1st Werwolf selected (1/2)
+    expect(m.selectedTargetIds).toEqual(['seat_4']);
+    m = openAssignConflict(m, 'seat_2');
+    expect(m.pendingRoleReassign?.preservedTargets).toEqual(['seat_4']);
+    expect(m.pendingRoleReassign?.allowedNewHolderIds).not.toContain('seat_4');
+    m = startAssignConflictReassign(m);
+    m = completeRoleReassign(m, 'seat_3');
+    // Both seat_4 AND seat_2 should now be Werwolf (auto-committed 2/2!), Dorfmatratze on seat_3!
+    expect(m.evaluation.players.find((p) => p.playerId === 'seat_3')?.roles).toEqual(['Dorfmatratze']);
+    expect(m.evaluation.players.find((p) => p.playerId === 'seat_4')?.roles).toEqual(['Werwolf']);
+    expect(m.evaluation.players.find((p) => p.playerId === 'seat_2')?.roles).toEqual(['Werwolf']);
+
+    // 3. Keep-both option intentionally gives both roles to seat_2
+    let k = createInitialStore();
+    for (let i = 0; i < 4; i += 1) k = addSeat(k);
+    k = addRoleFromCatalog(k, 'Dorfmatratze');
+    k = addRoleFromCatalog(k, 'Werwolf');
+    k = startGame(k);
+    k = selectOrAutoCommitTarget(k, 'seat_2');
+    k = selectOrAutoCommitTarget(k, 'seat_1');
+    k = openAssignConflict(k, 'seat_2');
+    k = confirmAssignConflictKeepBoth(k);
+    expect(k.pendingRoleReassign).toBeNull();
+    expect(k.evaluation.players.find((p) => p.playerId === 'seat_2')?.roles).toEqual([
+      'Dorfmatratze',
+      'Werwolf',
+    ]);
+
+    // 4. Pre-assigned role (no assign:* ActionLogged fact) can also be reassigned cleanly
+    let pre = createInitialStore();
+    for (let i = 0; i < 4; i += 1) pre = addSeat(pre);
+    pre = assignRole(pre, 'seat_2', 'Dorfmatratze');
+    pre = addRoleFromCatalog(pre, 'Werwolf');
+    pre = startGame(pre);
+    pre = selectPrompt(pre, 'visit_house:seat_2');
+    pre = selectOrAutoCommitTarget(pre, 'seat_1'); // visit_house -> seat_1
+    expect(getActivePrompt(pre)?.promptId).toBe('assign:slot_Werwolf');
+    pre = openAssignConflict(pre, 'seat_2');
+    expect(pre.pendingRoleReassign?.prevAssignFactId).toBeNull();
+    pre = startAssignConflictReassign(pre);
+    pre = completeRoleReassign(pre, 'seat_3');
+    expect(pre.evaluation.players.find((p) => p.playerId === 'seat_3')?.roles).toEqual(['Dorfmatratze']);
+    expect(pre.evaluation.players.find((p) => p.playerId === 'seat_2')?.roles).toEqual(['Werwolf']);
+    const preVisit = pre.log.find((f) => f.kind === 'ActionLogged' && f.promptId === 'visit_house')!;
+    expect(preVisit.kind === 'ActionLogged' && preVisit.actorId).toBe('seat_3');
+  });
+
+  it('logs seat moves, sofas, rotations (coalesced), reorders, removals & deck changes into auditLog, and reconstructs full player state in Time-Travel after game end', () => {
+    let s = createInitialStore();
+    for (let i = 0; i < 4; i += 1) s = addSeat(s);
+
+    // Seat & layout audit entries
+    s = moveSeatToFreeSpace(s, 'seat_1', 120, 140);
+    s = joinSeatGroup(s, 'seat_2', 'grp_seat_1', 1);
+    const sofaId = s.roomLayout.groups.find((g) => g.seatIds.length === 2)!.id;
+    s = moveSeatGroup(s, sofaId, 200, 220);
+    s = setSeatGroupRotation(s, sofaId, 45);
+    s = ungroupSeatGroup(s, sofaId);
+    s = setRoomRotation(s, 30);
+    s = setRoomRotation(s, 90); // should coalesce into 1 room_rotate entry: 0° -> 90°!
+    expect(s.auditLog.filter((a) => a.kind === 'room_rotate').length).toBe(1);
+    expect(s.auditLog.find((a) => a.kind === 'room_rotate')?.summary).toBe('Raum gedreht: 0° → 90°');
+
+    s = resetSeatsToCircle(s);
+    s = undoLayoutChange(s);
+    s = reorderSeatPosition(s, 'seat_3', 'seat_1', 'before');
+    s = removePlayer(s, 'seat_4');
+
+    // Deck change audit entries
+    s = loadFreiburgDeckPreset(s);
+    s = clearDeck(s);
+    s = addRoleFromCatalog(s, 'Werwolf');
+    s = enterDeckCheckMode(s);
+    s = adjustDeckCheckCount(s, 'slot_Vampir', 1);
+    s = applyDeckCheckCounts(s);
+
+    const kinds = new Set(s.auditLog.map((a) => a.kind));
+    expect(kinds.has('seat_layout')).toBe(true);
+    expect(kinds.has('seat_reorder')).toBe(true);
+    expect(kinds.has('room_rotate')).toBe(true);
+    expect(kinds.has('deck_change')).toBe(true);
+
+    const rep = buildDebugReport(s, 'complete audit');
+    expect(rep.auditLog?.length).toBe(s.auditLog.length);
+
+    // Time-Travel historical player-state reconstruction AFTER game end:
+    let g = createInitialStore();
+    for (const n of ['W', 'D', 'M']) g = addPlayer(g, n);
+    g = assignRole(g, 'W', 'Werwolf');
+    g = assignRole(g, 'D', 'Dorfbewohner');
+    g = assignRole(g, 'M', 'Dorfmatratze');
+    g = startGame(g);
+    g = selectOrAutoCommitTarget(g, 'D'); // M visits D
+    g = selectOrAutoCommitTarget(g, 'D'); // W bites D -> Dawn 1 (D & M die, W wins!)
+    expect(g.evaluation.players.find((p) => p.playerId === 'D')?.alive).toBe(false);
+    expect(g.evaluation.players.find((p) => p.playerId === 'M')?.alive).toBe(false);
+
+    const visitFact = g.log.find((f) => f.kind === 'ActionLogged' && f.promptId === 'visit_house')!;
+    const tt = getTimeTravelContext(enterTimeTravel(g, visitFact.id))!;
+    expect(tt.evalAfter.players.find((p) => p.playerId === 'D')?.alive).toBe(true);
+    expect(tt.evalAfter.players.find((p) => p.playerId === 'M')?.alive).toBe(true);
+    expect(tt.evalAfter.players.find((p) => p.playerId === 'M')?.inHouseId).toBe('D');
   });
 });

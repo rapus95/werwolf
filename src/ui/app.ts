@@ -18,6 +18,7 @@ import {
   applyDMOverride,
   assignRole,
   assignSlotToPlayer,
+  cancelAssignConflict,
   cancelDeckCheckMode,
   clearCompletedPrompt,
   clearDeck,
@@ -26,6 +27,8 @@ import {
   commitCurrentPrompt,
   commitLynchVotes,
   commitSpatialDrop,
+  completeRoleReassign,
+  confirmAssignConflictKeepBoth,
   createInitialStore,
   decrementDeckSlot,
   deleteFactById,
@@ -46,6 +49,7 @@ import {
   moveDeckSlot,
   moveSeatGroup,
   moveSeatToFreeSpace,
+  openAssignConflict,
   rebaseTimeTravelActor,
   rebaseTimeTravelFact,
   removeLastSeat,
@@ -67,6 +71,7 @@ import {
   setSeerMode,
   setSetupStep,
   skipCurrentPrompt,
+  startAssignConflictReassign,
   startGame,
   startGameFromDeck,
   startNewRoundKeepTable,
@@ -863,6 +868,7 @@ export function mountApp(root: HTMLElement): void {
             !isPlayView ||
             ttCtx ||
             gameOutcome ||
+            state.pendingRoleReassign !== null ||
             !activePrompt ||
             activePrompt.completed ||
             !wakeInstanceKey ||
@@ -934,7 +940,7 @@ export function mountApp(root: HTMLElement): void {
                 return;
               }
               if (ttCtx) {
-                if (ttCtx.editable && ttCtx.allowedTargetIds.includes(playerId)) {
+                if (!state.inspectMode && ttCtx.editable && ttCtx.allowedTargetIds.includes(playerId)) {
                   const next = selectOrAutoCommitTarget(state, playerId);
                   update(next, { saveLog: next.log !== state.log });
                 } else {
@@ -968,7 +974,26 @@ export function mountApp(root: HTMLElement): void {
                 );
                 return;
               }
+              if (state.pendingRoleReassign?.step === 'pick_new_holder') {
+                if (state.pendingRoleReassign.allowedNewHolderIds.includes(playerId)) {
+                  update(completeRoleReassign(state, playerId));
+                }
+                return;
+              }
               if (activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) {
+                if (activePrompt.isRoleAssign && !activePrompt.completed && activePrompt.assignRoles) {
+                  const targetPlayer = state.evaluation.players.find((pl) => pl.playerId === playerId);
+                  if (
+                    targetPlayer &&
+                    targetPlayer.alive &&
+                    targetPlayer.roles.length > 0 &&
+                    !state.selectedTargetIds.includes(playerId) &&
+                    !activePrompt.assignRoles.every((r) => targetPlayer.roles.includes(r))
+                  ) {
+                    update(openAssignConflict(state, playerId), { saveLog: false });
+                    return;
+                  }
+                }
                 if (activePrompt.allowedTargetIds.includes(playerId)) {
                   const next = selectOrAutoCommitTarget(state, playerId);
                   update(next, { saveLog: next.log !== state.log });
@@ -1028,6 +1053,14 @@ export function mountApp(root: HTMLElement): void {
             onSpatialDrop: (targetIds, commitImmediately) => {
               update(commitSpatialDrop(state, targetIds, commitImmediately));
             },
+            onConfirmAssignReassign: () =>
+              update(startAssignConflictReassign(state), { saveLog: false }),
+            onConfirmAssignKeepBoth: () =>
+              update(confirmAssignConflictKeepBoth(state)),
+            onCancelAssignConflict: () =>
+              update(cancelAssignConflict(state), { saveLog: false }),
+            onPickReassignHolder: (playerId) =>
+              update(completeRoleReassign(state, playerId)),
           },
           ttCtx
             ? {
@@ -1053,15 +1086,22 @@ export function mountApp(root: HTMLElement): void {
 
         const showingInspector =
           isPlayView &&
-          renderProvenancePanel(sidebarPane, state, {
-            onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
-            onDMOverride: (action, targetId, reason, tag) =>
-              update(applyDMOverride(state, action, targetId, reason, tag)),
-            onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
-            onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
-            onRenamePlayer: (pId, name) => update(renamePlayer(state, pId, name)),
-            onSwapSeatHot: (pA, pB) => update(swapSeatsHot(state, pA, pB)),
-          });
+          renderProvenancePanel(
+            sidebarPane,
+            state,
+            {
+              onClose: () => update({ ...state, inspectedPlayerId: null }, { saveLog: false }),
+              onDMOverride: (action, targetId, reason, tag) =>
+                update(applyDMOverride(state, action, targetId, reason, tag)),
+              onAssignRole: (pId, rId) => update(assignRole(state, pId, rId)),
+              onRemoveRole: (pId, rId) => update(removeRole(state, pId, rId)),
+              onRenamePlayer: (pId, name) => update(renamePlayer(state, pId, name)),
+              onSwapSeatHot: (pA, pB) => update(swapSeatsHot(state, pA, pB)),
+            },
+            ttCtx
+              ? { evaluationOverride: ttCtx.evalAfter, timeTravelTitle: ttCtx.title }
+              : undefined,
+          );
 
         if (!showingInspector) {
           renderActionBar(sidebarPane, state, isPlayView ? activePrompt : null, actionBarCallbacks);
@@ -1075,6 +1115,11 @@ export function mountApp(root: HTMLElement): void {
         state,
         {
           onDeleteFact: (factId) => update(deleteFactById(state, factId)),
+          onJumpToFact: (factId) =>
+            update(
+              { ...enterTimeTravel(state, factId), activeTab: 'circle', activeView: 'play' },
+              { saveLog: false },
+            ),
           onImportPayload: (payload) => {
             const nextRules = payload.customHouseRules ?? state.customHouseRules;
             const rulesChanged =

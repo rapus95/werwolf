@@ -8,6 +8,7 @@ import type { EvaluationResult, GroundFact, ScheduledPrompt } from '../engine/ty
 import type { PersistedConfig } from '../storage/idb.ts';
 import {
   detectCausalConflicts,
+  findAssignBlockStart,
   getTimeTravelContext,
   roleOwnsPromptOrDrug,
 } from './timeline.ts';
@@ -23,6 +24,10 @@ export type AuditEntryKind =
   | 'delete'
   | 'edit_completed'
   | 'seat_swap'
+  | 'seat_reorder'
+  | 'seat_layout'
+  | 'room_rotate'
+  | 'deck_change'
   | 'new_round';
 
 export type AuditEntry = {
@@ -37,6 +42,17 @@ export type AuditEntry = {
 export type DeckCheckState = {
   readonly active: boolean;
   readonly checkedCounts: Readonly<Record<string, number>>;
+};
+
+export type PendingRoleReassign = {
+  readonly step: 'confirm' | 'pick_new_holder';
+  readonly seatId: string;
+  readonly prevAssignFactId: string | null;
+  readonly prevRoles: readonly string[];
+  readonly currentPromptKey: string;
+  readonly currentAssignRoles: readonly string[];
+  readonly preservedTargets: readonly string[];
+  readonly allowedNewHolderIds: readonly string[];
 };
 
 export type SeatGroup = {
@@ -86,6 +102,7 @@ export type StoreState = {
   readonly inspectMode: boolean;
   readonly infoRoleId: string | null;
   readonly timeTravelFactId: string | null;
+  readonly pendingRoleReassign: PendingRoleReassign | null;
   readonly undoPreApplyPromptKey: string | null;
   readonly selectedSetupPlayerId: string | null;
   readonly activeTab: AppTab;
@@ -147,6 +164,36 @@ function appendAudit(
   after?: unknown,
 ): readonly AuditEntry[] {
   return [...auditLog, makeAuditEntry(kind, summary, before, after)];
+}
+
+function appendCoalescedRoomRotateAudit(
+  auditLog: readonly AuditEntry[],
+  prevDeg: number,
+  nextDeg: number,
+): readonly AuditEntry[] {
+  const ts = nowTs();
+  const last = auditLog[auditLog.length - 1];
+  if (last && last.kind === 'room_rotate' && ts - last.ts <= 1500) {
+    const startDeg =
+      last.before && typeof (last.before as { readonly deg?: number }).deg === 'number'
+        ? (last.before as { readonly deg: number }).deg
+        : prevDeg;
+    const updated: AuditEntry = {
+      ...last,
+      ts,
+      summary: `Raum gedreht: ${startDeg}° → ${nextDeg}°`,
+      before: { deg: startDeg },
+      after: { deg: nextDeg },
+    };
+    return [...auditLog.slice(0, -1), updated];
+  }
+  return appendAudit(
+    auditLog,
+    'room_rotate',
+    `Raum gedreht: ${prevDeg}° → ${nextDeg}°`,
+    { deg: prevDeg },
+    { deg: nextDeg },
+  );
 }
 
 export function computeGameDurationMs(log: readonly GroundFact[]): number | null {
@@ -560,6 +607,7 @@ export function createInitialStore(
     inspectMode: false,
     infoRoleId: null,
     timeTravelFactId: null,
+    pendingRoleReassign: null,
     undoPreApplyPromptKey: null,
     selectedSetupPlayerId: null,
     activeTab: 'circle',
@@ -580,6 +628,7 @@ export function setDmView(state: StoreState, view: DmView): StoreState {
     inspectedPlayerId: view === 'play' ? state.inspectedPlayerId : null,
     inspectMode: view === 'play' ? state.inspectMode : false,
     timeTravelFactId: view === 'play' ? state.timeTravelFactId : null,
+    pendingRoleReassign: null,
     undoPreApplyPromptKey: view === 'play' ? state.undoPreApplyPromptKey : null,
     infoRoleId: null,
   };
@@ -868,15 +917,24 @@ export function adjustDeckCheckCount(
 
 export function applyDeckCheckCounts(state: StoreState): StoreState {
   if (!state.deckCheck.active) return state;
+  const prevTotal = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
   const nextDeck = state.setupDeck
     .map((s) => ({ ...s, count: Math.max(0, state.deckCheck.checkedCounts[s.id] ?? 0) }))
     .filter((s) => s.roles.length === 1 || s.count > 0);
+  const nextTotal = nextDeck.reduce((sum, s) => sum + s.count, 0);
   const wakeOrder = deriveWakeOrderFromDeck(state.ir, nextDeck);
   return recomputeStore({
     ...state,
     setupDeck: nextDeck,
     wakeOrder,
     deckCheck: EMPTY_DECK_CHECK,
+    auditLog: appendAudit(
+      state.auditLog,
+      'deck_change',
+      `Karten-Check übernommen (${prevTotal} → ${nextTotal} Karten)`,
+      { count: prevTotal },
+      { count: nextTotal },
+    ),
     lastNotice: 'Karten-Check übernommen.',
   });
 }
@@ -905,17 +963,25 @@ export function toggleSinkInactive(state: StoreState): StoreState {
 }
 
 export function clearDeck(state: StoreState): StoreState {
+  const prevTotal = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
   const cleared = buildDefaultCatalogDeck(state.ir);
   return recomputeStore({
     ...state,
     setupDeck: cleared,
     deckCheck: EMPTY_DECK_CHECK,
     wakeOrder: [],
+    auditLog:
+      prevTotal > 0
+        ? appendAudit(state.auditLog, 'deck_change', `Deck geleert (${prevTotal} → 0 Karten)`, {
+            count: prevTotal,
+          })
+        : state.auditLog,
     lastNotice: 'Kartendeck geleert (alle Rollen auf 0×).',
   });
 }
 
 export function loadFreiburgDeckPreset(state: StoreState): StoreState {
+  const prevTotal = state.setupDeck.reduce((sum, s) => sum + s.count, 0);
   const preset: DeckSlot[] = [
     { id: 'slot_Drogendealer', roles: ['Drogendealer'], count: 1 },
     { id: 'slot_gerber_amor', roles: ['Gerber', 'Amor'], count: 1 },
@@ -931,11 +997,19 @@ export function loadFreiburgDeckPreset(state: StoreState): StoreState {
   ];
   const fullDeck = ensureAllBaseRolesInDeck(state.ir, preset);
   const wakeOrder = deriveWakeOrderFromDeck(state.ir, fullDeck);
+  const nextTotal = fullDeck.reduce((sum, s) => sum + s.count, 0);
   return recomputeStore({
     ...state,
     setupDeck: fullDeck,
     deckCheck: EMPTY_DECK_CHECK,
     wakeOrder,
+    auditLog: appendAudit(
+      state.auditLog,
+      'deck_change',
+      `Freiburg-Deck geladen (${prevTotal} → ${nextTotal} Karten)`,
+      { count: prevTotal },
+      { count: nextTotal },
+    ),
     lastNotice: 'Freiburg-Kartendeck geladen (inkl. Gerber+Amor Kombi).',
   });
 }
@@ -1017,6 +1091,7 @@ export function canRemoveSeatInGame(state: StoreState, playerId: string): boolea
 
 export function removePlayer(state: StoreState, playerId: string): StoreState {
   if (!canRemoveSeatInGame(state, playerId)) return state;
+  const label = getPlayerDisplayName(state.evaluation.players, playerId);
   const filtered: GroundFact[] = [];
   for (const f of state.log) {
     if ((f.kind === 'PlayerAdded' || f.kind === 'PlayerRenamed') && f.playerId === playerId) {
@@ -1034,6 +1109,7 @@ export function removePlayer(state: StoreState, playerId: string): StoreState {
   return recomputeStore({
     ...state,
     log: filtered,
+    auditLog: appendAudit(state.auditLog, 'seat_layout', `Platz entfernt: ${label}`, { playerId }),
     selectedSetupPlayerId:
       state.selectedSetupPlayerId === playerId ? null : state.selectedSetupPlayerId,
     inspectedPlayerId: state.inspectedPlayerId === playerId ? null : state.inspectedPlayerId,
@@ -1147,6 +1223,7 @@ export function undoLayoutChange(state: StoreState): StoreState {
     ...state,
     roomLayout: synced,
     layoutUndoStack: state.layoutUndoStack.slice(0, -1),
+    auditLog: appendAudit(state.auditLog, 'seat_layout', 'Sitzplan-Änderung rückgängig gemacht'),
     selectedGroupId: null,
     lastNotice: 'Sitzplan-Änderung rückgängig gemacht.',
   };
@@ -1206,6 +1283,13 @@ export function joinSeatGroup(
       groups: nextGroups,
       customPositioned: true,
     },
+    auditLog: appendAudit(
+      state.auditLog,
+      'seat_layout',
+      `${pLabel} auf Sofa (${targetAfter.seatIds.length} Plätze) gesetzt`,
+      { groups: state.roomLayout.groups },
+      { groups: nextGroups },
+    ),
     selectedGroupId: targetAfter.seatIds.length >= 2 ? targetGroupId : null,
     selectedSetupPlayerId: playerId,
     lastNotice: `${pLabel} auf Sofa (${targetAfter.seatIds.length} Plätze) gesetzt.`,
@@ -1226,6 +1310,7 @@ export function moveSeatToFreeSpace(
   const sourceGroup = state.roomLayout.groups.find((g) => g.seatIds.includes(playerId));
 
   if (sourceGroup && sourceGroup.seatIds.length === 1) {
+    const pLabel = getPlayerDisplayName(players, playerId);
     const nextGroups = state.roomLayout.groups.map((g) =>
       g.id === sourceGroup.id ? { ...g, x: cx, y: cy, rotation: 0 } : g,
     );
@@ -1233,6 +1318,13 @@ export function moveSeatToFreeSpace(
       ...state,
       layoutUndoStack: pushLayoutHistory(state),
       roomLayout: { ...state.roomLayout, groups: nextGroups, customPositioned: true },
+      auditLog: appendAudit(
+        state.auditLog,
+        'seat_layout',
+        `${pLabel} verschoben → (${cx}, ${cy})`,
+        { playerId, x: sourceGroup.x, y: sourceGroup.y },
+        { playerId, x: cx, y: cy },
+      ),
       selectedGroupId: null,
       selectedSetupPlayerId: playerId,
     };
@@ -1275,6 +1367,13 @@ export function moveSeatToFreeSpace(
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
     roomLayout: { ...state.roomLayout, groups: nextGroups, customPositioned: true },
+    auditLog: appendAudit(
+      state.auditLog,
+      'seat_layout',
+      `${pLabel} vom Sofa gelöst → (${cx}, ${cy})`,
+      { playerId },
+      { playerId, x: cx, y: cy },
+    ),
     selectedGroupId: selStillMulti ? state.selectedGroupId : null,
     selectedSetupPlayerId: playerId,
     lastNotice: `${pLabel} vom Sofa gelöst (Stuhl).`,
@@ -1289,6 +1388,8 @@ export function moveSeatGroup(
 ): StoreState {
   const cx = clampCoord(x, 44, 496);
   const cy = clampCoord(y, 44, 496);
+  const grp = state.roomLayout.groups.find((g) => g.id === groupId);
+  const n = grp?.seatIds.length ?? 0;
   return {
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
@@ -1299,6 +1400,13 @@ export function moveSeatGroup(
       ),
       customPositioned: true,
     },
+    auditLog: appendAudit(
+      state.auditLog,
+      'seat_layout',
+      `Sofa (${n} Plätze) verschoben → (${cx}, ${cy})`,
+      grp ? { groupId, x: grp.x, y: grp.y } : { groupId },
+      { groupId, x: cx, y: cy },
+    ),
   };
 }
 
@@ -1308,6 +1416,8 @@ export function setSeatGroupRotation(
   degrees: number,
 ): StoreState {
   const norm = ((Math.round(degrees) % 360) + 360) % 360;
+  const grp = state.roomLayout.groups.find((g) => g.id === groupId);
+  const n = grp?.seatIds.length ?? 0;
   return {
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
@@ -1318,6 +1428,13 @@ export function setSeatGroupRotation(
       ),
       customPositioned: true,
     },
+    auditLog: appendAudit(
+      state.auditLog,
+      'seat_layout',
+      `Sofa (${n} Plätze) gedreht → ${norm}°`,
+      grp ? { groupId, rotation: grp.rotation } : { groupId },
+      { groupId, rotation: norm },
+    ),
     selectedGroupId: groupId,
   };
 }
@@ -1359,6 +1476,12 @@ export function ungroupSeatGroup(state: StoreState, groupId: string): StoreState
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
     roomLayout: { ...state.roomLayout, groups: nextGroups, customPositioned: true },
+    auditLog: appendAudit(
+      state.auditLog,
+      'seat_layout',
+      `Sofa (${target.seatIds.length} Plätze) in Stühle aufgelöst`,
+      { seatIds: target.seatIds },
+    ),
     selectedGroupId: null,
     lastNotice: 'Sofa in einzelne Stühle aufgelöst.',
   };
@@ -1373,8 +1496,9 @@ export function selectSeatGroup(state: StoreState, groupId: string | null): Stor
 }
 
 export function setRoomRotation(state: StoreState, degrees: number): StoreState {
+  const prev = state.roomLayout.roomRotation ?? 0;
   const norm = normalizeDeg(degrees);
-  if ((state.roomLayout.roomRotation ?? 0) === norm) return state;
+  if (prev === norm) return state;
   return {
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
@@ -1382,6 +1506,7 @@ export function setRoomRotation(state: StoreState, degrees: number): StoreState 
       ...state.roomLayout,
       roomRotation: norm,
     },
+    auditLog: appendCoalescedRoomRotateAudit(state.auditLog, prev, norm),
   };
 }
 
@@ -1401,12 +1526,14 @@ export function resetSeatsToCircle(state: StoreState): StoreState {
     ...state,
     layoutUndoStack: pushLayoutHistory(state),
     roomLayout: { groups, customPositioned: false, roomRotation: 0 },
+    auditLog: appendAudit(state.auditLog, 'seat_layout', 'Plätze als Kreis zurückgesetzt'),
     selectedGroupId: null,
     lastNotice: 'Plätze wieder als Kreis angeordnet.',
   };
 }
 
 export function reorderSeats(state: StoreState, orderedIds: readonly string[]): StoreState {
+  const prevOrder = state.evaluation.players.map((p) => p.playerId);
   const seq = nextSeq(state.log);
   const fact: GroundFact = {
     id: makeFactId(seq),
@@ -1415,9 +1542,17 @@ export function reorderSeats(state: StoreState, orderedIds: readonly string[]): 
     kind: 'SeatsReordered',
     order: [...orderedIds],
   };
+  const labelOf = (id: string) => getPlayerDisplayName(state.evaluation.players, id);
   return recomputeStore({
     ...state,
     log: [...state.log, fact],
+    auditLog: appendAudit(
+      state.auditLog,
+      'seat_reorder',
+      `Sitzordnung geändert: ${orderedIds.map(labelOf).join(' → ')}`,
+      { order: prevOrder },
+      { order: [...orderedIds] },
+    ),
     lastNotice: 'Sitzordnung aktualisiert.',
   });
 }
@@ -1688,6 +1823,7 @@ export function startNewRoundKeepTable(state: StoreState): StoreState {
     inspectMode: false,
     infoRoleId: null,
     timeTravelFactId: null,
+    pendingRoleReassign: null,
     undoPreApplyPromptKey: null,
     selectedSetupPlayerId: null,
     activePromptKey: null,
@@ -1712,6 +1848,7 @@ export function resetGame(state: StoreState): StoreState {
     inspectMode: false,
     infoRoleId: null,
     timeTravelFactId: null,
+    pendingRoleReassign: null,
     undoPreApplyPromptKey: null,
     selectedSetupPlayerId: null,
     activePromptKey: null,
@@ -1741,6 +1878,7 @@ export function startGame(state: StoreState): StoreState {
     selectedTargetIds: [],
     selectedLynchIds: [],
     timeTravelFactId: null,
+    pendingRoleReassign: null,
     undoPreApplyPromptKey: null,
     activePromptKey: null,
     lastNotice: 'Nacht 1 gestartet.',
@@ -1787,6 +1925,7 @@ export function advancePhase(
       selectedTargetIds: [],
       selectedLynchIds: [],
       timeTravelFactId: null,
+      pendingRoleReassign: null,
       undoPreApplyPromptKey: null,
       activePromptKey: null,
       infoRoleId: null,
@@ -1809,6 +1948,7 @@ export function advancePhase(
     selectedTargetIds: [],
     selectedLynchIds: [],
     timeTravelFactId: null,
+    pendingRoleReassign: null,
     undoPreApplyPromptKey: null,
     activePromptKey: null,
     infoRoleId: null,
@@ -2227,6 +2367,7 @@ export function skipCurrentPrompt(state: StoreState): StoreState {
     ...state,
     log: [...state.log, fact],
     selectedTargetIds: [],
+    pendingRoleReassign: null,
     undoPreApplyPromptKey: null,
     lastNotice: `${prompt.prompt.label} übersprungen.`,
   });
@@ -2515,6 +2656,7 @@ export function enterTimeTravel(state: StoreState, factId: string): StoreState {
   return {
     ...state,
     timeTravelFactId: factId,
+    pendingRoleReassign: null,
     selectedTargetIds,
     selectedLynchIds,
     inspectedPlayerId: null,
@@ -2531,6 +2673,270 @@ export function exitTimeTravel(state: StoreState): StoreState {
     selectedTargetIds: [],
     selectedLynchIds: [],
     undoPreApplyPromptKey: null,
+  };
+}
+
+function rebaseAssignBlockAndMigrate(params: {
+  readonly log: readonly GroundFact[];
+  readonly ir: CompiledProgram;
+  readonly blockStartIdx: number;
+  readonly assignFactIdx: number;
+  readonly assignRoles: readonly string[];
+  readonly oldTargets: readonly string[];
+  readonly newTargets: readonly string[];
+}): { readonly nextLog: GroundFact[]; readonly migratedCount: number } {
+  const { log, ir, blockStartIdx, assignFactIdx, assignRoles, oldTargets, newTargets } = params;
+  const assignFact = log[assignFactIdx] as GroundFact & { kind: 'ActionLogged' };
+  const removed = oldTargets.filter((id) => !newTargets.includes(id));
+  const added = newTargets.filter((id) => !oldTargets.includes(id));
+  const migratePair =
+    removed.length === 1 && added.length === 1
+      ? { fromId: removed[0]!, toId: added[0]! }
+      : null;
+
+  const ts = nowTs();
+  let seq = nextSeq(log);
+  const newFacts: GroundFact[] = [];
+  for (const pId of newTargets) {
+    for (const rId of assignRoles) {
+      newFacts.push({
+        id: makeFactId(seq),
+        seq: seq++,
+        ts,
+        kind: 'RoleAssigned',
+        playerId: pId,
+        roleId: rId,
+      });
+    }
+  }
+  newFacts.push({
+    id: makeFactId(seq),
+    seq: seq++,
+    ts,
+    kind: 'ActionLogged',
+    at: assignFact.at,
+    promptId: assignFact.promptId,
+    actorId: '__assign__',
+    emits: [],
+    effectType: 'RoleAssign',
+    targetIds: [...newTargets],
+    skipped: false,
+  });
+
+  let migratedCount = 0;
+  const tail = log.slice(assignFactIdx + 1).map((f) => {
+    if (
+      migratePair &&
+      f.kind === 'ActionLogged' &&
+      f.actorId === migratePair.fromId &&
+      assignRoles.some((r) => roleOwnsPromptOrDrug(r, f.promptId, ir))
+    ) {
+      migratedCount += 1;
+      return { ...f, actorId: migratePair.toId };
+    }
+    return f;
+  });
+
+  return {
+    nextLog: [...log.slice(0, blockStartIdx), ...newFacts, ...tail],
+    migratedCount,
+  };
+}
+
+export function openAssignConflict(state: StoreState, seatId: string): StoreState {
+  const prompt = getActivePrompt(state);
+  if (!prompt || !prompt.isRoleAssign || prompt.completed || !prompt.assignRoles) return state;
+  if (state.selectedTargetIds.includes(seatId)) return state;
+  const player = state.evaluation.players.find((p) => p.playerId === seatId);
+  if (!player || !player.alive || player.roles.length === 0) return state;
+  if (prompt.assignRoles.every((r) => player.roles.includes(r))) return state;
+
+  let prevAssignFact: (GroundFact & { kind: 'ActionLogged' }) | null = null;
+  for (let i = state.log.length - 1; i >= 0; i -= 1) {
+    const f = state.log[i]!;
+    if (
+      f.kind === 'ActionLogged' &&
+      f.at.day === 1 &&
+      f.at.stage === 'Night' &&
+      f.actorId === '__assign__' &&
+      f.promptId.startsWith('assign:') &&
+      f.targetIds.includes(seatId)
+    ) {
+      prevAssignFact = f;
+      break;
+    }
+  }
+
+  const prevSlotId = prevAssignFact ? prevAssignFact.promptId.replace(/^assign:/, '') : null;
+  const prevSlot = prevSlotId ? state.setupDeck.find((s) => s.id === prevSlotId) : undefined;
+  const prevRoles =
+    prevSlot && prevSlot.roles.every((r) => player.roles.includes(r))
+      ? [...prevSlot.roles]
+      : [...player.roles];
+
+  const excluded = new Set<string>([seatId, ...state.selectedTargetIds]);
+  const emptyCandidates = state.evaluation.players
+    .filter((p) => p.alive && p.roles.length === 0 && !excluded.has(p.playerId))
+    .map((p) => p.playerId);
+  const allowedNewHolderIds =
+    emptyCandidates.length > 0
+      ? emptyCandidates
+      : state.evaluation.players
+          .filter(
+            (p) =>
+              p.alive &&
+              !excluded.has(p.playerId) &&
+              !prevRoles.every((r) => p.roles.includes(r)),
+          )
+          .map((p) => p.playerId);
+
+  return {
+    ...state,
+    pendingRoleReassign: {
+      step: 'confirm',
+      seatId,
+      prevAssignFactId: prevAssignFact?.id ?? null,
+      prevRoles,
+      currentPromptKey: `${prompt.promptId}:${prompt.actorId}`,
+      currentAssignRoles: [...prompt.assignRoles],
+      preservedTargets: [...state.selectedTargetIds],
+      allowedNewHolderIds,
+    },
+  };
+}
+
+export function cancelAssignConflict(state: StoreState): StoreState {
+  if (!state.pendingRoleReassign) return state;
+  return {
+    ...state,
+    pendingRoleReassign: null,
+  };
+}
+
+export function confirmAssignConflictKeepBoth(state: StoreState): StoreState {
+  const pending = state.pendingRoleReassign;
+  if (!pending) return state;
+  const cleared: StoreState = {
+    ...state,
+    pendingRoleReassign: null,
+    activePromptKey: pending.currentPromptKey,
+    selectedTargetIds: [...pending.preservedTargets],
+  };
+  const prompt = getActivePrompt(cleared);
+  if (!prompt) return cleared;
+  const nextSel = toggleTargetSelection(cleared, pending.seatId, prompt.prompt.select.max);
+  if (nextSel.selectedTargetIds.length >= prompt.prompt.select.max) {
+    return commitCurrentPrompt({ ...nextSel, undoPreApplyPromptKey: null });
+  }
+  return { ...nextSel, undoPreApplyPromptKey: null };
+}
+
+export function startAssignConflictReassign(state: StoreState): StoreState {
+  const pending = state.pendingRoleReassign;
+  if (!pending || pending.step !== 'confirm') return state;
+  if (pending.allowedNewHolderIds.length === 0) {
+    return {
+      ...state,
+      lastNotice: 'Kein freier Platz zum Umsetzen verfügbar.',
+    };
+  }
+  return {
+    ...state,
+    pendingRoleReassign: {
+      ...pending,
+      step: 'pick_new_holder',
+    },
+  };
+}
+
+export function completeRoleReassign(state: StoreState, newHolderId: string): StoreState {
+  const pending = state.pendingRoleReassign;
+  if (!pending || pending.step !== 'pick_new_holder') return state;
+  if (!pending.allowedNewHolderIds.includes(newHolderId)) return state;
+
+  let nextLog: GroundFact[];
+  let migratedCount = 0;
+
+  const prevAssignIdx = pending.prevAssignFactId
+    ? state.log.findIndex((f) => f.id === pending.prevAssignFactId)
+    : -1;
+
+  if (prevAssignIdx >= 0) {
+    const prevFact = state.log[prevAssignIdx] as GroundFact & { kind: 'ActionLogged' };
+    const blockStartIdx = findAssignBlockStart(state.log, prevAssignIdx);
+    const oldTargets = prevFact.targetIds;
+    const newTargets = oldTargets.map((id) => (id === pending.seatId ? newHolderId : id));
+    const res = rebaseAssignBlockAndMigrate({
+      log: state.log,
+      ir: state.ir,
+      blockStartIdx,
+      assignFactIdx: prevAssignIdx,
+      assignRoles: pending.prevRoles,
+      oldTargets,
+      newTargets,
+    });
+    nextLog = res.nextLog;
+    migratedCount = res.migratedCount;
+  } else {
+    const prevRoleSet = new Set(pending.prevRoles);
+    nextLog = state.log.map((f) => {
+      if (f.kind === 'RoleAssigned' && f.playerId === pending.seatId && prevRoleSet.has(f.roleId)) {
+        return { ...f, ts: nowTs(), playerId: newHolderId };
+      }
+      if (
+        f.kind === 'ActionLogged' &&
+        f.actorId === pending.seatId &&
+        pending.prevRoles.some((r) => roleOwnsPromptOrDrug(r, f.promptId, state.ir))
+      ) {
+        migratedCount += 1;
+        return { ...f, actorId: newHolderId };
+      }
+      return f;
+    });
+  }
+
+  const prevLabel = pending.prevRoles.join(' + ');
+  const oldName = getPlayerDisplayName(state.evaluation.players, pending.seatId);
+  const newName = getPlayerDisplayName(state.evaluation.players, newHolderId);
+  const auditSummary =
+    migratedCount > 0
+      ? `Rolle umgesetzt (${prevLabel}): ${oldName} → ${newName} (+${migratedCount} Folge-Aktion(en))`
+      : `Rolle umgesetzt (${prevLabel}): ${oldName} → ${newName}`;
+
+  const afterRebase = recomputeStore({
+    ...state,
+    log: nextLog,
+    auditLog: appendAudit(
+      state.auditLog,
+      'rebase',
+      auditSummary,
+      { seatId: pending.seatId, prevRoles: pending.prevRoles },
+      { newHolderId, migratedCount },
+    ),
+    pendingRoleReassign: null,
+    activePromptKey: pending.currentPromptKey,
+    selectedTargetIds: [...pending.preservedTargets],
+    undoPreApplyPromptKey: null,
+    infoRoleId: null,
+  });
+
+  const withSeatSelected = selectOrAutoCommitTarget(afterRebase, pending.seatId);
+  const conflicts = detectCausalConflicts(
+    withSeatSelected.log,
+    withSeatSelected.ir,
+    withSeatSelected.cache,
+  );
+  const curLabel = pending.currentAssignRoles.join(' + ');
+  const moveNote =
+    migratedCount > 0
+      ? `${prevLabel}: ${oldName} → ${newName} (+${migratedCount} Aktion(en) verschoben)`
+      : `${prevLabel}: ${oldName} → ${newName}`;
+  return {
+    ...withSeatSelected,
+    lastNotice:
+      conflicts.size > 0
+        ? `${moveNote} · ${oldName} → ${curLabel} (${conflicts.size} Konflikt(e))`
+        : `${moveNote} · ${oldName} → ${curLabel}`,
   };
 }
 
@@ -2563,56 +2969,17 @@ export function rebaseTimeTravelFact(state: StoreState): StoreState {
     if (state.selectedTargetIds.length < tt.minTargets) return state;
     const oldTargets = tt.fact.targetIds;
     const newTargets = state.selectedTargetIds;
-    const removed = oldTargets.filter((id) => !newTargets.includes(id));
-    const added = newTargets.filter((id) => !oldTargets.includes(id));
-    const migratePair =
-      removed.length === 1 && added.length === 1
-        ? { fromId: removed[0]!, toId: added[0]! }
-        : null;
-
-    const ts = nowTs();
-    let seq = nextSeq(state.log);
-    const newFacts: GroundFact[] = [];
-    for (const pId of newTargets) {
-      for (const rId of tt.assignRoles) {
-        newFacts.push({
-          id: makeFactId(seq),
-          seq: seq++,
-          ts,
-          kind: 'RoleAssigned',
-          playerId: pId,
-          roleId: rId,
-        });
-      }
-    }
-    newFacts.push({
-      id: makeFactId(seq),
-      seq: seq++,
-      ts,
-      kind: 'ActionLogged',
-      at: tt.fact.at,
-      promptId: tt.fact.promptId,
-      actorId: '__assign__',
-      emits: [],
-      effectType: 'RoleAssign',
-      targetIds: [...newTargets],
-      skipped: false,
+    const res = rebaseAssignBlockAndMigrate({
+      log: state.log,
+      ir: state.ir,
+      blockStartIdx: tt.blockStartIndex,
+      assignFactIdx: tt.factIndex,
+      assignRoles: tt.assignRoles,
+      oldTargets,
+      newTargets,
     });
-
-    const tail = state.log.slice(tt.factIndex + 1).map((f) => {
-      if (
-        migratePair &&
-        f.kind === 'ActionLogged' &&
-        f.actorId === migratePair.fromId &&
-        tt.assignRoles!.some((r) => roleOwnsPromptOrDrug(r, f.promptId, state.ir))
-      ) {
-        migratedCount += 1;
-        return { ...f, actorId: migratePair.toId };
-      }
-      return f;
-    });
-
-    nextLog = [...state.log.slice(0, tt.blockStartIndex), ...newFacts, ...tail];
+    nextLog = res.nextLog;
+    migratedCount = res.migratedCount;
     const roleLabel = tt.assignRoles.join(' + ');
     const oldNames = oldTargets.map((id) => getPlayerDisplayName(state.evaluation.players, id)).join(', ');
     const newNames = newTargets.map((id) => getPlayerDisplayName(state.evaluation.players, id)).join(', ');
@@ -2753,6 +3120,13 @@ export function deleteTimeTravelFact(state: StoreState): StoreState {
 }
 
 export function undoLastFact(state: StoreState): StoreState {
+  if (state.pendingRoleReassign) {
+    return {
+      ...state,
+      pendingRoleReassign: null,
+      lastNotice: 'Umsetzen abgebrochen.',
+    };
+  }
   if (state.timeTravelFactId) {
     return {
       ...exitTimeTravel(state),

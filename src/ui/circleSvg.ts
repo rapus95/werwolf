@@ -43,6 +43,10 @@ export type CircleCallbacks = {
   readonly onSelectSeatGroup: (groupId: string | null) => void;
   readonly onDropSlotOnPlayer: (playerId: string, slotId: string) => void;
   readonly onSpatialDrop: (targetIds: readonly string[], commitImmediately: boolean) => void;
+  readonly onConfirmAssignReassign?: () => void;
+  readonly onConfirmAssignKeepBoth?: () => void;
+  readonly onCancelAssignConflict?: () => void;
+  readonly onPickReassignHolder?: (playerId: string) => void;
 };
 
 type Point = { readonly x: number; readonly y: number };
@@ -172,18 +176,23 @@ export function renderCircleSvg(
     !isSetupView && areRolelessSeatsDisabled(state.ir, activeEval, state.setupDeck);
   const gameOutcome =
     !isSetupView && !isTimeTravel ? detectGameOutcome(state.ir, activeEval) : null;
+  const pendingReassign = !isSeatEdit && !isTimeTravel ? state.pendingRoleReassign : null;
+  const isPickingReassignHolder = pendingReassign?.step === 'pick_new_holder';
   const isLiveVote = !isTimeTravel && !gameOutcome && !activePrompt && currentPhase.stage === 'Vote';
-  const allowedTargets =
-    preview?.allowedTargetIds ??
-    activePrompt?.allowedTargetIds ??
-    (isLiveVote
-      ? players
-          .filter((p) => p.alive && (!rolelessDisabled || p.roles.length > 0))
-          .map((p) => p.playerId)
-      : []);
-  const hasFilterPrompt = isTimeTravel
-    ? allowedTargets.length > 0
-    : Boolean(activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) || isLiveVote;
+  const allowedTargets = isPickingReassignHolder
+    ? pendingReassign!.allowedNewHolderIds
+    : (preview?.allowedTargetIds ??
+      activePrompt?.allowedTargetIds ??
+      (isLiveVote
+        ? players
+            .filter((p) => p.alive && (!rolelessDisabled || p.roles.length > 0))
+            .map((p) => p.playerId)
+        : []));
+  const hasFilterPrompt = isPickingReassignHolder
+    ? true
+    : isTimeTravel
+      ? allowedTargets.length > 0
+      : Boolean(activePrompt && !activePrompt.isDeadBluff && !activePrompt.isRevealOnly) || isLiveVote;
   const allowedSet = new Set(allowedTargets);
   const selectedSet = new Set(
     preview?.isLynch || (!activePrompt && currentPhase.stage === 'Vote')
@@ -535,8 +544,10 @@ export function renderCircleSvg(
   })();
 
   const aliveCount = players.filter((p) => p.alive).length;
-  const centerSub = spotlight
-    ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
+  const centerSub = isPickingReassignHolder
+    ? `🔄 ${pendingReassign!.prevRoles.join('+')} → neuen Platz wählen`
+    : spotlight
+      ? `Fokus: ${getPlayerDisplayName(players, state.inspectedPlayerId!)}`
     : isTimeTravel
       ? '⏪ Vorschau'
       : gameOutcome
@@ -879,7 +890,9 @@ export function renderCircleSvg(
     .map((p: PlayerRuntimeState, idx: number) => {
       const pt = posById.get(p.playerId)!;
       const isSetupSelected = isSeatEdit && state.selectedSetupPlayerId === p.playerId;
-      const isSwapSelected = swapFirstId === p.playerId;
+      const isSwapSelected =
+        swapFirstId === p.playerId ||
+        (isPickingReassignHolder && pendingReassign!.seatId === p.playerId);
       const isTargetSelected = selectedSet.has(p.playerId);
       const isTargetAllowed = hasFilterPrompt ? allowedSet.has(p.playerId) : true;
       const isActiveActor = activeActorSet.has(p.playerId);
@@ -1145,9 +1158,8 @@ export function renderCircleSvg(
   const showCircleGuide = !state.roomLayout.customPositioned;
   const showInspectToggle =
     !isSeatEdit &&
-    !isTimeTravel &&
-    !gameOutcome &&
-    (Boolean(activePrompt) || currentPhase.stage === 'Vote');
+    ((isTimeTravel && allowedTargets.length > 0) ||
+      (!isTimeTravel && !gameOutcome && (Boolean(activePrompt) || currentPhase.stage === 'Vote')));
   const inspectToggleMarkup = showInspectToggle
     ? `<g class="room-mode-toggle" data-toggle-inspect-mode="true" transform="translate(426, 20)" style="cursor: pointer;">
          <rect x="0" y="0" width="94" height="26" rx="8" fill="${state.inspectMode ? '#0c4a6e' : '#0f172a'}" fill-opacity="0.94" stroke="${state.inspectMode ? '#38bdf8' : '#475569'}" stroke-width="1.2" />
@@ -1197,6 +1209,14 @@ export function renderCircleSvg(
   const svgOverlayActionsMarkup = (() => {
     if (isSeatEdit || isTimeTravel || Boolean(gameOutcome) || state.inspectMode) return '';
     const btns: string[] = [];
+    if (isPickingReassignHolder) {
+      btns.push(`
+        <g class="svg-action-btn is-skip" data-svg-cancel-reassign="true" transform="translate(394, 492)" style="cursor: pointer;">
+          <rect x="0" y="0" width="126" height="28" rx="9" fill="#1e293b" fill-opacity="0.96" stroke="#f59e0b" stroke-width="1.4" />
+          <text x="63" y="18" text-anchor="middle" fill="#fef3c7" font-size="11" font-weight="700">✕ Abbrechen</text>
+        </g>`);
+      return `<g class="svg-overlay-controls">${btns.join('')}</g>`;
+    }
     if (activePrompt && (activePrompt.isDeadBluff || activePrompt.isRevealOnly)) {
       btns.push(`
         <g class="svg-action-btn is-primary" data-svg-commit="true" transform="translate(394, 492)" style="cursor: pointer;">
@@ -1298,7 +1318,36 @@ export function renderCircleSvg(
       </div>`;
   })();
 
-  const wakeOverlay = !auraReveal ? (displayOpts?.wakeOverlay ?? null) : null;
+  const assignConflictHtml = (() => {
+    if (!pendingReassign || pendingReassign.step !== 'confirm') return '';
+    const seatName = getPlayerDisplayName(players, pendingReassign.seatId);
+    const prevLabel = pendingReassign.prevRoles.join(' + ');
+    const curLabel = pendingReassign.currentAssignRoles.join(' + ');
+    const prevIcons = pendingReassign.prevRoles
+      .map((r) => state.ir.roles[r]?.icon ?? '🎭')
+      .join(' ');
+    const prevColor = state.ir.roles[pendingReassign.prevRoles[0] ?? '']?.color ?? '#f59e0b';
+    const canReassign = pendingReassign.allowedNewHolderIds.length > 0;
+    return `
+      <div class="fullscreen-reveal-overlay is-conflict-overlay" id="assign-conflict-overlay" role="dialog" aria-modal="true" aria-label="Rollen-Konflikt">
+        <div class="fullscreen-reveal-card" style="--reveal-color:${escapeXml(prevColor)}">
+          <div class="fullscreen-reveal-meta">
+            <span>⚠️ Bereits vergeben</span>
+            <span class="badge">${escapeXml(seatName)}</span>
+          </div>
+          <div class="fullscreen-reveal-icon">${escapeXml(prevIcons)}</div>
+          <div class="fullscreen-reveal-role">${escapeXml(seatName)} ist bereits ${escapeXml(prevLabel)}</div>
+          <p class="muted small">Soll ${escapeXml(seatName)} stattdessen ${escapeXml(curLabel)} werden? Folge-Aktionen werden automatisch mitverschoben.</p>
+          <div class="fullscreen-reveal-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="assign-conflict-reassign" ${canReassign ? '' : 'disabled'}>🔄 ${escapeXml(prevLabel)} umsetzen &amp; ${escapeXml(seatName)} → ${escapeXml(curLabel)}</button>
+            <button type="button" class="btn btn-secondary" id="assign-conflict-keep-both">➕ Beide Rollen auf ${escapeXml(seatName)}</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="assign-conflict-cancel">✕ Abbrechen</button>
+          </div>
+        </div>
+      </div>`;
+  })();
+
+  const wakeOverlay = !auraReveal && !pendingReassign ? (displayOpts?.wakeOverlay ?? null) : null;
   const fullscreenWakeHtml = wakeOverlay
     ? `
       <div class="fullscreen-reveal-overlay is-wake-overlay" id="fullscreen-wake-overlay" role="dialog" aria-modal="true" aria-label="Rolle erwacht">
@@ -1356,8 +1405,27 @@ export function renderCircleSvg(
       }
     </div>
     ${fullscreenRevealHtml}
+    ${assignConflictHtml}
     ${fullscreenWakeHtml}
   `;
+
+  container.querySelector('#assign-conflict-reassign')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    cb.onConfirmAssignReassign?.();
+  });
+  container.querySelector('#assign-conflict-keep-both')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    cb.onConfirmAssignKeepBoth?.();
+  });
+  container.querySelector('#assign-conflict-cancel')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    cb.onCancelAssignConflict?.();
+  });
+  container.querySelector('#assign-conflict-overlay')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) {
+      cb.onCancelAssignConflict?.();
+    }
+  });
 
   container.querySelector('#fullscreen-reveal-cancel')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
@@ -1410,11 +1478,13 @@ export function renderCircleSvg(
     cb.onToggleInspectMode();
   });
 
-  svg.querySelectorAll<HTMLElement>('[data-svg-skip], [data-svg-commit], [data-svg-skip-lynch], [data-svg-role-info]').forEach((el) => {
+  svg.querySelectorAll<HTMLElement>('[data-svg-skip], [data-svg-commit], [data-svg-skip-lynch], [data-svg-role-info], [data-svg-cancel-reassign]').forEach((el) => {
     el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     el.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (el.dataset.svgSkip === 'true') {
+      if (el.dataset.svgCancelReassign === 'true') {
+        cb.onCancelAssignConflict?.();
+      } else if (el.dataset.svgSkip === 'true') {
         cb.onSkipPrompt?.();
       } else if (el.dataset.svgCommit === 'true') {
         cb.onCommitPrompt?.();

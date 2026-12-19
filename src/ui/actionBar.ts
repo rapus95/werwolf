@@ -959,6 +959,50 @@ export function renderActionBar(
                  <button type="button" class="btn btn-ghost" id="tt-exit-btn">▶ Jetzt</button>
                </div>`
         }
+        ${(() => {
+          const histPlayers = ttCtx.evalAfter.players;
+          const histDay = ttCtx.evalAfter.currentPhase.day;
+          const aliveCount = histPlayers.filter((p) => p.alive).length;
+          return `
+            <div class="tt-roster-section">
+              <div class="tt-roster-head">Stand aller Spieler (${aliveCount}/${histPlayers.length} lebend)</div>
+              <div class="tt-roster-grid">
+                ${histPlayers
+                  .map((p) => {
+                    const pName = getPlayerDisplayName(histPlayers, p.playerId);
+                    const icons = p.roles.map((r) => state.ir.roles[r]?.icon ?? '🎭').join('');
+                    const rolesText = p.roles.length > 0 ? p.roles.join(' + ') : '–';
+                    const away =
+                      p.alive && p.inHouseId !== p.playerId
+                        ? `→ ${getPlayerDisplayName(histPlayers, p.inHouseId)}`
+                        : '';
+                    const badges: string[] = [];
+                    if (p.bittenPending) badges.push('🩸');
+                    if (p.druggedDay === histDay) badges.push('💊');
+                    if (p.loversWith.length > 0) badges.push('💘');
+                    if (p.pimpId) badges.push('⛓️');
+                    if (p.protectedBy) badges.push('🛡️');
+                    if (p.buffs.length > 0) badges.push('✨');
+                    return `
+                      <button type="button"
+                              class="tt-roster-item ${p.alive ? 'is-alive' : 'is-dead'}"
+                              data-tt-inspect-player="${esc(p.playerId)}">
+                        <span class="tt-roster-top">
+                          <strong>${esc(pName)}</strong>
+                          <span>${p.alive ? '🟢' : `💀 ${esc(p.deathCause ?? 'Tot')}`}</span>
+                        </span>
+                        <span class="tt-roster-role">${icons ? `${esc(icons)} ` : ''}${esc(rolesText)}</span>
+                        ${
+                          away || badges.length > 0
+                            ? `<span class="tt-roster-meta">${away ? esc(away) : ''}${away && badges.length > 0 ? ' · ' : ''}${badges.join('')}</span>`
+                            : ''
+                        }
+                      </button>`;
+                  })
+                  .join('')}
+              </div>
+            </div>`;
+        })()}
       </section>
     `;
   } else if (activePrompt) {
@@ -1259,6 +1303,12 @@ export function renderActionBar(
     container.querySelector('#tt-fork-btn')?.addEventListener('click', cb.onForkTimeTravel);
     container.querySelector('#tt-delete-btn')?.addEventListener('click', cb.onDeleteTimeTravel);
     container.querySelector('#tt-exit-btn')?.addEventListener('click', cb.onExitTimeTravel);
+    container.querySelectorAll<HTMLElement>('[data-tt-inspect-player]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pId = btn.dataset.ttInspectPlayer;
+        if (pId) cb.onInspectPlayer(pId);
+      });
+    });
   } else if (activePrompt) {
     container.querySelectorAll<HTMLElement>('[data-target-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
